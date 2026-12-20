@@ -1,0 +1,616 @@
+import {useMemo, useRef, useState} from 'react';
+import {
+  FlaskConical,
+  Gem,
+  ImagePlus,
+  Leaf,
+  Pin,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {WorldEntry, WorldEntryKind} from '../types.ts';
+import {createSampleWorldEntries} from '../utils/generatorsData.ts';
+import {generateId} from '../utils/storage.ts';
+import {resizeWallpaperToDataUrl} from '../utils/wallpapers.ts';
+
+interface WorldCodexWorkspaceProps {
+  entries: WorldEntry[];
+  onChangeEntries: (next: WorldEntry[]) => void;
+  onNotice: (text: string, tone?: 'info' | 'error') => void;
+}
+
+const KIND_META: Record<
+  WorldEntryKind,
+  {label: string; shortLabel: string; color: string; subtypes: string[]}
+> = {
+  species: {
+    label: 'Species & Flora',
+    shortLabel: 'Nature',
+    color: '#2e6a50',
+    subtypes: ['Fauna', 'Flora', 'Humanoid', 'Mythic', 'Fungi', 'Aquatic'],
+  },
+  material: {
+    label: 'Materials & Items',
+    shortLabel: 'Materials',
+    color: '#0891b2',
+    subtypes: ['Metal', 'Mineral', 'Herb', 'Textile', 'Relic', 'Alchemy'],
+  },
+  spell: {
+    label: 'Spell Book',
+    shortLabel: 'Spells',
+    color: '#7c4a9c',
+    subtypes: ['Evocation', 'Ward', 'Divination', 'Ritual', 'Healing', 'Illusion', 'Utility'],
+  },
+};
+
+const RARITIES = ['Common', 'Uncommon', 'Rare', 'Very Rare', 'Legendary'];
+const COLOR_SWATCHES = ['#2e6a50', '#0891b2', '#7c4a9c', '#b8761b', '#c2591e', '#c74b7b', '#0071e3', '#475569'];
+
+export function WorldCodexWorkspace({
+  entries,
+  onChangeEntries,
+  onNotice,
+}: WorldCodexWorkspaceProps) {
+  const [filterKind, setFilterKind] = useState<'all' | WorldEntryKind>('all');
+  const [query, setQuery] = useState('');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<{
+    kind: WorldEntryKind;
+    name: string;
+    subtype: string;
+    rarity: string;
+    origin: string;
+    summary: string;
+    properties: string;
+    costOrDrawback: string;
+    notes: string;
+    tagsInput: string;
+    color: string;
+    imageUrl?: string;
+  }>({
+    kind: 'species',
+    name: '',
+    subtype: 'Fauna',
+    rarity: 'Common',
+    origin: '',
+    summary: '',
+    properties: '',
+    costOrDrawback: '',
+    notes: '',
+    tagsInput: '',
+    color: KIND_META.species.color,
+  });
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const visibleEntries = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return entries
+      .filter((e) => {
+        if (filterKind !== 'all' && e.kind !== filterKind) return false;
+        if (!q) return true;
+        return (
+          e.name.toLowerCase().includes(q) ||
+          (e.subtype ?? '').toLowerCase().includes(q) ||
+          (e.origin ?? '').toLowerCase().includes(q) ||
+          (e.summary ?? '').toLowerCase().includes(q) ||
+          e.tags.some((t) => t.toLowerCase().includes(q))
+        );
+      })
+      .sort((a, b) => {
+        if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+  }, [entries, filterKind, query]);
+
+  const openCreate = (kind: WorldEntryKind = filterKind === 'all' ? 'species' : filterKind) => {
+    setEditingId(null);
+    setDraft({
+      kind,
+      name: '',
+      subtype: KIND_META[kind].subtypes[0],
+      rarity: 'Common',
+      origin: '',
+      summary: '',
+      properties: '',
+      costOrDrawback: '',
+      notes: '',
+      tagsInput: '',
+      color: KIND_META[kind].color,
+      imageUrl: undefined,
+    });
+    setModalOpen(true);
+  };
+
+  const openEdit = (entry: WorldEntry) => {
+    setEditingId(entry.id);
+    setDraft({
+      kind: entry.kind,
+      name: entry.name,
+      subtype: entry.subtype ?? KIND_META[entry.kind].subtypes[0],
+      rarity: entry.rarity ?? 'Common',
+      origin: entry.origin ?? '',
+      summary: entry.summary ?? '',
+      properties: entry.properties ?? '',
+      costOrDrawback: entry.costOrDrawback ?? '',
+      notes: entry.notes ?? '',
+      tagsInput: entry.tags.join(', '),
+      color: entry.color,
+      imageUrl: entry.imageUrl,
+    });
+    setModalOpen(true);
+  };
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = draft.name.trim();
+    if (!name) {
+      onNotice('Give this entry a name first.', 'error');
+      return;
+    }
+    const tags = Array.from(
+      new Set(
+        draft.tagsInput
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+      )
+    );
+    const now = new Date().toISOString();
+
+    if (editingId) {
+      onChangeEntries(
+        entries.map((item) =>
+          item.id === editingId
+            ? {
+                ...item,
+                kind: draft.kind,
+                name,
+                subtype: draft.subtype.trim(),
+                rarity: draft.rarity,
+                origin: draft.origin.trim(),
+                summary: draft.summary.trim(),
+                properties: draft.properties.trim(),
+                costOrDrawback: draft.costOrDrawback.trim(),
+                notes: draft.notes.trim(),
+                tags,
+                color: draft.color,
+                imageUrl: draft.imageUrl,
+                updatedAt: now,
+              }
+            : item
+        )
+      );
+      onNotice(`Updated "${name}".`);
+    } else {
+      const created: WorldEntry = {
+        id: generateId('we'),
+        kind: draft.kind,
+        name,
+        subtype: draft.subtype.trim(),
+        rarity: draft.rarity,
+        origin: draft.origin.trim(),
+        summary: draft.summary.trim(),
+        properties: draft.properties.trim(),
+        costOrDrawback: draft.costOrDrawback.trim(),
+        notes: draft.notes.trim(),
+        tags,
+        color: draft.color,
+        pinned: false,
+        imageUrl: draft.imageUrl,
+        createdAt: now,
+        updatedAt: now,
+      };
+      onChangeEntries([created, ...entries]);
+      onNotice(`Added "${name}".`);
+    }
+    setModalOpen(false);
+  };
+
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const url = await resizeWallpaperToDataUrl(file);
+      setDraft((d) => ({...d, imageUrl: url}));
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Could not load image.', 'error');
+    }
+  };
+
+  const KindIcon = ({kind, className}: {kind: WorldEntryKind; className?: string}) => {
+    if (kind === 'species') return <Leaf className={className} />;
+    if (kind === 'material') return <Gem className={className} />;
+    return <Sparkles className={className} />;
+  };
+
+  return (
+    <div className="animate-glass-note flex h-full min-h-0 flex-col overflow-hidden">
+      {/* Toolbar */}
+      <div className="shrink-0 border-b border-white/35 px-5 py-3 dark:border-white/10">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                {id: 'all', label: 'All'},
+                {id: 'species', label: 'Species & Flora'},
+                {id: 'material', label: 'Materials'},
+                {id: 'spell', label: 'Spell Book'},
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilterKind(tab.id)}
+                className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
+                  filterKind === tab.id
+                    ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
+                    : 'text-zinc-600 hover:bg-zinc-900/[0.05] hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.08] dark:hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="relative w-44">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search codex..."
+                className="glass-input w-full py-1.5 pl-8 pr-6 text-xs outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => openCreate()}
+              className="glass-btn-primary px-3.5 py-1.5 text-xs font-medium"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              New Entry
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Card Grid */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">
+        {visibleEntries.length === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center py-16 text-center">
+            <span className="glass-btn flex h-14 w-14 items-center justify-center rounded-3xl text-zinc-600 dark:text-zinc-200">
+              <FlaskConical className="h-6 w-6" />
+            </span>
+            <h3
+              className="mt-4 text-xl font-semibold text-zinc-900 dark:text-zinc-50"
+              style={{fontFamily: 'var(--font-display)'}}
+            >
+              {entries.length === 0 ? 'Build your world database' : 'No matching entries'}
+            </h3>
+            <p className="mt-1.5 max-w-sm text-sm text-zinc-600 dark:text-zinc-300/80">
+              Track species, flora, rare materials, artifacts, and spells in one searchable codex.
+            </p>
+            <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+              {entries.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeEntries(createSampleWorldEntries());
+                    onNotice('Loaded 6 sample species, materials, and spells.');
+                  }}
+                  className="glass-btn px-4 py-2 text-xs font-medium"
+                >
+                  Load Samples
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => openCreate()}
+                className="glass-btn-primary px-5 py-2 text-xs font-medium"
+              >
+                <Plus className="h-4 w-4" />
+                Add Entry
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {visibleEntries.map((entry) => (
+              <article
+                key={entry.id}
+                onClick={() => openEdit(entry)}
+                className="project-card group cursor-pointer overflow-hidden rounded-2xl border border-white/55 bg-white/64 p-4 transition-all hover:-translate-y-0.5 hover:bg-white/80 dark:border-white/14 dark:bg-zinc-900/58 dark:hover:bg-zinc-900/76"
+              >
+                {entry.imageUrl && (
+                  <img
+                    src={entry.imageUrl}
+                    alt={entry.name}
+                    className="mb-3 h-32 w-full rounded-xl object-cover"
+                  />
+                )}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl text-white shadow-sm"
+                      style={{backgroundColor: entry.color}}
+                    >
+                      <KindIcon kind={entry.kind} className="h-3.5 w-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <h3
+                        className="truncate text-[15px] font-semibold text-zinc-900 dark:text-zinc-50"
+                        style={{fontFamily: 'var(--font-display)'}}
+                      >
+                        {entry.name}
+                      </h3>
+                      <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {[entry.subtype, entry.rarity].filter(Boolean).join(' · ')}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onChangeEntries(
+                        entries.map((item) =>
+                          item.id === entry.id ? {...item, pinned: !item.pinned} : item
+                        )
+                      );
+                    }}
+                    aria-label={entry.pinned ? 'Unpin entry' : 'Pin entry'}
+                    className={`glass-icon-btn h-6 w-6 shrink-0 ${entry.pinned ? '!text-amber-500' : 'opacity-45 group-hover:opacity-100'}`}
+                  >
+                    <Pin className="h-3 w-3" />
+                  </button>
+                </div>
+
+                {entry.summary && (
+                  <p className="mt-2.5 line-clamp-2 text-xs leading-relaxed text-zinc-700 dark:text-zinc-300/85">
+                    {entry.summary}
+                  </p>
+                )}
+
+                {entry.origin && (
+                  <p className="mt-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    Origin: {entry.origin}
+                  </p>
+                )}
+
+                {entry.tags.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap gap-1">
+                    {entry.tags.slice(0, 4).map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-full bg-zinc-900/[0.06] px-2 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Add / Edit Entry Modal */}
+      {modalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          onClick={() => setModalOpen(false)}
+        >
+          <form
+            onSubmit={handleSave}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[90vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-3xl border border-white/55 bg-white/96 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
+          >
+            <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
+
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50" style={{fontFamily: 'var(--font-display)'}}>
+                {editingId ? 'Edit Entry' : 'New Codex Entry'}
+              </h3>
+              <button type="button" onClick={() => setModalOpen(false)} className="glass-icon-btn h-7 w-7" aria-label="Close">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Kind Switcher */}
+            <div className="grid grid-cols-3 gap-1 rounded-xl bg-zinc-900/[0.06] p-1 dark:bg-white/[0.08]">
+              {(['species', 'material', 'spell'] as const).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() =>
+                    setDraft((d) => ({
+                      ...d,
+                      kind: k,
+                      subtype: KIND_META[k].subtypes[0],
+                      color: KIND_META[k].color,
+                    }))
+                  }
+                  className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
+                    draft.kind === k
+                      ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
+                      : 'text-zinc-600 dark:text-zinc-300'
+                  }`}
+                >
+                  {KIND_META[k].shortLabel}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-[1fr_auto] gap-2">
+              <input
+                type="text"
+                autoFocus
+                value={draft.name}
+                onChange={(e) => setDraft((d) => ({...d, name: e.target.value}))}
+                placeholder="Name"
+                className="glass-input px-3 py-2 text-sm font-medium outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="glass-btn px-3 py-2 text-xs"
+                title="Upload image"
+              >
+                <ImagePlus className="h-3.5 w-3.5" />
+                {draft.imageUrl ? 'Change' : 'Image'}
+              </button>
+            </div>
+
+            {draft.imageUrl && (
+              <div className="relative">
+                <img src={draft.imageUrl} alt="" className="h-32 w-full rounded-xl object-cover" />
+                <button
+                  type="button"
+                  onClick={() => setDraft((d) => ({...d, imageUrl: undefined}))}
+                  className="glass-icon-btn absolute right-2 top-2 h-6 w-6 bg-black/50 text-white"
+                  aria-label="Remove image"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <label className="text-[11px] text-zinc-500">
+                Type / School
+                <input
+                  list="codex-subtypes"
+                  value={draft.subtype}
+                  onChange={(e) => setDraft((d) => ({...d, subtype: e.target.value}))}
+                  className="glass-input mt-0.5 w-full px-2.5 py-1.5 text-xs outline-none"
+                />
+                <datalist id="codex-subtypes">
+                  {KIND_META[draft.kind].subtypes.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+              </label>
+              <label className="text-[11px] text-zinc-500">
+                Rarity
+                <select
+                  value={draft.rarity}
+                  onChange={(e) => setDraft((d) => ({...d, rarity: e.target.value}))}
+                  className="glass-input mt-0.5 w-full cursor-pointer px-2.5 py-1.5 text-xs outline-none"
+                >
+                  {RARITIES.map((r) => (
+                    <option key={r} value={r} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-[11px] text-zinc-500">Color</span>
+              {COLOR_SWATCHES.map((swatch) => (
+                <button
+                  key={swatch}
+                  type="button"
+                  onClick={() => setDraft((d) => ({...d, color: swatch}))}
+                  className={`h-5 w-5 rounded-full ${draft.color === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
+                  style={{backgroundColor: swatch}}
+                  aria-label={`Color ${swatch}`}
+                />
+              ))}
+            </div>
+
+            <input
+              type="text"
+              value={draft.origin}
+              onChange={(e) => setDraft((d) => ({...d, origin: e.target.value}))}
+              placeholder={
+                draft.kind === 'species'
+                  ? 'Habitat / Region'
+                  : draft.kind === 'material'
+                    ? 'Where found / Source'
+                    : 'Tradition / Origin'
+              }
+              className="glass-input w-full px-3 py-1.5 text-xs outline-none"
+            />
+
+            <textarea
+              rows={2}
+              value={draft.summary}
+              onChange={(e) => setDraft((d) => ({...d, summary: e.target.value}))}
+              placeholder="Short summary..."
+              className="glass-input w-full resize-none rounded-2xl px-3 py-2 text-xs outline-none"
+            />
+
+            <textarea
+              rows={2}
+              value={draft.properties}
+              onChange={(e) => setDraft((d) => ({...d, properties: e.target.value}))}
+              placeholder={
+                draft.kind === 'spell'
+                  ? 'Effects & capabilities...'
+                  : 'Traits, uses, or properties...'
+              }
+              className="glass-input w-full resize-none rounded-2xl px-3 py-2 text-xs outline-none"
+            />
+
+            <textarea
+              rows={2}
+              value={draft.costOrDrawback}
+              onChange={(e) => setDraft((d) => ({...d, costOrDrawback: e.target.value}))}
+              placeholder={
+                draft.kind === 'spell'
+                  ? 'Cost, components, or drawbacks...'
+                  : 'Risks, weaknesses, or drawbacks...'
+              }
+              className="glass-input w-full resize-none rounded-2xl px-3 py-2 text-xs outline-none"
+            />
+
+            <input
+              type="text"
+              value={draft.tagsInput}
+              onChange={(e) => setDraft((d) => ({...d, tagsInput: e.target.value}))}
+              placeholder="Tags (comma-separated, e.g. Alpine, Healing, Rare)"
+              className="glass-input w-full px-3 py-1.5 text-xs outline-none"
+            />
+
+            <div className="flex items-center justify-between pt-1">
+              {editingId ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeEntries(entries.filter((item) => item.id !== editingId));
+                    setModalOpen(false);
+                    onNotice('Entry deleted.');
+                  }}
+                  className="glass-btn px-3 py-1.5 text-xs text-red-600 dark:text-red-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex gap-2">
+                <button type="button" onClick={() => setModalOpen(false)} className="glass-btn px-4 py-1.5 text-xs font-medium">
+                  Cancel
+                </button>
+                <button type="submit" className="glass-btn-primary px-5 py-1.5 text-xs font-medium">
+                  Save
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

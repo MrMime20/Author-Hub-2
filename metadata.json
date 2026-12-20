@@ -1,0 +1,6 @@
+{
+  "name": "LoreCodex",
+  "description": "A local-first fantasy book organizer for managing worldbuilding notes, characters, magic systems, kingdoms, and plot outlines.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

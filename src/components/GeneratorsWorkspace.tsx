@@ -1,0 +1,921 @@
+import {useMemo, useState} from 'react';
+import {
+  Bookmark,
+  BookmarkCheck,
+  Check,
+  Copy,
+  Dices,
+  Eye,
+  Flame,
+  Pencil,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import type {MarkovList, MarkovListCategory} from '../types.ts';
+import {
+  CHARACTER_SPARKS,
+  generateMarkovNames,
+  MARKOV_PRESET_LISTS,
+  PLOT_TWISTS,
+  SENSORY_BANK,
+  WORLD_SPARKS,
+  type PlotTwistItem,
+  type SensoryEnv,
+} from '../utils/generatorsData.ts';
+import {generateId} from '../utils/storage.ts';
+
+export type GeneratorTab = 'markov' | 'twists' | 'sensory' | 'characters' | 'world' | 'saved';
+
+interface GeneratorsWorkspaceProps {
+  activeTab?: GeneratorTab;
+  onChangeTab?: (tab: GeneratorTab) => void;
+  customMarkovLists: MarkovList[];
+  savedIdeas: string[];
+  onChangeMarkovLists: (next: MarkovList[]) => void;
+  onChangeSavedIdeas: (next: string[]) => void;
+  onCreateCharacterFromSpark: (draft: {
+    name: string;
+    goals?: string;
+    personality?: string;
+    backstory?: string;
+  }) => void;
+  onNotice: (text: string, tone?: 'info' | 'error') => void;
+}
+
+const TWIST_CATEGORIES: ('All' | PlotTwistItem['category'])[] = [
+  'All',
+  'Betrayal',
+  'Mystery',
+  'World',
+  'Character',
+  'Escalation',
+  'Ending',
+];
+
+const SENSORY_ENVS = Object.keys(SENSORY_BANK) as SensoryEnv[];
+
+function pickRandom<T>(arr: T[]): T {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+export function GeneratorsWorkspace({
+  activeTab: controlledTab,
+  onChangeTab,
+  customMarkovLists,
+  savedIdeas,
+  onChangeMarkovLists,
+  onChangeSavedIdeas,
+  onCreateCharacterFromSpark,
+  onNotice,
+}: GeneratorsWorkspaceProps) {
+  const [localTab, setLocalTab] = useState<GeneratorTab>('markov');
+  const tab = controlledTab ?? localTab;
+  const setTab = (next: GeneratorTab) => {
+    setLocalTab(next);
+    onChangeTab?.(next);
+  };
+
+  // --- Markov State ---
+  const allLists = useMemo(
+    () => [...MARKOV_PRESET_LISTS, ...customMarkovLists],
+    [customMarkovLists]
+  );
+  const [selectedListId, setSelectedListId] = useState<string>(MARKOV_PRESET_LISTS[0].id);
+  const [order, setOrder] = useState<1 | 2 | 3>(2);
+  const [minLen, setMinLen] = useState(4);
+  const [maxLen, setMaxLen] = useState(11);
+  const [count, setCount] = useState(10);
+  const [startsWith, setStartsWith] = useState('');
+  const [generatedNames, setGeneratedNames] = useState<string[]>(() =>
+    generateMarkovNames(MARKOV_PRESET_LISTS[0].entries, {
+      order: 2,
+      count: 10,
+      minLength: 4,
+      maxLength: 11,
+    })
+  );
+  const [listModal, setListModal] = useState<{
+    open: boolean;
+    editId: string | null;
+    name: string;
+    category: MarkovListCategory;
+    rawEntries: string;
+  }>({open: false, editId: null, name: '', category: 'Character', rawEntries: ''});
+
+  // --- Twists State ---
+  const [twistCat, setTwistCat] = useState<'All' | PlotTwistItem['category']>('All');
+  const [twistQuery, setTwistQuery] = useState('');
+  const [spotlightTwist, setSpotlightTwist] = useState<PlotTwistItem>(() => pickRandom(PLOT_TWISTS));
+
+  // --- Sensory State ---
+  const [sensoryEnv, setSensoryEnv] = useState<SensoryEnv>('Forest');
+  const [sensoryIdx, setSensoryIdx] = useState(0);
+
+  // --- Character Spark State ---
+  const [charSpark, setCharSpark] = useState(() => ({
+    goal: pickRandom(CHARACTER_SPARKS.goals),
+    flaw: pickRandom(CHARACTER_SPARKS.flaws),
+    secret: pickRandom(CHARACTER_SPARKS.secrets),
+    quirk: pickRandom(CHARACTER_SPARKS.quirks),
+  }));
+
+  // --- World Spark State ---
+  const [worldSpark, setWorldSpark] = useState(() => ({
+    custom: pickRandom(WORLD_SPARKS.customs),
+    artifact: pickRandom(WORLD_SPARKS.artifacts),
+    rumor: pickRandom(WORLD_SPARKS.rumors),
+    law: pickRandom(WORLD_SPARKS.laws),
+    omen: pickRandom(WORLD_SPARKS.omens),
+  }));
+
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const selectedList = allLists.find((l) => l.id === selectedListId) ?? allLists[0];
+  const isCustomSelected = customMarkovLists.some((l) => l.id === selectedList?.id);
+
+  const handleCopy = async (text: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(null), 1400);
+      onNotice('Copied to clipboard.');
+    } catch {
+      onNotice('Could not copy automatically.', 'error');
+    }
+  };
+
+  const toggleSaveIdea = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (savedIdeas.includes(trimmed)) {
+      onChangeSavedIdeas(savedIdeas.filter((s) => s !== trimmed));
+    } else {
+      onChangeSavedIdeas([trimmed, ...savedIdeas]);
+      onNotice('Saved to your Ideas list.');
+    }
+  };
+
+  const runMarkov = (list = selectedList, nextOrder = order) => {
+    if (!list) return;
+    const out = generateMarkovNames(list.entries, {
+      order: nextOrder,
+      count,
+      minLength: Math.max(2, minLen),
+      maxLength: Math.max(minLen + 1, maxLen),
+      startsWith,
+    });
+    setGeneratedNames(out);
+    if (out.length === 0) {
+      onNotice('Try loosening the length or prefix filter, or add more words to your list.', 'error');
+    }
+  };
+
+  const handleSaveCustomList = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = listModal.name.trim();
+    const entries = listModal.rawEntries
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2);
+    if (!name) {
+      onNotice('Give your list a name first.', 'error');
+      return;
+    }
+    if (entries.length < 3) {
+      onNotice('Add at least 3 example names so the Markov generator has enough patterns.', 'error');
+      return;
+    }
+    if (listModal.editId) {
+      const updated = customMarkovLists.map((l) =>
+        l.id === listModal.editId ? {...l, name, category: listModal.category, entries} : l
+      );
+      onChangeMarkovLists(updated);
+      runMarkov({id: listModal.editId, name, category: listModal.category, entries});
+      onNotice(`Updated "${name}".`);
+    } else {
+      const created: MarkovList = {
+        id: generateId('mlist'),
+        name,
+        category: listModal.category,
+        entries,
+      };
+      onChangeMarkovLists([created, ...customMarkovLists]);
+      setSelectedListId(created.id);
+      runMarkov(created);
+      onNotice(`Created list "${name}".`);
+    }
+    setListModal({open: false, editId: null, name: '', category: 'Character', rawEntries: ''});
+  };
+
+  const filteredTwists = useMemo(() => {
+    const q = twistQuery.trim().toLowerCase();
+    return PLOT_TWISTS.filter((item) => {
+      if (twistCat !== 'All' && item.category !== twistCat) return false;
+      if (q && !item.text.toLowerCase().includes(q) && !item.category.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [twistCat, twistQuery]);
+
+  const activeSensoryBundle =
+    SENSORY_BANK[sensoryEnv][sensoryIdx % SENSORY_BANK[sensoryEnv].length];
+
+  return (
+    <div className="animate-glass-note flex h-full min-h-0 flex-col overflow-hidden">
+      {/* Top Sub-Navigation Bar */}
+      <div className="shrink-0 border-b border-white/35 px-5 py-3 dark:border-white/10">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              {id: 'markov', label: 'Names'},
+              {id: 'twists', label: 'Plot Twists'},
+              {id: 'sensory', label: 'Sensory'},
+              {id: 'characters', label: 'Characters'},
+              {id: 'world', label: 'World Sparks'},
+              {id: 'saved', label: `Saved · ${savedIdeas.length}`},
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
+                tab === item.id
+                  ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
+                  : 'text-zinc-600 hover:bg-zinc-900/[0.05] hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.08] dark:hover:text-white'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Scrollable Body */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">
+        <div className="mx-auto max-w-4xl">
+          {/* ===== MARKOV NAME GENERATOR ===== */}
+          {tab === 'markov' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={selectedList?.id ?? ''}
+                    onChange={(e) => {
+                      const next = allLists.find((l) => l.id === e.target.value);
+                      if (!next) return;
+                      setSelectedListId(next.id);
+                      runMarkov(next);
+                    }}
+                    aria-label="Choose name dataset"
+                    className="glass-input cursor-pointer py-2 pl-3.5 pr-8 text-sm font-semibold text-zinc-900 outline-none dark:text-zinc-50"
+                  >
+                    <optgroup label="Preset Lists">
+                      {MARKOV_PRESET_LISTS.map((l) => (
+                        <option key={l.id} value={l.id} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                          {l.name} ({l.category})
+                        </option>
+                      ))}
+                    </optgroup>
+                    {customMarkovLists.length > 0 && (
+                      <optgroup label="Your Custom Lists">
+                        {customMarkovLists.map((l) => (
+                          <option key={l.id} value={l.id} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                            {l.name} ({l.category})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setListModal({open: true, editId: null, name: '', category: 'Character', rawEntries: ''})
+                    }
+                    className="glass-btn px-3 py-2 text-xs font-medium"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    New List
+                  </button>
+
+                  {isCustomSelected && selectedList && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setListModal({
+                            open: true,
+                            editId: selectedList.id,
+                            name: selectedList.name,
+                            category: selectedList.category,
+                            rawEntries: selectedList.entries.join('\n'),
+                          })
+                        }
+                        aria-label="Edit custom list"
+                        className="glass-icon-btn h-8 w-8"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangeMarkovLists(customMarkovLists.filter((l) => l.id !== selectedList.id));
+                          setSelectedListId(MARKOV_PRESET_LISTS[0].id);
+                          runMarkov(MARKOV_PRESET_LISTS[0]);
+                          onNotice('Custom list deleted.');
+                        }}
+                        aria-label="Delete custom list"
+                        className="glass-icon-btn h-8 w-8 hover:!text-red-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => runMarkov()}
+                  className="glass-btn-primary px-5 py-2 text-sm font-medium"
+                >
+                  <Dices className="h-4 w-4" />
+                  Generate Names
+                </button>
+              </div>
+
+              {/* Compact Tuning Strip */}
+              <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-white/50 bg-white/48 px-4 py-3 text-xs dark:border-white/12 dark:bg-zinc-900/42">
+                <label className="flex items-center gap-2">
+                  <span className="text-zinc-500 dark:text-zinc-400">Creativity</span>
+                  <select
+                    value={order}
+                    onChange={(e) => {
+                      const next = Number(e.target.value) as 1 | 2 | 3;
+                      setOrder(next);
+                      runMarkov(selectedList, next);
+                    }}
+                    className="glass-input cursor-pointer px-2.5 py-1 outline-none"
+                  >
+                    <option value={1} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">Wild (1)</option>
+                    <option value={2} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">Balanced (2)</option>
+                    <option value={3} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">Close (3)</option>
+                  </select>
+                </label>
+
+                <label className="flex items-center gap-2">
+                  <span className="text-zinc-500 dark:text-zinc-400">Length</span>
+                  <input
+                    type="number"
+                    min={2}
+                    max={14}
+                    value={minLen}
+                    onChange={(e) => setMinLen(Number(e.target.value))}
+                    className="glass-input w-14 px-2 py-1 text-center tabular-nums outline-none"
+                  />
+                  <span className="text-zinc-400">–</span>
+                  <input
+                    type="number"
+                    min={4}
+                    max={22}
+                    value={maxLen}
+                    onChange={(e) => setMaxLen(Number(e.target.value))}
+                    className="glass-input w-14 px-2 py-1 text-center tabular-nums outline-none"
+                  />
+                </label>
+
+                <label className="flex items-center gap-2">
+                  <span className="text-zinc-500 dark:text-zinc-400">Starts with</span>
+                  <input
+                    type="text"
+                    value={startsWith}
+                    onChange={(e) => setStartsWith(e.target.value)}
+                    placeholder="Any"
+                    className="glass-input w-20 px-2.5 py-1 outline-none"
+                  />
+                </label>
+
+                <label className="flex items-center gap-2">
+                  <span className="text-zinc-500 dark:text-zinc-400">Count</span>
+                  <select
+                    value={count}
+                    onChange={(e) => setCount(Number(e.target.value))}
+                    className="glass-input cursor-pointer px-2.5 py-1 outline-none"
+                  >
+                    {[6, 10, 16, 24].map((n) => (
+                      <option key={n} value={n} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {/* Generated Name Grid */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {generatedNames.map((name, idx) => {
+                  const saved = savedIdeas.includes(name);
+                  return (
+                    <div
+                      key={`${name}-${idx}`}
+                      className="project-card flex items-center justify-between gap-2 rounded-2xl border border-white/55 bg-white/64 px-4 py-3 dark:border-white/14 dark:bg-zinc-900/58"
+                    >
+                      <span
+                        className="truncate text-base font-semibold text-zinc-900 dark:text-zinc-50"
+                        style={{fontFamily: 'var(--font-display)'}}
+                      >
+                        {name}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(name, `name-${idx}`)}
+                          title="Copy name"
+                          aria-label={`Copy ${name}`}
+                          className="glass-icon-btn h-7 w-7"
+                        >
+                          {copiedKey === `name-${idx}` ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleSaveIdea(name)}
+                          title={saved ? 'Remove from saved' : 'Save name'}
+                          aria-label={saved ? 'Unsave' : 'Save'}
+                          className={`glass-icon-btn h-7 w-7 ${saved ? '!text-amber-500' : ''}`}
+                        >
+                          {saved ? <BookmarkCheck className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
+                        </button>
+                        {selectedList?.category === 'Character' && (
+                          <button
+                            type="button"
+                            onClick={() => onCreateCharacterFromSpark({name})}
+                            title="Create character with this name"
+                            aria-label={`Create character ${name}`}
+                            className="glass-icon-btn h-7 w-7"
+                          >
+                            <UserPlus className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <p className="text-[11.5px] text-zinc-500 dark:text-zinc-400">
+                Trained on {selectedList?.entries.length ?? 0} seed words from <strong>{selectedList?.name}</strong>. Add your own list to match your world’s exact language and rhythm.
+              </p>
+            </div>
+          )}
+
+          {/* ===== PLOT TWISTS ===== */}
+          {tab === 'twists' && (
+            <div className="space-y-5">
+              {/* Random Spotlight Card */}
+              <div className="rounded-3xl border border-white/60 bg-white/70 p-5 shadow-sm dark:border-white/15 dark:bg-zinc-900/66">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#007AFF] dark:text-[#5AC8FA]">
+                    {spotlightTwist.category}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleSaveIdea(spotlightTwist.text)}
+                      className="glass-btn px-2.5 py-1 text-xs"
+                    >
+                      {savedIdeas.includes(spotlightTwist.text) ? (
+                        <BookmarkCheck className="h-3.5 w-3.5 text-amber-500" />
+                      ) : (
+                        <Bookmark className="h-3.5 w-3.5" />
+                      )}
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSpotlightTwist(pickRandom(filteredTwists.length > 0 ? filteredTwists : PLOT_TWISTS))}
+                      className="glass-btn-primary px-3.5 py-1 text-xs font-medium"
+                    >
+                      <Dices className="h-3.5 w-3.5" />
+                      Roll Twist
+                    </button>
+                  </div>
+                </div>
+                <p
+                  className="text-lg font-medium leading-relaxed text-zinc-900 dark:text-zinc-50"
+                  style={{fontFamily: 'var(--font-display)'}}
+                >
+                  {spotlightTwist.text}
+                </p>
+              </div>
+
+              {/* Filters & Search */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {TWIST_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setTwistCat(cat)}
+                      className={`rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors ${
+                        twistCat === cat
+                          ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
+                          : 'bg-zinc-900/[0.06] text-zinc-600 hover:bg-zinc-900/[0.1] dark:bg-white/[0.08] dark:text-zinc-300'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+                <div className="relative w-52">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                  <input
+                    type="text"
+                    value={twistQuery}
+                    onChange={(e) => setTwistQuery(e.target.value)}
+                    placeholder="Filter twists..."
+                    className="glass-input w-full py-1.5 pl-8 pr-6 text-xs outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Browse All Matching Twists */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {filteredTwists.map((item, idx) => {
+                  const saved = savedIdeas.includes(item.text);
+                  return (
+                    <article
+                      key={idx}
+                      className="flex flex-col justify-between gap-2 rounded-2xl border border-white/50 bg-white/58 p-4 dark:border-white/12 dark:bg-zinc-900/52"
+                    >
+                      <div>
+                        <span className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                          {item.category}
+                        </span>
+                        <p className="mt-1 text-[13px] leading-relaxed text-zinc-800 dark:text-zinc-100">
+                          {item.text}
+                        </p>
+                      </div>
+                      <div className="flex justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(item.text, `tw-${idx}`)}
+                          aria-label="Copy twist"
+                          className="glass-icon-btn h-7 w-7"
+                        >
+                          {copiedKey === `tw-${idx}` ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleSaveIdea(item.text)}
+                          aria-label="Save twist"
+                          className={`glass-icon-btn h-7 w-7 ${saved ? '!text-amber-500' : ''}`}
+                        >
+                          {saved ? <BookmarkCheck className="h-3.5 w-3.5" /> : <Bookmark className="h-3.5 w-3.5" />}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* ===== SENSORY GENERATOR ===== */}
+          {tab === 'sensory' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {SENSORY_ENVS.map((env) => (
+                    <button
+                      key={env}
+                      type="button"
+                      onClick={() => {
+                        setSensoryEnv(env);
+                        setSensoryIdx(0);
+                      }}
+                      className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                        sensoryEnv === env
+                          ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
+                          : 'bg-zinc-900/[0.06] text-zinc-600 hover:bg-zinc-900/[0.1] dark:bg-white/[0.08] dark:text-zinc-300'
+                      }`}
+                    >
+                      {env}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSensoryIdx((i) => i + 1)}
+                  className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
+                >
+                  <Dices className="h-3.5 w-3.5" />
+                  Next Scene
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(
+                  [
+                    {key: 'sight', label: 'Sight'},
+                    {key: 'sound', label: 'Sound'},
+                    {key: 'smell', label: 'Smell'},
+                    {key: 'taste', label: 'Taste'},
+                    {key: 'touch', label: 'Touch'},
+                  ] as const
+                ).map(({key, label}) => {
+                  const value = activeSensoryBundle[key];
+                  return (
+                    <div
+                      key={key}
+                      className={`rounded-2xl border border-white/55 bg-white/64 p-4 dark:border-white/14 dark:bg-zinc-900/58 ${
+                        key === 'touch' ? 'sm:col-span-2' : ''
+                      }`}
+                    >
+                      <div className="mb-1 flex items-center justify-between">
+                        <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                          <Eye className="h-3.5 w-3.5" />
+                          {label}
+                        </span>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(value, `s-${key}`)}
+                            aria-label={`Copy ${label}`}
+                            className="glass-icon-btn h-6 w-6"
+                          >
+                            {copiedKey === `s-${key}` ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleSaveIdea(`${sensoryEnv} (${label}): ${value}`)}
+                            aria-label={`Save ${label}`}
+                            className="glass-icon-btn h-6 w-6"
+                          >
+                            <Bookmark className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-50">
+                        {value}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const bundle = `${sensoryEnv}: Sight—${activeSensoryBundle.sight}. Sound—${activeSensoryBundle.sound}. Smell—${activeSensoryBundle.smell}. Taste—${activeSensoryBundle.taste}. Touch—${activeSensoryBundle.touch}.`;
+                  handleCopy(bundle, 'sensory-all');
+                }}
+                className="glass-btn px-4 py-2 text-xs font-medium"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy Full Sensory Bundle
+              </button>
+            </div>
+          )}
+
+          {/* ===== CHARACTER SPARKS ===== */}
+          {tab === 'characters' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-zinc-600 dark:text-zinc-300/80">
+                  Roll a layered character seed, then send it straight to your Character Directory.
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCharSpark({
+                        goal: pickRandom(CHARACTER_SPARKS.goals),
+                        flaw: pickRandom(CHARACTER_SPARKS.flaws),
+                        secret: pickRandom(CHARACTER_SPARKS.secrets),
+                        quirk: pickRandom(CHARACTER_SPARKS.quirks),
+                      })
+                    }
+                    className="glass-btn px-4 py-1.5 text-xs font-medium"
+                  >
+                    <Dices className="h-3.5 w-3.5" />
+                    Roll New
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onCreateCharacterFromSpark({
+                        name: generatedNames[0] || 'New Character',
+                        goals: charSpark.goal,
+                        personality: `Flaw: ${charSpark.flaw}\nQuirk: ${charSpark.quirk}`,
+                        backstory: `Secret: ${charSpark.secret}`,
+                      })
+                    }
+                    className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" />
+                    Create Character
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(
+                  [
+                    {label: 'Goal', value: charSpark.goal, key: 'goal'},
+                    {label: 'Flaw', value: charSpark.flaw, key: 'flaw'},
+                    {label: 'Secret', value: charSpark.secret, key: 'secret'},
+                    {label: 'Quirk', value: charSpark.quirk, key: 'quirk'},
+                  ] as const
+                ).map((item) => (
+                  <div
+                    key={item.key}
+                    className="rounded-2xl border border-white/55 bg-white/64 p-4 dark:border-white/14 dark:bg-zinc-900/58"
+                  >
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                      {item.label}
+                    </span>
+                    <p className="mt-1 text-sm leading-relaxed text-zinc-900 dark:text-zinc-50">
+                      {item.value}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ===== WORLD SPARKS ===== */}
+          {tab === 'world' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-zinc-600 dark:text-zinc-300/80">
+                  Instant cultural details, artifacts, laws, rumors, and omens to deepen any setting.
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setWorldSpark({
+                      custom: pickRandom(WORLD_SPARKS.customs),
+                      artifact: pickRandom(WORLD_SPARKS.artifacts),
+                      rumor: pickRandom(WORLD_SPARKS.rumors),
+                      law: pickRandom(WORLD_SPARKS.laws),
+                      omen: pickRandom(WORLD_SPARKS.omens),
+                    })
+                  }
+                  className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Roll World Sparks
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(
+                  [
+                    {label: 'Custom / Tradition', value: worldSpark.custom},
+                    {label: 'Artifact / Relic', value: worldSpark.artifact},
+                    {label: 'Local Rumor', value: worldSpark.rumor},
+                    {label: 'Strange Law', value: worldSpark.law},
+                    {label: 'Omen / Sign', value: worldSpark.omen},
+                  ] as const
+                ).map((item) => (
+                  <div
+                    key={item.label}
+                    className="rounded-2xl border border-white/55 bg-white/64 p-4 dark:border-white/14 dark:bg-zinc-900/58"
+                  >
+                    <div className="mb-1 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                        <Flame className="h-3 w-3" />
+                        {item.label}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => toggleSaveIdea(`${item.label}: ${item.value}`)}
+                        className="glass-icon-btn h-6 w-6"
+                        aria-label="Save spark"
+                      >
+                        <Bookmark className="h-3 w-3" />
+                      </button>
+                    </div>
+                    <p className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-50">
+                      {item.value}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ===== SAVED IDEAS ===== */}
+          {tab === 'saved' && (
+            <div className="space-y-2.5">
+              {savedIdeas.length === 0 ? (
+                <div className="py-16 text-center text-sm text-zinc-500 dark:text-zinc-400">
+                  Bookmark any generated name, plot twist, or sensory detail and it will appear here.
+                </div>
+              ) : (
+                savedIdeas.map((idea, idx) => (
+                  <div
+                    key={`${idea}-${idx}`}
+                    className="flex items-start justify-between gap-3 rounded-2xl border border-white/55 bg-white/64 px-4 py-3 dark:border-white/14 dark:bg-zinc-900/58"
+                  >
+                    <p className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-100">
+                      {idea}
+                    </p>
+                    <div className="flex shrink-0 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(idea, `sav-${idx}`)}
+                        aria-label="Copy saved idea"
+                        className="glass-icon-btn h-7 w-7"
+                      >
+                        {copiedKey === `sav-${idx}` ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeSavedIdeas(savedIdeas.filter((_, i) => i !== idx))}
+                        aria-label="Remove saved idea"
+                        className="glass-icon-btn h-7 w-7 hover:!text-red-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Custom Markov List Modal */}
+      {listModal.open && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          onClick={() => setListModal((m) => ({...m, open: false}))}
+        >
+          <form
+            onSubmit={handleSaveCustomList}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-3.5 rounded-3xl border border-white/55 bg-white/95 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/95"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50" style={{fontFamily: 'var(--font-display)'}}>
+                {listModal.editId ? 'Edit Custom Name List' : 'New Custom Name List'}
+              </h3>
+              <button type="button" onClick={() => setListModal((m) => ({...m, open: false}))} className="glass-icon-btn h-7 w-7" aria-label="Close">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-[1fr_120px] gap-2">
+              <input
+                type="text"
+                autoFocus
+                value={listModal.name}
+                onChange={(e) => setListModal((m) => ({...m, name: e.target.value}))}
+                placeholder="List name (e.g. River Towns)"
+                className="glass-input px-3 py-2 text-sm outline-none"
+              />
+              <select
+                value={listModal.category}
+                onChange={(e) =>
+                  setListModal((m) => ({...m, category: e.target.value as MarkovListCategory}))
+                }
+                className="glass-input cursor-pointer px-2.5 py-2 text-xs outline-none"
+              >
+                <option value="Character" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">Character</option>
+                <option value="Place" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">Place</option>
+                <option value="Other" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">Other</option>
+              </select>
+            </div>
+            <label className="block text-xs text-zinc-600 dark:text-zinc-300">
+              Seed names (one per line or comma-separated)
+              <textarea
+                rows={7}
+                value={listModal.rawEntries}
+                onChange={(e) => setListModal((m) => ({...m, rawEntries: e.target.value}))}
+                placeholder={'Thalorien\nAelindra\nOakhaven\nMiravel\n...'}
+                className="glass-input mt-1 w-full resize-none rounded-2xl px-3 py-2 text-xs outline-none"
+              />
+            </label>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setListModal((m) => ({...m, open: false}))} className="glass-btn px-4 py-1.5 text-xs font-medium">
+                Cancel
+              </button>
+              <button type="submit" className="glass-btn-primary px-5 py-1.5 text-xs font-medium">
+                Save & Generate
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

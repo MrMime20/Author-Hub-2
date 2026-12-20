@@ -1,0 +1,959 @@
+import type {CodexNode, CodexState, Project, ProjectStatus} from '../types.ts';
+
+const ALLOWED_TAGS = new Set([
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'P',
+  'BR',
+  'DIV',
+  'SPAN',
+  'STRONG',
+  'B',
+  'EM',
+  'I',
+  'U',
+  'S',
+  'STRIKE',
+  'DEL',
+  'INS',
+  'SUB',
+  'SUP',
+  'MARK',
+  'SMALL',
+  'UL',
+  'OL',
+  'LI',
+  'DL',
+  'DT',
+  'DD',
+  'BLOCKQUOTE',
+  'CODE',
+  'PRE',
+  'A',
+  'HR',
+  'IMG',
+  'FIGURE',
+  'FIGCAPTION',
+  'VIDEO',
+  'AUDIO',
+  'SOURCE',
+  'IFRAME',
+  'TABLE',
+  'THEAD',
+  'TBODY',
+  'TFOOT',
+  'TR',
+  'TH',
+  'TD',
+  'CAPTION',
+  'COLGROUP',
+  'COL',
+  'DETAILS',
+  'SUMMARY',
+  'ADDRESS',
+  'TIME',
+  'ABBR',
+  'CITE',
+  'Q',
+]);
+
+const DROPPED_SUBTREE_TAGS = new Set([
+  'SCRIPT',
+  'STYLE',
+  'OBJECT',
+  'EMBED',
+  'FORM',
+  'INPUT',
+  'BUTTON',
+  'TEXTAREA',
+  'SELECT',
+  'BASE',
+  'META',
+  'LINK',
+]);
+
+const ALLOWED_GLOBAL_ATTRS = new Set([
+  'class',
+  'id',
+  'name',
+  'title',
+  'dir',
+  'lang',
+  'role',
+  'align',
+  'tabindex',
+]);
+
+const TAG_ALLOWED_ATTRS: Record<string, Set<string>> = {
+  A: new Set(['href', 'target', 'rel', 'download']),
+  IMG: new Set(['src', 'alt', 'width', 'height', 'loading', 'decoding']),
+  VIDEO: new Set(['src', 'poster', 'width', 'height', 'controls', 'autoplay', 'loop', 'muted', 'playsinline']),
+  AUDIO: new Set(['src', 'controls', 'autoplay', 'loop', 'muted']),
+  SOURCE: new Set(['src', 'type', 'media']),
+  IFRAME: new Set(['src', 'width', 'height', 'title', 'allow', 'allowfullscreen', 'loading', 'frameborder']),
+  TABLE: new Set(['border', 'cellpadding', 'cellspacing', 'width', 'height']),
+  TH: new Set(['colspan', 'rowspan', 'scope', 'width', 'height', 'headers']),
+  TD: new Set(['colspan', 'rowspan', 'width', 'height', 'headers']),
+  COL: new Set(['span', 'width']),
+  COLGROUP: new Set(['span', 'width']),
+  OL: new Set(['start', 'reversed', 'type']),
+  DETAILS: new Set(['open']),
+  PRE: new Set(['data-language']),
+  TIME: new Set(['datetime']),
+};
+
+const ALLOWED_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
+const ALLOWED_MEDIA_PROTOCOLS = new Set(['http:', 'https:', 'data:']);
+const ALLOWED_STATUSES = new Set<ProjectStatus>(['Outlining', 'Drafting', 'Revising', 'Complete']);
+
+function isSafeUrl(raw: string, allowRelative: boolean, allowedProtocols: Set<string>): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (allowRelative && (trimmed.startsWith('#') || trimmed.startsWith('/') || trimmed.startsWith('./'))) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed, window.location.origin);
+    if (parsed.protocol === 'data:') {
+      return /^data:(image|audio|video)\//i.test(trimmed);
+    }
+    return allowedProtocols.has(parsed.protocol);
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeCoverUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('/src/assets/')) return trimmed;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') return trimmed;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function sanitizeColor(raw: unknown): string {
+  if (typeof raw === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.trim())) {
+    return raw.trim();
+  }
+  return '#3b6ea5';
+}
+
+function sanitizeStyle(rawStyle: string): string {
+  const cleaned: string[] = [];
+  for (const declaration of rawStyle.split(';')) {
+    const colonIdx = declaration.indexOf(':');
+    if (colonIdx === -1) continue;
+    const prop = declaration.slice(0, colonIdx).trim().toLowerCase();
+    const val = declaration.slice(colonIdx + 1).trim();
+    if (!prop || !val) continue;
+    if (!/^[a-z-]+$/.test(prop)) continue;
+    if (/expression|javascript:|vbscript:|@import|behavior\s*:/i.test(val)) continue;
+    if (/url\s*\(/i.test(val)) continue;
+    cleaned.push(`${prop}: ${val}`);
+  }
+  return cleaned.join('; ');
+}
+
+function sanitizeNode(node: Node, doc: Document): Node | null {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return doc.createTextNode(node.textContent ?? '');
+  }
+  if (node.nodeType === Node.COMMENT_NODE) {
+    const text = node.textContent ?? '';
+    if (text.trim() === 'pagebreak') {
+      return doc.createComment(' pagebreak ');
+    }
+    return null;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) {
+    return null;
+  }
+
+  const el = node as Element;
+  const tag = el.tagName.toUpperCase();
+
+  if (DROPPED_SUBTREE_TAGS.has(tag)) {
+    return null;
+  }
+
+  if (!ALLOWED_TAGS.has(tag)) {
+    const frag = doc.createDocumentFragment();
+    for (const child of Array.from(el.childNodes)) {
+      const cleanChild = sanitizeNode(child, doc);
+      if (cleanChild) frag.appendChild(cleanChild);
+    }
+    return frag;
+  }
+
+  const cleanEl = doc.createElement(tag.toLowerCase());
+  const extraAttrs = TAG_ALLOWED_ATTRS[tag];
+
+  for (const attr of Array.from(el.attributes)) {
+    const name = attr.name.toLowerCase();
+    const value = attr.value;
+
+    if (name.startsWith('on')) continue;
+
+    if (name === 'style') {
+      const safe = sanitizeStyle(value);
+      if (safe) cleanEl.setAttribute('style', safe);
+      continue;
+    }
+
+    if (name.startsWith('data-') || name.startsWith('aria-')) {
+      cleanEl.setAttribute(name, value);
+      continue;
+    }
+
+    if (name === 'href' && tag === 'A') {
+      if (isSafeUrl(value, true, ALLOWED_LINK_PROTOCOLS)) {
+        cleanEl.setAttribute('href', value);
+        if (!value.startsWith('#')) {
+          cleanEl.setAttribute('rel', 'noopener noreferrer');
+        }
+      }
+      continue;
+    }
+
+    if (name === 'src' && (tag === 'IMG' || tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE')) {
+      if (isSafeUrl(value, true, ALLOWED_MEDIA_PROTOCOLS)) {
+        cleanEl.setAttribute('src', value);
+      }
+      continue;
+    }
+
+    if (name === 'src' && tag === 'IFRAME') {
+      if (isSafeUrl(value, false, new Set(['https:']))) {
+        cleanEl.setAttribute('src', value);
+      }
+      continue;
+    }
+
+    if (name === 'poster' && tag === 'VIDEO') {
+      if (isSafeUrl(value, true, ALLOWED_MEDIA_PROTOCOLS)) {
+        cleanEl.setAttribute('poster', value);
+      }
+      continue;
+    }
+
+    if (ALLOWED_GLOBAL_ATTRS.has(name) || extraAttrs?.has(name)) {
+      cleanEl.setAttribute(name, value);
+    }
+  }
+
+  for (const child of Array.from(el.childNodes)) {
+    const cleanChild = sanitizeNode(child, doc);
+    if (cleanChild) cleanEl.appendChild(cleanChild);
+  }
+
+  return cleanEl;
+}
+
+export function sanitizeHtml(input: string): string {
+  if (!input) return '';
+  const parser = new DOMParser();
+  const parsed = parser.parseFromString(input, 'text/html');
+  const outDoc = document.implementation.createHTMLDocument('');
+  const container = outDoc.createElement('div');
+
+  for (const child of Array.from(parsed.body.childNodes)) {
+    const clean = sanitizeNode(child, outDoc);
+    if (clean) container.appendChild(clean);
+  }
+
+  return container.innerHTML;
+}
+
+function validateCommentReply(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== 'string' || typeof r.text !== 'string') return null;
+  return {
+    id: r.id,
+    text: r.text.trim().slice(0, 1200),
+    createdAt: typeof r.createdAt === 'string' ? r.createdAt : new Date().toISOString(),
+  };
+}
+
+function validateDocumentComment(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = raw as Record<string, unknown>;
+  if (typeof c.id !== 'string' || typeof c.text !== 'string') return null;
+  const replies = Array.isArray(c.replies)
+    ? c.replies
+        .map(validateCommentReply)
+        .filter((r): r is NonNullable<ReturnType<typeof validateCommentReply>> => r !== null)
+    : [];
+  return {
+    id: c.id,
+    quote: typeof c.quote === 'string' ? c.quote.trim().slice(0, 400) : '',
+    text: c.text.trim().slice(0, 2000),
+    resolved: Boolean(c.resolved),
+    replies,
+    createdAt: typeof c.createdAt === 'string' ? c.createdAt : new Date().toISOString(),
+  };
+}
+
+function validateNode(raw: unknown): CodexNode | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Record<string, unknown>;
+  if (typeof candidate.id !== 'string' || typeof candidate.name !== 'string') {
+    return null;
+  }
+  const safeName = candidate.name.trim().slice(0, 120) || 'Untitled';
+  if (candidate.type === 'file') {
+    const comments = Array.isArray(candidate.comments)
+      ? candidate.comments
+          .map(validateDocumentComment)
+          .filter((c): c is NonNullable<ReturnType<typeof validateDocumentComment>> => c !== null)
+      : [];
+    return {
+      id: candidate.id,
+      name: safeName,
+      type: 'file',
+      content: typeof candidate.content === 'string' ? sanitizeHtml(candidate.content) : '',
+      comments,
+      updatedAt:
+        typeof candidate.updatedAt === 'string' ? candidate.updatedAt : new Date().toISOString(),
+    };
+  }
+  if (candidate.type === 'folder') {
+    const children = Array.isArray(candidate.children)
+      ? candidate.children.map(validateNode).filter((n): n is CodexNode => n !== null)
+      : [];
+    return {
+      id: candidate.id,
+      name: safeName,
+      type: 'folder',
+      isOpen: typeof candidate.isOpen === 'boolean' ? candidate.isOpen : true,
+      children,
+    };
+  }
+  return null;
+}
+
+const ALLOWED_CHARACTER_ROLES = new Set([
+  'Protagonist',
+  'Deuteragonist',
+  'Antagonist',
+  'Supporting',
+  'Mentor',
+  'Minor',
+  'Other',
+]);
+
+const ALLOWED_LINK_TYPES = new Set(['character', 'timeline', 'map', 'note']);
+
+function validateCharacterLink(raw: unknown): {
+  id: string;
+  targetType: 'character' | 'timeline' | 'map' | 'note';
+  targetId: string;
+  label: string;
+} | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = raw as Record<string, unknown>;
+  if (typeof c.id !== 'string' || typeof c.targetId !== 'string') return null;
+  const targetType =
+    typeof c.targetType === 'string' && ALLOWED_LINK_TYPES.has(c.targetType)
+      ? (c.targetType as 'character' | 'timeline' | 'map' | 'note')
+      : 'character';
+  return {
+    id: c.id,
+    targetType,
+    targetId: c.targetId,
+    label: typeof c.label === 'string' ? c.label.trim().slice(0, 60) : '',
+  };
+}
+
+function validateCustomMetadataCategory(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = raw as Record<string, unknown>;
+  if (typeof c.id !== 'string' || typeof c.name !== 'string') return null;
+  const name = c.name.trim().slice(0, 60);
+  if (!name) return null;
+  const tags = Array.isArray(c.tags)
+    ? Array.from(
+        new Set(
+          c.tags
+            .filter((t): t is string => typeof t === 'string')
+            .map((t) => t.trim().slice(0, 40))
+            .filter(Boolean)
+        )
+      )
+    : [];
+  return {
+    id: c.id,
+    name,
+    tags,
+    color: sanitizeColor(c.color),
+  };
+}
+
+function sanitizeStringRecord(raw: unknown, maxLen = 200): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'string' && v.trim()) {
+      out[k] = v.trim().slice(0, maxLen);
+    }
+  }
+  return out;
+}
+
+function sanitizeStringArrayRecord(raw: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (Array.isArray(v)) {
+      const cleaned = Array.from(
+        new Set(
+          v
+            .filter((item): item is string => typeof item === 'string')
+            .map((item) => item.trim().slice(0, 40))
+            .filter(Boolean)
+        )
+      );
+      if (cleaned.length > 0) out[k] = cleaned;
+    }
+  }
+  return out;
+}
+
+function validateCharacter(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = raw as Record<string, unknown>;
+  if (typeof c.id !== 'string' || typeof c.name !== 'string') return null;
+  const now = new Date().toISOString();
+  const str = (val: unknown, max = 2000): string =>
+    typeof val === 'string' ? val.trim().slice(0, max) : '';
+  const role =
+    typeof c.role === 'string' && ALLOWED_CHARACTER_ROLES.has(c.role)
+      ? (c.role as import('../types.ts').CharacterRole)
+      : 'Supporting';
+  const links = Array.isArray(c.links)
+    ? c.links
+        .map(validateCharacterLink)
+        .filter((l): l is NonNullable<ReturnType<typeof validateCharacterLink>> => l !== null)
+    : [];
+  return {
+    id: c.id,
+    name: str(c.name, 120) || 'Unnamed Character',
+    alias: str(c.alias, 120),
+    role,
+    age: str(c.age, 60),
+    birthDate: str(c.birthDate, 80),
+    deathDate: str(c.deathDate, 80),
+    pronouns: str(c.pronouns, 60),
+    species: str(c.species, 80),
+    occupation: str(c.occupation, 120),
+    faction: str(c.faction, 120),
+    origin: str(c.origin, 120),
+    status: str(c.status, 60) || 'Alive',
+    height: str(c.height, 60),
+    eyeColor: str(c.eyeColor, 60),
+    hairColor: str(c.hairColor, 60),
+    alignment: str(c.alignment, 80),
+    appearance: str(c.appearance, 4000),
+    personality: str(c.personality, 4000),
+    abilities: str(c.abilities, 4000),
+    goals: str(c.goals, 4000),
+    backstory: str(c.backstory, 8000),
+    voiceNotes: str(c.voiceNotes, 4000),
+    relationshipsNote: str(c.relationshipsNote, 4000),
+    customFields: sanitizeStringRecord(c.customFields, 300),
+    customTags: sanitizeStringArrayRecord(c.customTags),
+    avatarUrl: sanitizeCoverUrl(c.avatarUrl),
+    accentColor: sanitizeColor(c.accentColor),
+    pinned: Boolean(c.pinned),
+    links,
+    createdAt: typeof c.createdAt === 'string' ? c.createdAt : now,
+    updatedAt: typeof c.updatedAt === 'string' ? c.updatedAt : now,
+  };
+}
+
+function validateTimelinePeriod(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as Record<string, unknown>;
+  if (typeof p.id !== 'string' || typeof p.name !== 'string') return null;
+  return {
+    id: p.id,
+    name: p.name.trim().slice(0, 80) || 'Untitled Period',
+    rangeLabel: typeof p.rangeLabel === 'string' ? p.rangeLabel.trim().slice(0, 60) : '',
+    color: sanitizeColor(p.color),
+    collapsed: Boolean(p.collapsed),
+  };
+}
+
+function validateTimelineEvent(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return null;
+  const ev = raw as Record<string, unknown>;
+  if (typeof ev.id !== 'string' || typeof ev.title !== 'string') return null;
+  const now = new Date().toISOString();
+  const strList = (val: unknown, max = 40): string[] =>
+    Array.isArray(val)
+      ? Array.from(
+          new Set(
+            val
+              .filter((x): x is string => typeof x === 'string')
+              .map((x) => x.trim().slice(0, max))
+              .filter(Boolean)
+          )
+        )
+      : [];
+  return {
+    id: ev.id,
+    title: ev.title.trim().slice(0, 140) || 'Untitled Event',
+    dateLabel: typeof ev.dateLabel === 'string' ? ev.dateLabel.trim().slice(0, 80) : '',
+    summary: typeof ev.summary === 'string' ? ev.summary.trim().slice(0, 500) : '',
+    notes: typeof ev.notes === 'string' ? ev.notes.trim().slice(0, 6000) : '',
+    periodId: typeof ev.periodId === 'string' ? ev.periodId : '',
+    labels: strList(ev.labels, 40),
+    color: sanitizeColor(ev.color),
+    characterIds: strList(ev.characterIds, 80),
+    connectedEventIds: strList(ev.connectedEventIds, 80),
+    createdAt: typeof ev.createdAt === 'string' ? ev.createdAt : now,
+    updatedAt: typeof ev.updatedAt === 'string' ? ev.updatedAt : now,
+  };
+}
+
+function validateTimeline(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return null;
+  const t = raw as Record<string, unknown>;
+  if (typeof t.id !== 'string' || typeof t.name !== 'string') return null;
+  const now = new Date().toISOString();
+  const periods = Array.isArray(t.periods)
+    ? t.periods
+        .map(validateTimelinePeriod)
+        .filter((p): p is NonNullable<ReturnType<typeof validateTimelinePeriod>> => p !== null)
+    : [];
+  const events = Array.isArray(t.events)
+    ? t.events
+        .map(validateTimelineEvent)
+        .filter((e): e is NonNullable<ReturnType<typeof validateTimelineEvent>> => e !== null)
+    : [];
+  const labels = Array.isArray(t.labels)
+    ? Array.from(
+        new Set(
+          t.labels
+            .filter((x): x is string => typeof x === 'string')
+            .map((x) => x.trim().slice(0, 40))
+            .filter(Boolean)
+        )
+      )
+    : [];
+  return {
+    id: t.id,
+    name: t.name.trim().slice(0, 100) || 'Main Timeline',
+    description: typeof t.description === 'string' ? t.description.trim().slice(0, 240) : '',
+    periods,
+    events,
+    labels,
+    createdAt: typeof t.createdAt === 'string' ? t.createdAt : now,
+    updatedAt: typeof t.updatedAt === 'string' ? t.updatedAt : now,
+  };
+}
+
+const ALLOWED_EDGE_STYLES = new Set(['solid', 'dashed', 'dotted', 'bold', 'arrow']);
+
+function validateMindMap(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return null;
+  const m = raw as Record<string, unknown>;
+  if (typeof m.id !== 'string' || typeof m.name !== 'string') return null;
+  const now = new Date().toISOString();
+  const categories = Array.isArray(m.categories)
+    ? m.categories
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+        .filter((c) => typeof c.id === 'string' && typeof c.name === 'string')
+        .map((c) => ({
+          id: c.id as string,
+          name: (c.name as string).trim().slice(0, 40) || 'Category',
+          color: sanitizeColor(c.color),
+        }))
+    : [];
+  const nodes = Array.isArray(m.nodes)
+    ? m.nodes
+        .filter((n): n is Record<string, unknown> => Boolean(n && typeof n === 'object'))
+        .filter((n) => typeof n.id === 'string' && typeof n.label === 'string')
+        .map((n) => ({
+          id: n.id as string,
+          label: (n.label as string).trim().slice(0, 100) || 'Node',
+          notes: typeof n.notes === 'string' ? n.notes.trim().slice(0, 1500) : '',
+          categoryId: typeof n.categoryId === 'string' ? n.categoryId : categories[0]?.id ?? 'cat-idea',
+          x: typeof n.x === 'number' && Number.isFinite(n.x) ? n.x : 400,
+          y: typeof n.y === 'number' && Number.isFinite(n.y) ? n.y : 260,
+          linkedCharacterId: typeof n.linkedCharacterId === 'string' ? n.linkedCharacterId : undefined,
+          linkedEventId: typeof n.linkedEventId === 'string' ? n.linkedEventId : undefined,
+          linkedTimelineId: typeof n.linkedTimelineId === 'string' ? n.linkedTimelineId : undefined,
+        }))
+    : [];
+  const edges = Array.isArray(m.edges)
+    ? m.edges
+        .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+        .filter(
+          (e) =>
+            typeof e.id === 'string' &&
+            typeof e.fromId === 'string' &&
+            typeof e.toId === 'string'
+        )
+        .map((e) => ({
+          id: e.id as string,
+          fromId: e.fromId as string,
+          toId: e.toId as string,
+          style: (typeof e.style === 'string' && ALLOWED_EDGE_STYLES.has(e.style)
+            ? e.style
+            : 'solid') as import('../types.ts').MindMapEdgeStyle,
+          color: sanitizeColor(e.color),
+          label: typeof e.label === 'string' ? e.label.trim().slice(0, 60) : '',
+        }))
+    : [];
+  return {
+    id: m.id,
+    name: m.name.trim().slice(0, 100) || 'Untitled Mind Map',
+    categories,
+    nodes,
+    edges,
+    createdAt: typeof m.createdAt === 'string' ? m.createdAt : now,
+    updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : now,
+  };
+}
+
+function validateStoryMap(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return null;
+  const m = raw as Record<string, unknown>;
+  if (typeof m.id !== 'string' || typeof m.name !== 'string') return null;
+  const imageUrl = sanitizeCoverUrl(m.imageUrl);
+  if (!imageUrl) return null;
+  const now = new Date().toISOString();
+  const clampPct = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 50;
+  const locations = Array.isArray(m.locations)
+    ? m.locations
+        .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === 'object'))
+        .filter((l) => typeof l.id === 'string' && typeof l.name === 'string')
+        .map((l) => ({
+          id: l.id as string,
+          name: (l.name as string).trim().slice(0, 80) || 'Location',
+          kind: typeof l.kind === 'string' ? l.kind.trim().slice(0, 40) : '',
+          notes: typeof l.notes === 'string' ? l.notes.trim().slice(0, 1000) : '',
+          x: clampPct(l.x),
+          y: clampPct(l.y),
+          color: sanitizeColor(l.color),
+        }))
+    : [];
+  const tokens = Array.isArray(m.tokens)
+    ? m.tokens
+        .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
+        .filter((t) => typeof t.id === 'string' && typeof t.characterId === 'string')
+        .map((t) => ({
+          id: t.id as string,
+          characterId: t.characterId as string,
+          x: clampPct(t.x),
+          y: clampPct(t.y),
+          note: typeof t.note === 'string' ? t.note.trim().slice(0, 300) : '',
+        }))
+    : [];
+  const paths = Array.isArray(m.paths)
+    ? m.paths
+        .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+        .filter((p) => typeof p.id === 'string' && typeof p.name === 'string')
+        .map((p) => {
+          const legacyChar = typeof p.characterId === 'string' && p.characterId ? p.characterId : undefined;
+          const travelerIds = Array.isArray(p.travelerIds)
+            ? Array.from(
+                new Set(
+                  p.travelerIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
+                )
+              )
+            : legacyChar
+              ? [legacyChar]
+              : [];
+          return {
+            id: p.id as string,
+            name: (p.name as string).trim().slice(0, 80) || 'Journey',
+            color: sanitizeColor(p.color),
+            dashed: Boolean(p.dashed),
+            characterId: legacyChar,
+            travelerIds,
+            parentPathId: typeof p.parentPathId === 'string' ? p.parentPathId : undefined,
+            parentPointIndex:
+              typeof p.parentPointIndex === 'number' && Number.isInteger(p.parentPointIndex)
+                ? p.parentPointIndex
+                : undefined,
+            notes: typeof p.notes === 'string' ? p.notes.trim().slice(0, 1000) : '',
+            points: Array.isArray(p.points)
+              ? p.points
+                  .filter((pt): pt is Record<string, unknown> => Boolean(pt && typeof pt === 'object'))
+                  .map((pt) => ({
+                    x: clampPct(pt.x),
+                    y: clampPct(pt.y),
+                    year:
+                      typeof pt.year === 'number' && Number.isFinite(pt.year)
+                        ? Math.round(pt.year)
+                        : undefined,
+                    label:
+                      typeof pt.label === 'string' && pt.label.trim()
+                        ? pt.label.trim().slice(0, 60)
+                        : undefined,
+                  }))
+              : [],
+          };
+        })
+    : [];
+  return {
+    id: m.id,
+    name: m.name.trim().slice(0, 100) || 'Untitled Map',
+    description: typeof m.description === 'string' ? m.description.trim().slice(0, 240) : '',
+    imageUrl,
+    eraBeforeLabel:
+      typeof m.eraBeforeLabel === 'string' ? m.eraBeforeLabel.trim().slice(0, 24) : '',
+    eraAfterLabel:
+      typeof m.eraAfterLabel === 'string' ? m.eraAfterLabel.trim().slice(0, 24) : '',
+    locations,
+    tokens,
+    paths,
+    createdAt: typeof m.createdAt === 'string' ? m.createdAt : now,
+    updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : now,
+  };
+}
+
+const ALLOWED_MARKOV_CATS = new Set(['Character', 'Place', 'Other']);
+
+function validateMarkovList(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return null;
+  const l = raw as Record<string, unknown>;
+  if (typeof l.id !== 'string' || typeof l.name !== 'string') return null;
+  const entries = Array.isArray(l.entries)
+    ? l.entries
+        .filter((e): e is string => typeof e === 'string')
+        .map((e) => e.trim().slice(0, 60))
+        .filter(Boolean)
+    : [];
+  const category =
+    typeof l.category === 'string' && ALLOWED_MARKOV_CATS.has(l.category)
+      ? (l.category as import('../types.ts').MarkovListCategory)
+      : 'Character';
+  return {
+    id: l.id,
+    name: l.name.trim().slice(0, 80) || 'Custom List',
+    category,
+    entries,
+  };
+}
+
+const ALLOWED_WORLD_KINDS = new Set(['species', 'material', 'spell']);
+
+function validateWorldEntry(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return null;
+  const w = raw as Record<string, unknown>;
+  if (typeof w.id !== 'string' || typeof w.name !== 'string') return null;
+  const now = new Date().toISOString();
+  const kind =
+    typeof w.kind === 'string' && ALLOWED_WORLD_KINDS.has(w.kind)
+      ? (w.kind as import('../types.ts').WorldEntryKind)
+      : 'species';
+  const tags = Array.isArray(w.tags)
+    ? Array.from(
+        new Set(
+          w.tags
+            .filter((t): t is string => typeof t === 'string')
+            .map((t) => t.trim().slice(0, 40))
+            .filter(Boolean)
+        )
+      )
+    : [];
+  const str = (v: unknown, max = 2000) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+  return {
+    id: w.id,
+    kind,
+    name: str(w.name, 120) || 'Untitled Entry',
+    subtype: str(w.subtype, 60),
+    rarity: str(w.rarity, 40),
+    origin: str(w.origin, 140),
+    summary: str(w.summary, 400),
+    properties: str(w.properties, 3000),
+    costOrDrawback: str(w.costOrDrawback, 2000),
+    notes: str(w.notes, 5000),
+    tags,
+    color: sanitizeColor(w.color),
+    pinned: Boolean(w.pinned),
+    imageUrl: sanitizeCoverUrl(w.imageUrl),
+    createdAt: typeof w.createdAt === 'string' ? w.createdAt : now,
+    updatedAt: typeof w.updatedAt === 'string' ? w.updatedAt : now,
+  };
+}
+
+function validateProject(raw: unknown): Project | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const candidate = raw as Record<string, unknown>;
+  if (typeof candidate.id !== 'string' || typeof candidate.title !== 'string') {
+    return null;
+  }
+  const nodes = Array.isArray(candidate.nodes)
+    ? candidate.nodes.map(validateNode).filter((n): n is CodexNode => n !== null)
+    : [];
+  const characters = Array.isArray(candidate.characters)
+    ? candidate.characters
+        .map(validateCharacter)
+        .filter((ch): ch is NonNullable<ReturnType<typeof validateCharacter>> => ch !== null)
+    : [];
+  const customMetadataCategories = Array.isArray(candidate.customMetadataCategories)
+    ? candidate.customMetadataCategories
+        .map(validateCustomMetadataCategory)
+        .filter(
+          (cat): cat is NonNullable<ReturnType<typeof validateCustomMetadataCategory>> =>
+            cat !== null
+        )
+    : [];
+  const timelines = Array.isArray(candidate.timelines)
+    ? candidate.timelines
+        .map(validateTimeline)
+        .filter((tl): tl is NonNullable<ReturnType<typeof validateTimeline>> => tl !== null)
+    : [];
+  const mindMaps = Array.isArray(candidate.mindMaps)
+    ? candidate.mindMaps
+        .map(validateMindMap)
+        .filter((mm): mm is NonNullable<ReturnType<typeof validateMindMap>> => mm !== null)
+    : [];
+  const maps = Array.isArray(candidate.maps)
+    ? candidate.maps
+        .map(validateStoryMap)
+        .filter((mp): mp is NonNullable<ReturnType<typeof validateStoryMap>> => mp !== null)
+    : [];
+  const markovLists = Array.isArray(candidate.markovLists)
+    ? candidate.markovLists
+        .map(validateMarkovList)
+        .filter((ml): ml is NonNullable<ReturnType<typeof validateMarkovList>> => ml !== null)
+    : [];
+  const savedIdeas = Array.isArray(candidate.savedIdeas)
+    ? Array.from(
+        new Set(
+          candidate.savedIdeas
+            .filter((s): s is string => typeof s === 'string')
+            .map((s) => s.trim().slice(0, 400))
+            .filter(Boolean)
+        )
+      )
+    : [];
+  const worldEntries = Array.isArray(candidate.worldEntries)
+    ? candidate.worldEntries
+        .map(validateWorldEntry)
+        .filter((we): we is NonNullable<ReturnType<typeof validateWorldEntry>> => we !== null)
+    : [];
+  const status =
+    typeof candidate.status === 'string' && ALLOWED_STATUSES.has(candidate.status as ProjectStatus)
+      ? (candidate.status as ProjectStatus)
+      : 'Drafting';
+  const now = new Date().toISOString();
+  return {
+    id: candidate.id,
+    title: candidate.title.trim().slice(0, 120) || 'Untitled Book',
+    subtitle:
+      typeof candidate.subtitle === 'string' ? candidate.subtitle.trim().slice(0, 200) : '',
+    category:
+      typeof candidate.category === 'string' && candidate.category.trim()
+        ? candidate.category.trim().slice(0, 40)
+        : 'General',
+    status,
+    coverUrl: sanitizeCoverUrl(candidate.coverUrl),
+    accentColor: sanitizeColor(candidate.accentColor),
+    pinned: Boolean(candidate.pinned),
+    activeFile: typeof candidate.activeFile === 'string' ? candidate.activeFile : null,
+    nodes,
+    characters,
+    customMetadataCategories,
+    timelines,
+    mindMaps,
+    maps,
+    markovLists,
+    savedIdeas,
+    worldEntries,
+    createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : now,
+    updatedAt: typeof candidate.updatedAt === 'string' ? candidate.updatedAt : now,
+  };
+}
+
+export function parseImportedState(jsonText: string): CodexState | null {
+  try {
+    const raw = JSON.parse(jsonText) as Record<string, unknown>;
+    if (!raw || typeof raw !== 'object') return null;
+    const theme = raw.theme === 'light' ? 'light' : 'dark';
+
+    // New multi-project format
+    if (Array.isArray(raw.projects)) {
+      const projects = raw.projects
+        .map(validateProject)
+        .filter((p): p is Project => p !== null);
+      const activeProjectId =
+        typeof raw.activeProjectId === 'string' &&
+        projects.some((p) => p.id === raw.activeProjectId)
+          ? raw.activeProjectId
+          : null;
+      const activeProj = projects.find((p) => p.id === activeProjectId) ?? null;
+      let wallpapers: CodexState['wallpapers'] = undefined;
+      if (raw.wallpapers && typeof raw.wallpapers === 'object') {
+        const w = raw.wallpapers as Record<string, unknown>;
+        const light = sanitizeCoverUrl(w.light);
+        const dark = sanitizeCoverUrl(w.dark);
+        if (light || dark) {
+          wallpapers = {
+            light: light ?? '/src/assets/images/author_hub_daylight_waves_1797776130499.jpg',
+            dark: dark ?? '/src/assets/images/author_hub_dark_mesh_1797773204191.jpg',
+            customLight: sanitizeCoverUrl(w.customLight),
+            customDark: sanitizeCoverUrl(w.customDark),
+          };
+        }
+      }
+      return {
+        theme,
+        activeProjectId,
+        activeFile: activeProj?.activeFile ?? null,
+        nodes: activeProj?.nodes ?? [],
+        projects,
+        wallpapers,
+      };
+    }
+
+    // Legacy single-workspace backup format: migrate seamlessly into one project
+    if (Array.isArray(raw.nodes)) {
+      const nodes = raw.nodes.map(validateNode).filter((n): n is CodexNode => n !== null);
+      const activeFile = typeof raw.activeFile === 'string' ? raw.activeFile : null;
+      const now = new Date().toISOString();
+      const migrated: Project = {
+        id: `project-imported-${Date.now()}`,
+        title: 'Imported Book',
+        subtitle: 'Restored from a previous Author Hub backup',
+        category: 'General',
+        status: 'Drafting',
+        coverUrl: '/src/assets/images/cover_citadel_dawn_1797774738746.jpg',
+        accentColor: '#3b6ea5',
+        pinned: false,
+        activeFile,
+        nodes,
+        createdAt: now,
+        updatedAt: now,
+      };
+      return {
+        theme,
+        activeProjectId: null,
+        activeFile: migrated.activeFile,
+        nodes: migrated.nodes,
+        projects: [migrated],
+      };
+    }
+
+    return null;
+  } catch {
+    return null;
+  }
+}

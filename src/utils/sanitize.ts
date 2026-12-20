@@ -690,6 +690,11 @@ function validateStoryMap(raw: unknown) {
               typeof p.parentPointIndex === 'number' && Number.isInteger(p.parentPointIndex)
                 ? p.parentPointIndex
                 : undefined,
+            rejoinPathId: typeof p.rejoinPathId === 'string' ? p.rejoinPathId : undefined,
+            rejoinPointIndex:
+              typeof p.rejoinPointIndex === 'number' && Number.isInteger(p.rejoinPointIndex)
+                ? p.rejoinPointIndex
+                : undefined,
             notes: typeof p.notes === 'string' ? p.notes.trim().slice(0, 1000) : '',
             points: Array.isArray(p.points)
               ? p.points

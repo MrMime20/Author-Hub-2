@@ -6,6 +6,7 @@ import {
   Crosshair,
   ExternalLink,
   GitFork,
+  Link2,
   Map as MapIcon,
   MapPin,
   Minus,
@@ -20,6 +21,7 @@ import {
   Square,
   Trash2,
   Undo2,
+  Unlink2,
   Upload,
   UserPlus,
   X,
@@ -176,31 +178,308 @@ function resolvePathTimes(points: MapJourneyPoint[]): number[] | null {
 }
 
 /**
- * Given a path and the current scrubber value (year or 0..100 percent),
- * return the active marker position or null if the path hasn't started yet / ended.
+ * Compute normalized arc-length progress [0..1] for each waypoint index.
+ */
+function computeArcProgress(points: MapJourneyPoint[]): number[] {
+  if (points.length === 0) return [];
+  const res: number[] = [0];
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    res.push(total);
+  }
+  if (total <= 0) {
+    return points.map((_, i) => (points.length > 1 ? i / (points.length - 1) : 0));
+  }
+  return res.map((d) => d / total);
+}
+
+/**
+ * Resolve the root anchor waypoint when a branch start or rejoin end is welded to another path.
+ * Includes a cycle guard so circular links cannot infinite-loop.
+ */
+function resolveJunctionRoot(
+  paths: MapJourneyPath[],
+  pathId: string,
+  pointIndex: number
+): {pathId: string; pointIndex: number} {
+  let curPathId = pathId;
+  let curIdx = pointIndex;
+  const visited = new Set<string>();
+  const byId = new Map(paths.map((p) => [p.id, p]));
+
+  while (true) {
+    const key = `${curPathId}:${curIdx}`;
+    if (visited.has(key)) break;
+    visited.add(key);
+
+    const p = byId.get(curPathId);
+    if (!p) break;
+
+    if (curIdx === 0 && p.parentPathId !== undefined && p.parentPointIndex !== undefined) {
+      const parent = byId.get(p.parentPathId);
+      if (parent && parent.points[p.parentPointIndex]) {
+        curPathId = parent.id;
+        curIdx = p.parentPointIndex;
+        continue;
+      }
+    }
+
+    if (
+      curIdx === p.points.length - 1 &&
+      p.rejoinPathId !== undefined &&
+      p.rejoinPointIndex !== undefined
+    ) {
+      const target = byId.get(p.rejoinPathId);
+      if (target && target.points[p.rejoinPointIndex]) {
+        curPathId = target.id;
+        curIdx = p.rejoinPointIndex;
+        continue;
+      }
+    }
+
+    break;
+  }
+
+  return {pathId: curPathId, pointIndex: curIdx};
+}
+
+/**
+ * Keep every branch's start (parentPathId) and rejoin end (rejoinPathId) welded to its
+ * target waypoint's coordinates and year. Runs multiple passes for nested branches.
+ */
+function syncConnectedEndpoints(paths: MapJourneyPath[]): MapJourneyPath[] {
+  let next = paths;
+  for (let pass = 0; pass < 5; pass++) {
+    let changed = false;
+    const byId = new Map(next.map((p) => [p.id, p]));
+    const updated = next.map((p) => {
+      if (p.points.length === 0) return p;
+      let pts = p.points;
+      let ptsChanged = false;
+
+      // Weld branch start to parent waypoint
+      if (p.parentPathId !== undefined && p.parentPointIndex !== undefined) {
+        const parent = byId.get(p.parentPathId);
+        const anchor = parent?.points[p.parentPointIndex];
+        if (anchor) {
+          const first = pts[0];
+          const nextYear = anchor.year !== undefined ? anchor.year : first.year;
+          if (first.x !== anchor.x || first.y !== anchor.y || first.year !== nextYear) {
+            if (!ptsChanged) {
+              pts = [...pts];
+              ptsChanged = true;
+            }
+            pts[0] = {...first, x: anchor.x, y: anchor.y, year: nextYear};
+          }
+        }
+      }
+
+      // Weld branch end to rejoin target waypoint
+      if (p.rejoinPathId !== undefined && p.rejoinPointIndex !== undefined) {
+        const target = byId.get(p.rejoinPathId);
+        const anchor = target?.points[p.rejoinPointIndex];
+        if (anchor) {
+          const lastIdx = pts.length - 1;
+          const last = pts[lastIdx];
+          const nextYear = anchor.year !== undefined ? anchor.year : last.year;
+          if (last.x !== anchor.x || last.y !== anchor.y || last.year !== nextYear) {
+            if (!ptsChanged) {
+              pts = [...pts];
+              ptsChanged = true;
+            }
+            pts[lastIdx] = {...last, x: anchor.x, y: anchor.y, year: nextYear};
+          }
+        }
+      }
+
+      if (ptsChanged) {
+        changed = true;
+        return {...p, points: pts};
+      }
+      return p;
+    });
+    next = updated;
+    if (!changed) break;
+  }
+  return next;
+}
+
+/** Update branch anchor indices after inserting a waypoint at index (afterIdx + 1) on targetPathId. */
+function reindexBranchesForInsert(
+  paths: MapJourneyPath[],
+  targetPathId: string,
+  afterIdx: number
+): MapJourneyPath[] {
+  return paths.map((p) => {
+    if (p.id === targetPathId) return p;
+    let changed = false;
+    let nextParentIdx = p.parentPointIndex;
+    let nextRejoinIdx = p.rejoinPointIndex;
+    if (
+      p.parentPathId === targetPathId &&
+      nextParentIdx !== undefined &&
+      nextParentIdx > afterIdx
+    ) {
+      nextParentIdx += 1;
+      changed = true;
+    }
+    if (
+      p.rejoinPathId === targetPathId &&
+      nextRejoinIdx !== undefined &&
+      nextRejoinIdx > afterIdx
+    ) {
+      nextRejoinIdx += 1;
+      changed = true;
+    }
+    return changed ? {...p, parentPointIndex: nextParentIdx, rejoinPointIndex: nextRejoinIdx} : p;
+  });
+}
+
+/** Update or detach branch anchors when removing waypoint removeIdx from targetPathId. */
+function reindexBranchesForRemove(
+  paths: MapJourneyPath[],
+  targetPathId: string,
+  removeIdx: number
+): MapJourneyPath[] {
+  return paths.map((p) => {
+    if (p.id === targetPathId) return p;
+    let changed = false;
+    let parentPathId = p.parentPathId;
+    let parentPointIndex = p.parentPointIndex;
+    let rejoinPathId = p.rejoinPathId;
+    let rejoinPointIndex = p.rejoinPointIndex;
+
+    if (parentPathId === targetPathId && parentPointIndex !== undefined) {
+      if (parentPointIndex === removeIdx) {
+        parentPathId = undefined;
+        parentPointIndex = undefined;
+        changed = true;
+      } else if (parentPointIndex > removeIdx) {
+        parentPointIndex -= 1;
+        changed = true;
+      }
+    }
+    if (rejoinPathId === targetPathId && rejoinPointIndex !== undefined) {
+      if (rejoinPointIndex === removeIdx) {
+        rejoinPathId = undefined;
+        rejoinPointIndex = undefined;
+        changed = true;
+      } else if (rejoinPointIndex > removeIdx) {
+        rejoinPointIndex -= 1;
+        changed = true;
+      }
+    }
+    return changed
+      ? {...p, parentPathId, parentPointIndex, rejoinPathId, rejoinPointIndex}
+      : p;
+  });
+}
+
+/** Clear branch references pointing to a deleted path. */
+function detachBranchesFromPath(paths: MapJourneyPath[], deletedPathId: string): MapJourneyPath[] {
+  return paths.map((p) => {
+    const clearParent = p.parentPathId === deletedPathId;
+    const clearRejoin = p.rejoinPathId === deletedPathId;
+    if (!clearParent && !clearRejoin) return p;
+    return {
+      ...p,
+      parentPathId: clearParent ? undefined : p.parentPathId,
+      parentPointIndex: clearParent ? undefined : p.parentPointIndex,
+      rejoinPathId: clearRejoin ? undefined : p.rejoinPathId,
+      rejoinPointIndex: clearRejoin ? undefined : p.rejoinPointIndex,
+    };
+  });
+}
+
+/** Collect a map of "pathId:pointIndex" -> junction kind for visual rendering. */
+function getJunctionMap(
+  paths: MapJourneyPath[]
+): Map<string, {splits: number; rejoins: number}> {
+  const map = new Map<string, {splits: number; rejoins: number}>();
+  const bump = (key: string, field: 'splits' | 'rejoins') => {
+    const cur = map.get(key) ?? {splits: 0, rejoins: 0};
+    cur[field] += 1;
+    map.set(key, cur);
+  };
+  for (const p of paths) {
+    if (p.parentPathId !== undefined && p.parentPointIndex !== undefined) {
+      bump(`${p.parentPathId}:${p.parentPointIndex}`, 'splits');
+    }
+    if (p.rejoinPathId !== undefined && p.rejoinPointIndex !== undefined) {
+      bump(`${p.rejoinPathId}:${p.rejoinPointIndex}`, 'rejoins');
+    }
+  }
+  return map;
+}
+
+interface PathSample {
+  x: number;
+  y: number;
+  active: boolean;
+  finished: boolean;
+  /** Index of the waypoint most recently passed (or reached). */
+  reachedIndex: number;
+}
+
+/**
+ * Sample a path's position and reached waypoint index at the current scrubber value.
  */
 function samplePathAtTime(
   path: MapJourneyPath,
   currentValue: number,
   useYears: boolean
-): {x: number; y: number; active: boolean; finished: boolean} | null {
+): PathSample | null {
   if (path.points.length < 2) return null;
+
   if (!useYears) {
-    const pt = interpolateByProgress(path.points, currentValue / 100);
-    return {x: pt.x, y: pt.y, active: currentValue > 0 && currentValue < 100, finished: currentValue >= 100};
+    const progress = Math.max(0, Math.min(1, currentValue / 100));
+    const arc = computeArcProgress(path.points);
+    let reachedIndex = 0;
+    for (let i = 0; i < arc.length; i++) {
+      if (progress + 1e-6 >= arc[i]) reachedIndex = i;
+    }
+    const pt = interpolateByProgress(path.points, progress);
+    return {
+      x: pt.x,
+      y: pt.y,
+      active: currentValue > 0 && currentValue < 100,
+      finished: currentValue >= 100,
+      reachedIndex,
+    };
   }
+
   const times = resolvePathTimes(path.points);
   if (!times) {
-    // Untimed path: stay visible at start until user assigns years
-    return {x: path.points[0].x, y: path.points[0].y, active: false, finished: false};
+    // Untimed path on a timed map: wait at start waypoint
+    return {
+      x: path.points[0].x,
+      y: path.points[0].y,
+      active: false,
+      finished: false,
+      reachedIndex: 0,
+    };
   }
+
   const start = times[0];
   const end = times[times.length - 1];
   if (currentValue < start) return null;
   if (currentValue >= end) {
     const last = path.points[path.points.length - 1];
-    return {x: last.x, y: last.y, active: false, finished: true};
+    return {
+      x: last.x,
+      y: last.y,
+      active: false,
+      finished: true,
+      reachedIndex: path.points.length - 1,
+    };
   }
+
+  let reachedIndex = 0;
+  for (let i = 0; i < times.length; i++) {
+    if (currentValue >= times[i]) reachedIndex = i;
+  }
+
   for (let i = 0; i < times.length - 1; i++) {
     const t0 = times[i];
     const t1 = times[i + 1];
@@ -211,10 +490,142 @@ function samplePathAtTime(
         y: path.points[i].y + (path.points[i + 1].y - path.points[i].y) * frac,
         active: true,
         finished: false,
+        reachedIndex,
       };
     }
   }
   return null;
+}
+
+/**
+ * Determine whether a branch's travelers have already departed their parent path at currentValue.
+ */
+function hasBranchDeparted(
+  branch: MapJourneyPath,
+  parentSample: PathSample | null,
+  pathsById: Map<string, MapJourneyPath>,
+  currentValue: number,
+  useYears: boolean
+): boolean {
+  if (branch.parentPathId === undefined || branch.parentPointIndex === undefined) return false;
+  const parent = pathsById.get(branch.parentPathId);
+  if (!parent) return false;
+
+  if (useYears) {
+    const parentTimes = resolvePathTimes(parent.points);
+    if (parentTimes && parentTimes[branch.parentPointIndex] !== undefined) {
+      return currentValue >= parentTimes[branch.parentPointIndex];
+    }
+    const branchTimes = resolvePathTimes(branch.points);
+    if (branchTimes) {
+      return currentValue >= branchTimes[0];
+    }
+  }
+  return parentSample ? parentSample.reachedIndex >= branch.parentPointIndex : false;
+}
+
+/**
+ * Compute all animated path markers and their active (non-duplicated) travelers at currentValue:
+ * - When a traveler splits off onto a child branch, they LEAVE the parent path from that stop onward.
+ * - When a branch reconnects to a target path and both have reached the rejoin stop, the branch's
+ *   active travelers MERGE back onto the target path and the branch marker hides to avoid duplicates.
+ */
+function computeJourneyFrameState(
+  paths: MapJourneyPath[],
+  currentValue: number,
+  useYears: boolean,
+  characterMap: Map<string, CharacterProfile>
+): {path: MapJourneyPath; sample: PathSample; travelers: CharacterProfile[]}[] {
+  const pathsById = new Map(paths.map((p) => [p.id, p]));
+  const samples = new Map<string, PathSample | null>();
+  for (const p of paths) {
+    samples.set(p.id, samplePathAtTime(p, currentValue, useYears));
+  }
+
+  // Memoized active traveler IDs per path at currentValue (handles nested splits & rejoins)
+  const activeIdCache = new Map<string, string[]>();
+  const visiting = new Set<string>();
+
+  const getActiveIds = (pathId: string): string[] => {
+    const cached = activeIdCache.get(pathId);
+    if (cached) return cached;
+    if (visiting.has(pathId)) return [];
+    const p = pathsById.get(pathId);
+    if (!p) return [];
+
+    visiting.add(pathId);
+    const pSample = samples.get(pathId) ?? null;
+    const set = new Set<string>(getPathTravelers(p));
+
+    // Collect split & rejoin events attached to this path in waypoint order
+    const events: {wpIdx: number; order: number; kind: 'split' | 'rejoin'; branch: MapJourneyPath}[] = [];
+    for (const other of paths) {
+      if (other.id === pathId) continue;
+      if (other.parentPathId === pathId && other.parentPointIndex !== undefined) {
+        events.push({wpIdx: other.parentPointIndex, order: 1, kind: 'split', branch: other});
+      }
+      if (other.rejoinPathId === pathId && other.rejoinPointIndex !== undefined) {
+        events.push({wpIdx: other.rejoinPointIndex, order: 0, kind: 'rejoin', branch: other});
+      }
+    }
+    events.sort((a, b) => a.wpIdx - b.wpIdx || a.order - b.order);
+
+    for (const ev of events) {
+      if (ev.kind === 'split') {
+        if (hasBranchDeparted(ev.branch, pSample, pathsById, currentValue, useYears)) {
+          for (const cid of getPathTravelers(ev.branch)) {
+            set.delete(cid);
+          }
+        }
+      } else {
+        const bSample = samples.get(ev.branch.id) ?? null;
+        const targetReached = pSample ? pSample.reachedIndex >= ev.wpIdx : false;
+        const branchArrived = Boolean(bSample?.finished);
+        if (targetReached && branchArrived) {
+          for (const cid of getActiveIds(ev.branch.id)) {
+            set.add(cid);
+          }
+        }
+      }
+    }
+
+    visiting.delete(pathId);
+    const out = Array.from(set);
+    activeIdCache.set(pathId, out);
+    return out;
+  };
+
+  const results: {path: MapJourneyPath; sample: PathSample; travelers: CharacterProfile[]}[] = [];
+
+  for (const path of paths) {
+    const sample = samples.get(path.id) ?? null;
+    if (!sample) continue;
+
+    // If this branch has a rejoin target and BOTH the branch finished AND the target reached
+    // that rejoin stop, hide this branch marker so its travelers appear only on the target path.
+    if (path.rejoinPathId !== undefined && path.rejoinPointIndex !== undefined && sample.finished) {
+      const targetSample = samples.get(path.rejoinPathId) ?? null;
+      if (targetSample && targetSample.reachedIndex >= path.rejoinPointIndex) {
+        continue;
+      }
+    }
+
+    const baseTravelers = getPathTravelers(path);
+    const activeIds = getActiveIds(path.id);
+
+    // If everyone on this path has split off onto child branches, don't show a ghost dot
+    if (baseTravelers.length > 0 && activeIds.length === 0) {
+      continue;
+    }
+
+    const travelers = activeIds
+      .map((cid) => characterMap.get(cid))
+      .filter((c): c is CharacterProfile => Boolean(c));
+
+    results.push({path, sample, travelers});
+  }
+
+  return results;
 }
 
 export function MapLibraryWorkspace({
@@ -244,7 +655,10 @@ export function MapLibraryWorkspace({
     parentPointIndex: number;
     color: string;
     parentName: string;
+    parentTravelerIds: string[];
+    travelerIds: string[];
   } | null>(null);
+  const [pickingReconnectForPathId, setPickingReconnectForPathId] = useState<string | null>(null);
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({x: 0, y: 0});
@@ -332,6 +746,7 @@ export function MapLibraryWorkspace({
     setMoveWholePath(false);
     setDraftPoints([]);
     setDraftBranchMeta(null);
+    setPickingReconnectForPathId(null);
     setTool('select');
     setZoom(1);
     setPan({x: 0, y: 0});
@@ -388,25 +803,25 @@ export function MapLibraryWorkspace({
             tokens: m.tokens.map((tk) => (tk.id === drag.id ? {...tk, x: pt.x, y: pt.y} : tk)),
           }));
         } else if (drag.kind === 'waypoint') {
-          updateMapRef.current((m) => ({
-            ...m,
-            paths: m.paths.map((p) =>
-              p.id === drag.pathId
+          updateMapRef.current((m) => {
+            const root = resolveJunctionRoot(m.paths, drag.pathId, drag.pointIndex);
+            const moved = m.paths.map((p) =>
+              p.id === root.pathId
                 ? {
                     ...p,
                     points: p.points.map((wp, idx) =>
-                      idx === drag.pointIndex ? {...wp, x: pt.x, y: pt.y} : wp
+                      idx === root.pointIndex ? {...wp, x: pt.x, y: pt.y} : wp
                     ),
                   }
                 : p
-            ),
-          }));
+            );
+            return {...m, paths: syncConnectedEndpoints(moved)};
+          });
         } else if (drag.kind === 'wholePath') {
           const dx = pt.x - drag.startPt.x;
           const dy = pt.y - drag.startPt.y;
-          updateMapRef.current((m) => ({
-            ...m,
-            paths: m.paths.map((p) =>
+          updateMapRef.current((m) => {
+            const moved = m.paths.map((p) =>
               p.id === drag.pathId
                 ? {
                     ...p,
@@ -417,8 +832,9 @@ export function MapLibraryWorkspace({
                     })),
                   }
                 : p
-            ),
-          }));
+            );
+            return {...m, paths: syncConnectedEndpoints(moved)};
+          });
         }
         return;
       }
@@ -579,6 +995,11 @@ export function MapLibraryWorkspace({
       return;
     }
 
+    if (pickingReconnectForPathId) {
+      setPickingReconnectForPathId(null);
+      return;
+    }
+
     setSelectedLocId(null);
     setSelectedTokenId(null);
     setSelectedPathId(null);
@@ -587,14 +1008,28 @@ export function MapLibraryWorkspace({
     setEraPopoverOpen(false);
   };
 
-  const handleFinishPath = () => {
-    if (!activeMap || draftPoints.length < 2) {
+  const handleFinishPath = (rejoinTarget?: {pathId: string; pointIndex: number}) => {
+    if (!activeMap) return;
+    let pts = draftPoints;
+    if (rejoinTarget) {
+      const targetPath = activeMap.paths.find((p) => p.id === rejoinTarget.pathId);
+      const targetWp = targetPath?.points[rejoinTarget.pointIndex];
+      if (targetWp) {
+        pts = [...pts, {x: targetWp.x, y: targetWp.y, year: targetWp.year, label: targetWp.label}];
+      }
+    }
+    if (pts.length < 2) {
       setDraftPoints([]);
       setDraftBranchMeta(null);
       setTool('select');
       return;
     }
     const branch = draftBranchMeta;
+    const travelers = branch
+      ? branch.travelerIds
+      : pendingTokenCharId
+        ? [pendingTokenCharId]
+        : [];
     const newPath: MapJourneyPath = {
       id: generateId('path'),
       name: branch ? `${branch.parentName} Branch` : `Journey ${activeMap.paths.length + 1}`,
@@ -602,13 +1037,19 @@ export function MapLibraryWorkspace({
         ? branch.color
         : COLOR_SWATCHES[activeMap.paths.length % COLOR_SWATCHES.length],
       dashed: true,
-      travelerIds: pendingTokenCharId ? [pendingTokenCharId] : [],
+      characterId: travelers[0],
+      travelerIds: travelers,
       parentPathId: branch?.parentPathId,
       parentPointIndex: branch?.parentPointIndex,
-      points: draftPoints,
+      rejoinPathId: rejoinTarget?.pathId,
+      rejoinPointIndex: rejoinTarget?.pointIndex,
+      points: pts,
       notes: '',
     };
-    updateMap((m) => ({...m, paths: [...m.paths, newPath]}));
+    updateMap((m) => ({
+      ...m,
+      paths: syncConnectedEndpoints([...m.paths, newPath]),
+    }));
     setDraftPoints([]);
     setDraftBranchMeta(null);
     setSelectedPathId(newPath.id);
@@ -616,7 +1057,13 @@ export function MapLibraryWorkspace({
     setSelectedLocId(null);
     setSelectedTokenId(null);
     setTool('select');
-    onNotice(`Saved "${newPath.name}". Drag dots to reshape or add years!`);
+    onNotice(
+      rejoinTarget
+        ? `Saved "${newPath.name}" and reconnected it to the journey.`
+        : branch
+          ? `Saved "${newPath.name}". Selected travelers split off at this stop.`
+          : `Saved "${newPath.name}". Drag dots to reshape or add years!`
+    );
   };
 
   const handleStartBranch = (path: MapJourneyPath, wpIdx: number) => {
@@ -624,23 +1071,44 @@ export function MapLibraryWorkspace({
     if (!wp) return;
     const nextColor =
       COLOR_SWATCHES[(COLOR_SWATCHES.indexOf(path.color) + 2) % COLOR_SWATCHES.length];
+    const parentTravelers = getPathTravelers(path);
     setDraftBranchMeta({
       parentPathId: path.id,
       parentPointIndex: wpIdx,
       color: nextColor,
       parentName: path.name,
+      parentTravelerIds: parentTravelers,
+      travelerIds: parentTravelers.length > 0 ? [parentTravelers[0]] : [],
     });
     setDraftPoints([{x: wp.x, y: wp.y, year: wp.year, label: wp.label}]);
+    setPickingReconnectForPathId(null);
     setSelectedPathId(null);
     setSelectedWaypointIdx(null);
     setTool('path');
-    onNotice('Click on the map to draw where the split-off group travels.');
+    onNotice('Draw the branch stops. Click any stop on another path to reconnect later.');
+  };
+
+  const handleAttachRejoin = (branchPathId: string, targetPathId: string, targetPointIndex: number) => {
+    updateMap((m) => {
+      const next = m.paths.map((p) =>
+        p.id === branchPathId
+          ? {
+              ...p,
+              rejoinPathId: targetPathId,
+              rejoinPointIndex: targetPointIndex,
+            }
+          : p
+      );
+      return {...m, paths: syncConnectedEndpoints(next)};
+    });
+    setPickingReconnectForPathId(null);
+    setSelectedPathId(branchPathId);
+    onNotice('Branch reconnected — its travelers will rejoin at that stop.');
   };
 
   const handleInsertMidpoint = (pathId: string, afterIdx: number) => {
-    updateMap((m) => ({
-      ...m,
-      paths: m.paths.map((p) => {
+    updateMap((m) => {
+      const inserted = m.paths.map((p) => {
         if (p.id !== pathId) return p;
         const a = p.points[afterIdx];
         const b = p.points[afterIdx + 1];
@@ -656,8 +1124,9 @@ export function MapLibraryWorkspace({
         const nextPts = [...p.points];
         nextPts.splice(afterIdx + 1, 0, mid);
         return {...p, points: nextPts};
-      }),
-    }));
+      });
+      return {...m, paths: reindexBranchesForInsert(inserted, pathId, afterIdx)};
+    });
     setSelectedWaypointIdx(afterIdx + 1);
   };
 
@@ -693,21 +1162,23 @@ export function MapLibraryWorkspace({
       ? selectedPath.points[selectedWaypointIdx] ?? null
       : null;
 
+  const junctionMap = useMemo(
+    () => (activeMap ? getJunctionMap(activeMap.paths) : new Map()),
+    [activeMap]
+  );
+
   // Live animated positions for ALL paths at current scrubber value
+  // (split-off travelers leave their parent path and rejoin seamlessly on reconnect)
   const activeMarkers = useMemo(() => {
     if (!activeMap || activeMap.paths.length === 0) return [];
     const showAlways = simPlaying || simValue > timeRange.min;
     if (!showAlways) return [];
-    return activeMap.paths
-      .map((path) => {
-        const sample = samplePathAtTime(path, simValue, timeRange.useYears);
-        if (!sample) return null;
-        const travelers = getPathTravelers(path)
-          .map((cid) => characterMap.get(cid))
-          .filter((c): c is CharacterProfile => Boolean(c));
-        return {path, sample, travelers};
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
+    return computeJourneyFrameState(
+      activeMap.paths,
+      simValue,
+      timeRange.useYears,
+      characterMap
+    );
   }, [activeMap, simPlaying, simValue, timeRange, characterMap]);
 
   // --- Map Library Shelf View ---
@@ -895,6 +1366,7 @@ export function MapLibraryWorkspace({
                 type="button"
                 onClick={() => {
                   setTool(id);
+                  setPickingReconnectForPathId(null);
                   if (id !== 'path') {
                     setDraftPoints([]);
                     setDraftBranchMeta(null);
@@ -998,44 +1470,103 @@ export function MapLibraryWorkspace({
         )}
 
         {tool === 'path' && (
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-600 dark:text-zinc-300">
-            <span>
-              {draftBranchMeta
-                ? `Drawing branch from ${draftBranchMeta.parentName} (${draftPoints.length} pts)`
-                : `Tap stops on the map (${draftPoints.length} placed)`}
-            </span>
-            <div className="flex items-center gap-1.5">
-              {draftPoints.length > (draftBranchMeta ? 1 : 0) && (
+          <div className="mt-2 space-y-2 text-xs text-zinc-600 dark:text-zinc-300">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {draftBranchMeta
+                  ? `Branch from ${draftBranchMeta.parentName} (${draftPoints.length} pts) · click a stop on any path to reconnect`
+                  : `Tap stops on the map (${draftPoints.length} placed)`}
+              </span>
+              <div className="flex items-center gap-1.5">
+                {draftPoints.length > (draftBranchMeta ? 1 : 0) && (
+                  <button
+                    type="button"
+                    onClick={() => setDraftPoints((prev) => prev.slice(0, -1))}
+                    className="glass-btn px-2.5 py-1 text-xs"
+                  >
+                    <Undo2 className="h-3 w-3" />
+                    Undo
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => setDraftPoints((prev) => prev.slice(0, -1))}
+                  onClick={() => handleFinishPath()}
+                  disabled={draftPoints.length < 2}
+                  className="glass-btn-primary px-3 py-1 text-xs font-medium disabled:opacity-45"
+                >
+                  <Check className="h-3 w-3" />
+                  Save Path
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftPoints([]);
+                    setDraftBranchMeta(null);
+                    setTool('select');
+                  }}
                   className="glass-btn px-2.5 py-1 text-xs"
                 >
-                  <Undo2 className="h-3 w-3" />
-                  Undo
+                  Cancel
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={handleFinishPath}
-                disabled={draftPoints.length < 2}
-                className="glass-btn-primary px-3 py-1 text-xs font-medium disabled:opacity-45"
-              >
-                <Check className="h-3 w-3" />
-                Save Path
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDraftPoints([]);
-                  setDraftBranchMeta(null);
-                  setTool('select');
-                }}
-                className="glass-btn px-2.5 py-1 text-xs"
-              >
-                Cancel
-              </button>
+              </div>
             </div>
+
+            {draftBranchMeta && draftBranchMeta.parentTravelerIds.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  Who splits off:
+                </span>
+                {draftBranchMeta.parentTravelerIds.map((cid) => {
+                  const c = characterMap.get(cid);
+                  if (!c) return null;
+                  const active = draftBranchMeta.travelerIds.includes(cid);
+                  return (
+                    <button
+                      key={cid}
+                      type="button"
+                      onClick={() =>
+                        setDraftBranchMeta((prev) => {
+                          if (!prev) return prev;
+                          const next = prev.travelerIds.includes(cid)
+                            ? prev.travelerIds.filter((x) => x !== cid)
+                            : [...prev.travelerIds, cid];
+                          return {...prev, travelerIds: next};
+                        })
+                      }
+                      className={`inline-flex items-center gap-1 rounded-full border py-0.5 pl-0.5 pr-2 text-[11px] transition-colors ${
+                        active
+                          ? 'border-[#007AFF] bg-[#007AFF]/14 font-medium text-[#0058B8] dark:border-[#5AC8FA] dark:text-white'
+                          : 'border-zinc-900/12 bg-white/60 text-zinc-600 dark:border-white/12 dark:bg-white/[0.06] dark:text-zinc-300'
+                      }`}
+                    >
+                      <CharacterAvatar
+                        name={c.name}
+                        avatarUrl={c.avatarUrl}
+                        accentColor={c.accentColor}
+                        className="h-4.5 w-4.5 rounded-full"
+                        textClassName="text-[7.5px]"
+                      />
+                      <span>{c.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {pickingReconnectForPathId && (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[#0058B8] dark:text-[#5AC8FA]">
+            <span className="font-medium">
+              Click a glowing stop on another path to reconnect the end of this branch.
+            </span>
+            <button
+              type="button"
+              onClick={() => setPickingReconnectForPathId(null)}
+              className="glass-btn px-2.5 py-1 text-xs"
+            >
+              Cancel
+            </button>
           </div>
         )}
       </div>
@@ -1147,6 +1678,73 @@ export function MapLibraryWorkspace({
               />
             )}
           </svg>
+
+          {/* Connected Split / Rejoin Junction Rings */}
+          {activeMap.paths.map((path) =>
+            path.points.map((wp, idx) => {
+              const info = junctionMap.get(`${path.id}:${idx}`);
+              if (!info) return null;
+              return (
+                <span
+                  key={`junc-${path.id}-${idx}`}
+                  title={
+                    info.splits > 0 && info.rejoins > 0
+                      ? 'Split & Rejoin junction'
+                      : info.splits > 0
+                        ? `Branch split junction (${info.splits})`
+                        : `Branch rejoin junction (${info.rejoins})`
+                  }
+                  className="pointer-events-none absolute z-10 flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-white/85 shadow-[0_2px_8px_rgba(0,0,0,0.45)]"
+                  style={{left: `${wp.x}%`, top: `${wp.y}%`}}
+                >
+                  <span
+                    className="h-2.5 w-2.5 rounded-full"
+                    style={{backgroundColor: path.color}}
+                  />
+                </span>
+              );
+            })
+          )}
+
+          {/* Clickable snap targets while drawing a branch or picking a reconnect stop */}
+          {(pickingReconnectForPathId || (tool === 'path' && draftPoints.length >= 1)) &&
+            activeMap.paths.map((path) => {
+              if (pickingReconnectForPathId && path.id === pickingReconnectForPathId) return null;
+              return path.points.map((wp, idx) => {
+                // Prevent reconnecting right back to the exact same start split point
+                if (
+                  draftBranchMeta &&
+                  path.id === draftBranchMeta.parentPathId &&
+                  idx === draftBranchMeta.parentPointIndex
+                ) {
+                  return null;
+                }
+                return (
+                  <button
+                    key={`snap-${path.id}-${idx}`}
+                    type="button"
+                    data-map-interactive
+                    title={
+                      pickingReconnectForPathId
+                        ? `Reconnect to ${path.name} · Stop #${idx + 1}`
+                        : `Snap & reconnect to ${path.name} · Stop #${idx + 1}`
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (pickingReconnectForPathId) {
+                        handleAttachRejoin(pickingReconnectForPathId, path.id, idx);
+                      } else {
+                        handleFinishPath({pathId: path.id, pointIndex: idx});
+                      }
+                    }}
+                    style={{left: `${wp.x}%`, top: `${wp.y}%`}}
+                    className="absolute z-30 flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-white bg-[#007AFF]/85 shadow-[0_0_0_4px_rgba(0,122,255,0.32)] transition hover:scale-125"
+                  >
+                    <Link2 className="h-3 w-3 text-white" />
+                  </button>
+                );
+              });
+            })}
 
           {/* Draft path dots */}
           {draftPoints.map((pt, i) => (
@@ -1797,11 +2395,126 @@ export function MapLibraryWorkspace({
                 ))}
               </div>
 
+              {/* Linked Branch / Rejoin Status Badges */}
+              {(selectedPath.parentPathId || selectedPath.rejoinPathId) && (
+                <div className="space-y-1.5 rounded-xl bg-[#007AFF]/[0.08] p-2 text-[11px] dark:bg-[#5AC8FA]/[0.1]">
+                  {selectedPath.parentPathId && (() => {
+                    const parent = activeMap.paths.find((p) => p.id === selectedPath.parentPathId);
+                    if (!parent) return null;
+                    return (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-zinc-700 dark:text-zinc-200">
+                          Splits from{' '}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedPathId(parent.id);
+                              setSelectedWaypointIdx(selectedPath.parentPointIndex ?? null);
+                            }}
+                            className="font-semibold text-[#0058B8] hover:underline dark:text-[#5AC8FA]"
+                          >
+                            {parent.name}
+                          </button>{' '}
+                          #{(selectedPath.parentPointIndex ?? 0) + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateMap((m) => ({
+                              ...m,
+                              paths: m.paths.map((p) =>
+                                p.id === selectedPath.id
+                                  ? {...p, parentPathId: undefined, parentPointIndex: undefined}
+                                  : p
+                              ),
+                            }))
+                          }
+                          title="Detach start from parent"
+                          className="glass-icon-btn h-5 w-5 shrink-0"
+                        >
+                          <Unlink2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })()}
+                  {selectedPath.rejoinPathId && (() => {
+                    const target = activeMap.paths.find((p) => p.id === selectedPath.rejoinPathId);
+                    if (!target) return null;
+                    return (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-zinc-700 dark:text-zinc-200">
+                          Rejoins{' '}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedPathId(target.id);
+                              setSelectedWaypointIdx(selectedPath.rejoinPointIndex ?? null);
+                            }}
+                            className="font-semibold text-[#0058B8] hover:underline dark:text-[#5AC8FA]"
+                          >
+                            {target.name}
+                          </button>{' '}
+                          #{(selectedPath.rejoinPointIndex ?? 0) + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateMap((m) => ({
+                              ...m,
+                              paths: m.paths.map((p) =>
+                                p.id === selectedPath.id
+                                  ? {...p, rejoinPathId: undefined, rejoinPointIndex: undefined}
+                                  : p
+                              ),
+                            }))
+                          }
+                          title="Disconnect end from target"
+                          className="glass-icon-btn h-5 w-5 shrink-0"
+                        >
+                          <Unlink2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {/* Child branches splitting off this path */}
+              {(() => {
+                const kids = activeMap.paths.filter((p) => p.parentPathId === selectedPath.id);
+                if (kids.length === 0) return null;
+                return (
+                  <div className="space-y-1">
+                    <span className="block text-[10.5px] font-medium text-zinc-500">
+                      Branches ({kids.length})
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {kids.map((kid) => (
+                        <button
+                          key={kid.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedPathId(kid.id);
+                            setSelectedWaypointIdx(null);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full border border-zinc-900/10 bg-white/60 px-2 py-0.5 text-[10.5px] font-medium text-zinc-700 hover:bg-white dark:border-white/12 dark:bg-white/[0.06] dark:text-zinc-200"
+                        >
+                          <span className="h-2 w-2 rounded-full" style={{backgroundColor: kid.color}} />
+                          {kid.name} (#{(kid.parentPointIndex ?? 0) + 1})
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Multiple Travelers Selector */}
               {characters.length > 0 && (
                 <div>
                   <span className="mb-1 block text-[10.5px] font-medium text-zinc-500">
-                    Travelers ({getPathTravelers(selectedPath).length})
+                    {selectedPath.parentPathId
+                      ? `Split-Off Travelers (${getPathTravelers(selectedPath).length})`
+                      : `Travelers (${getPathTravelers(selectedPath).length})`}
                   </span>
                   <div className="flex flex-wrap gap-1.5">
                     {characters.map((c) => {
@@ -1832,6 +2545,28 @@ export function MapLibraryWorkspace({
                 </div>
               )}
 
+              {/* Reconnect End button for any unlinked path end */}
+              {!selectedPath.rejoinPathId && activeMap.paths.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPickingReconnectForPathId(
+                      pickingReconnectForPathId === selectedPath.id ? null : selectedPath.id
+                    );
+                  }}
+                  className={`glass-btn w-full py-1.5 text-[11px] font-medium ${
+                    pickingReconnectForPathId === selectedPath.id
+                      ? '!border-[#007AFF] !bg-[#007AFF]/14 !text-[#0058B8] dark:!text-[#5AC8FA]'
+                      : ''
+                  }`}
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  {pickingReconnectForPathId === selectedPath.id
+                    ? 'Picking Target Stop...'
+                    : 'Reconnect End to Another Path'}
+                </button>
+              )}
+
               {/* Selected Waypoint Year / Label / Branch Section */}
               {selectedWaypoint && selectedWaypointIdx !== null ? (
                 <div className="space-y-2 rounded-xl bg-zinc-900/[0.05] p-2.5 dark:bg-white/[0.07]">
@@ -1841,14 +2576,19 @@ export function MapLibraryWorkspace({
                       <button
                         type="button"
                         onClick={() => {
-                          updateMap((m) => ({
-                            ...m,
-                            paths: m.paths.map((p) =>
+                          updateMap((m) => {
+                            const updated = m.paths.map((p) =>
                               p.id === selectedPath.id
                                 ? {...p, points: p.points.filter((_, i) => i !== selectedWaypointIdx)}
                                 : p
-                            ),
-                          }));
+                            );
+                            const reindexed = reindexBranchesForRemove(
+                              updated,
+                              selectedPath.id,
+                              selectedWaypointIdx
+                            );
+                            return {...m, paths: syncConnectedEndpoints(reindexed)};
+                          });
                           setSelectedWaypointIdx(null);
                         }}
                         className="text-red-500 hover:underline"
@@ -1864,21 +2604,26 @@ export function MapLibraryWorkspace({
                       onChange={(e) => {
                         const raw = e.target.value;
                         const yr = raw === '' ? undefined : Number(raw);
-                        updateMap((m) => ({
-                          ...m,
-                          paths: m.paths.map((p) =>
-                            p.id === selectedPath.id
+                        updateMap((m) => {
+                          const root = resolveJunctionRoot(
+                            m.paths,
+                            selectedPath.id,
+                            selectedWaypointIdx
+                          );
+                          const updated = m.paths.map((p) =>
+                            p.id === root.pathId
                               ? {
                                   ...p,
                                   points: p.points.map((wp, i) =>
-                                    i === selectedWaypointIdx
+                                    i === root.pointIndex
                                       ? {...wp, year: Number.isFinite(yr) ? yr : undefined}
                                       : wp
                                   ),
                                 }
                               : p
-                          ),
-                        }));
+                          );
+                          return {...m, paths: syncConnectedEndpoints(updated)};
+                        });
                       }}
                       placeholder="Year"
                       className="glass-input px-2 py-1 text-xs tabular-nums outline-none"
@@ -1916,7 +2661,7 @@ export function MapLibraryWorkspace({
                 </div>
               ) : (
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                  Drag dots to reshape, click + to add a bend, or tap any dot to set its year or split a branch.
+                  Drag dots to reshape (branches stay connected), click + to add a bend, or tap a stop to set its year or split.
                 </p>
               )}
 
@@ -1949,10 +2694,14 @@ export function MapLibraryWorkspace({
                   onClick={() => {
                     updateMap((m) => ({
                       ...m,
-                      paths: m.paths.filter((p) => p.id !== selectedPath.id),
+                      paths: detachBranchesFromPath(
+                        m.paths.filter((p) => p.id !== selectedPath.id),
+                        selectedPath.id
+                      ),
                     }));
                     setSelectedPathId(null);
                     setSelectedWaypointIdx(null);
+                    setPickingReconnectForPathId(null);
                   }}
                   aria-label="Delete path"
                   className="glass-btn h-8 w-8 p-0 text-red-600 dark:text-red-400"

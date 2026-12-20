@@ -202,6 +202,9 @@ export interface MapJourneyPath {
   /** Optional parent path/waypoint when split off as a branch */
   parentPathId?: string;
   parentPointIndex?: number;
+  /** Optional target path/waypoint when this branch reconnects/merges back */
+  rejoinPathId?: string;
+  rejoinPointIndex?: number;
   points: MapJourneyPoint[];
   notes?: string;
 }

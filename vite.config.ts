@@ -2,7 +2,13 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  base: '/Author-Hub-2/',
+  plugins: [react()],
+});
 
 function syncTinyMceAssets(targetBaseDir: string): void {
   const nm = path.resolve(__dirname, 'node_modules/tinymce');

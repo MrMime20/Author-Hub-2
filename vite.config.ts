@@ -3,12 +3,6 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
-
-export default defineConfig({
-  base: '/Author-Hub-2/',
-  plugins: [react()],
-});
 
 function syncTinyMceAssets(targetBaseDir: string): void {
   const nm = path.resolve(__dirname, 'node_modules/tinymce');
@@ -27,13 +21,14 @@ function syncTinyMceAssets(targetBaseDir: string): void {
     const src = path.join(nm, srcRel);
     const dest = path.join(targetBaseDir, destRel);
     if (!fs.existsSync(src)) continue;
-    fs.mkdirSync(path.dirname(dest), {recursive: true});
-    fs.cpSync(src, dest, {recursive: true, force: true});
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.cpSync(src, dest, { recursive: true, force: true });
   }
 }
 
 export default defineConfig(() => {
   return {
+    base: '/Author-Hub-2/',
     plugins: [
       react(),
       tailwindcss(),
@@ -48,7 +43,7 @@ export default defineConfig(() => {
           const srcAssets = path.resolve(__dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+            fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
           }
           if (fs.existsSync(distDir)) {
             syncTinyMceAssets(distDir);

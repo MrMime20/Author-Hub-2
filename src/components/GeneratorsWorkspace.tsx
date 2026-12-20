@@ -148,6 +148,7 @@ export function GeneratorsWorkspace({
   // --- Twists State ---
   const [twistCat, setTwistCat] = useState<'All' | PlotTwistItem['category']>('All');
   const [twistQuery, setTwistQuery] = useState('');
+  const [twistVisibleLimit, setTwistVisibleLimit] = useState(60);
   const [spotlightTwist, setSpotlightTwist] = useState<PlotTwistItem>(() => pickRandom(PLOT_TWISTS));
 
   // --- Sensory State ---
@@ -1089,7 +1090,7 @@ export function GeneratorsWorkspace({
 
               {/* Browse All Matching Twists */}
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {filteredTwists.map((item, idx) => {
+                {filteredTwists.slice(0, twistVisibleLimit).map((item, idx) => {
                   const saved = savedIdeas.includes(item.text);
                   return (
                     <article
@@ -1126,6 +1127,17 @@ export function GeneratorsWorkspace({
                   );
                 })}
               </div>
+              {filteredTwists.length > twistVisibleLimit && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setTwistVisibleLimit((prev) => prev + 60)}
+                    className="glass-btn px-4 py-1.5 text-xs font-medium"
+                  >
+                    Show more ({filteredTwists.length - twistVisibleLimit} remaining)
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

@@ -28,7 +28,7 @@ function syncTinyMceAssets(targetBaseDir: string): void {
 
 export default defineConfig(() => {
   return {
-    base: '/Author-Hub-2/',
+    base: process.env.GITHUB_ACTIONS ? '/Author-Hub-2/' : '/',
     plugins: [
       react(),
       tailwindcss(),

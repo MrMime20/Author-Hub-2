@@ -27,11 +27,26 @@ function syncTinyMceAssets(targetBaseDir: string): void {
 }
 
 export default defineConfig(() => {
+  const base = process.env.GITHUB_ACTIONS ? '/Author-Hub-2/' : '/';
+
   return {
-    base: process.env.GITHUB_ACTIONS ? '/Author-Hub-2/' : '/',
+    base,
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'fix-src-assets-base-path',
+        apply: 'build',
+        transform(code: string, id: string) {
+          if (base === '/' || !id.includes('/src/')) return null;
+          // Rewrites "/src/assets/..." to "/Author-Hub-2/src/assets/..." in JS/TS/CSS
+          const updated = code.replace(/(["'`])\/src\/assets\//g, `$1${base}src/assets/`);
+          if (updated !== code) {
+            return { code: updated, map: null };
+          }
+          return null;
+        },
+      },
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -42,6 +57,7 @@ export default defineConfig(() => {
           const distDir = path.resolve(__dirname, 'dist');
           const srcAssets = path.resolve(__dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
+
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
           }

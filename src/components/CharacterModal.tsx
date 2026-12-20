@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {Check, ImagePlus, Link2, Pin, Plus, Trash2, X} from 'lucide-react';
+import {Check, ImagePlus, Link2, Pin, Plus, Sparkles, Trash2, X} from 'lucide-react';
 import type {
   CharacterLinkRef,
   CharacterProfile,
@@ -9,6 +9,7 @@ import type {
 import {ACCENT_SWATCHES, resizeImageToDataUrl} from '../utils/coverPresets.ts';
 import {generateId} from '../utils/storage.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
+import {PresetImagePicker} from './PresetImagePicker.tsx';
 
 const CHARACTER_ROLES: CharacterRole[] = [
   'Protagonist',
@@ -126,6 +127,7 @@ export function CharacterModal({
   const [linkTargetId, setLinkTargetId] = useState('');
   const [linkLabel, setLinkLabel] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [presetPickerOpen, setPresetPickerOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
@@ -469,10 +471,19 @@ export function CharacterModal({
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={uploading}
-                    className="glass-btn flex-1 px-2.5 py-1.5 text-xs font-medium"
+                    className="glass-btn flex-1 px-2 py-1.5 text-xs font-medium"
                   >
                     <ImagePlus className="h-3.5 w-3.5" />
-                    {uploading ? 'Loading...' : 'Upload'}
+                    {uploading ? '...' : 'Upload'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresetPickerOpen(true)}
+                    title="Choose preset portrait or art"
+                    aria-label="Choose preset portrait or art"
+                    className="glass-btn px-2 py-1.5 text-xs font-medium"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
                   </button>
                   {avatarUrl && (
                     <button
@@ -1169,6 +1180,17 @@ export function CharacterModal({
           </button>
         </div>
       </form>
+      <PresetImagePicker
+        open={presetPickerOpen}
+        defaultCategory="people"
+        selectedUrl={avatarUrl}
+        title="Choose Character Artwork"
+        onSelect={(preset) => {
+          setAvatarUrl(preset.url);
+          setAccentColor(preset.accentColor);
+        }}
+        onClose={() => setPresetPickerOpen(false)}
+      />
     </div>
   );
 }

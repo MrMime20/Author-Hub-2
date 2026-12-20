@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowRight,
   Crosshair,
@@ -9,8 +9,11 @@ import {
   Minus,
   Palette,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Share2,
+  Sparkles,
   Trash2,
   Users,
   X,
@@ -60,8 +63,13 @@ const EDGE_STYLE_OPTIONS: {id: MindMapEdgeStyle; label: string}[] = [
   {id: 'arrow', label: 'Arrow'},
 ];
 
-const NODE_HALF_W = 88;
+const NODE_HALF_W = 98;
 const NODE_HALF_H = 26;
+
+interface Point2D {
+  x: number;
+  y: number;
+}
 
 function edgeDashArray(style: MindMapEdgeStyle): string | undefined {
   if (style === 'dashed') return '8 6';
@@ -76,7 +84,7 @@ function trimLineToRect(
   y2: number,
   padX: number,
   padY: number
-): {x: number; y: number} {
+): Point2D {
   const dx = x2 - x1;
   const dy = y2 - y1;
   if (dx === 0 && dy === 0) return {x: x2, y: y2};
@@ -85,6 +93,1015 @@ function trimLineToRect(
   const t = Math.min(scaleX, scaleY, 0.45);
   return {x: x2 - dx * t, y: y2 - dy * t};
 }
+
+function orient2D(ax: number, ay: number, bx: number, by: number, cx: number, cy: number): number {
+  return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+
+function segmentsProperlyIntersect(a: Point2D, b: Point2D, c: Point2D, d: Point2D): boolean {
+  // Fast AABB rejection before computing orientations
+  if (
+    Math.max(a.x, b.x) <= Math.min(c.x, d.x) ||
+    Math.max(c.x, d.x) <= Math.min(a.x, b.x) ||
+    Math.max(a.y, b.y) <= Math.min(c.y, d.y) ||
+    Math.max(c.y, d.y) <= Math.min(a.y, b.y)
+  ) {
+    return false;
+  }
+  const o1 = orient2D(a.x, a.y, b.x, b.y, c.x, c.y);
+  const o2 = orient2D(a.x, a.y, b.x, b.y, d.x, d.y);
+  const o3 = orient2D(c.x, c.y, d.x, d.y, a.x, a.y);
+  const o4 = orient2D(c.x, c.y, d.x, d.y, b.x, b.y);
+  return o1 * o2 < 0 && o3 * o4 < 0;
+}
+
+function countEdgeCrossings(posMap: Map<string, Point2D>, edges: MindMapEdge[]): number {
+  let crossings = 0;
+  for (let i = 0; i < edges.length; i++) {
+    const e1 = edges[i];
+    const a = posMap.get(e1.fromId);
+    const b = posMap.get(e1.toId);
+    if (!a || !b) continue;
+    for (let j = i + 1; j < edges.length; j++) {
+      const e2 = edges[j];
+      if (
+        e1.fromId === e2.fromId ||
+        e1.fromId === e2.toId ||
+        e1.toId === e2.fromId ||
+        e1.toId === e2.toId
+      ) {
+        continue;
+      }
+      const c = posMap.get(e2.fromId);
+      const d = posMap.get(e2.toId);
+      if (!c || !d) continue;
+      if (segmentsProperlyIntersect(a, b, c, d)) {
+        crossings++;
+      }
+    }
+  }
+  return crossings;
+}
+
+function countCrossingsForPair(
+  aId: string,
+  bId: string,
+  posMap: Map<string, Point2D>,
+  edges: MindMapEdge[],
+  incidentSet: Set<number>
+): number {
+  let crossings = 0;
+  incidentSet.forEach((idx) => {
+    const e1 = edges[idx];
+    const p1 = posMap.get(e1.fromId);
+    const p2 = posMap.get(e1.toId);
+    if (!p1 || !p2) return;
+    for (let j = 0; j < edges.length; j++) {
+      if (j === idx) continue;
+      if (incidentSet.has(j) && j < idx) continue; // count pairs among incident edges once
+      const e2 = edges[j];
+      if (
+        e1.fromId === e2.fromId ||
+        e1.fromId === e2.toId ||
+        e1.toId === e2.fromId ||
+        e1.toId === e2.toId
+      ) {
+        continue;
+      }
+      const p3 = posMap.get(e2.fromId);
+      const p4 = posMap.get(e2.toId);
+      if (!p3 || !p4) continue;
+      if (segmentsProperlyIntersect(p1, p2, p3, p4)) {
+        crossings++;
+      }
+    }
+  });
+  void aId;
+  void bId;
+  return crossings;
+}
+
+function sumEdgeLengthSq(posMap: Map<string, Point2D>, edges: MindMapEdge[]): number {
+  let total = 0;
+  for (const e of edges) {
+    const a = posMap.get(e.fromId);
+    const b = posMap.get(e.toId);
+    if (!a || !b) continue;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    total += dx * dx + dy * dy;
+  }
+  return total;
+}
+
+function pointToSegmentDistance(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): {dist: number; t: number; cross: number} {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq < 1e-4) {
+    return {dist: Math.hypot(px - ax, py - ay), t: 0, cross: 0};
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / lenSq));
+  const cx = ax + vx * t;
+  const cy = ay + vy * t;
+  const cross = vx * (py - ay) - vy * (px - ax);
+  return {dist: Math.hypot(px - cx, py - cy), t, cross};
+}
+
+interface EdgeCurveGeom {
+  d: string;
+  labelX: number;
+  labelY: number;
+}
+
+function computeAllEdgeCurves(
+  nodes: MindMapNode[],
+  edges: MindMapEdge[],
+  posMap: Map<string, Point2D>
+): Map<string, EdgeCurveGeom> {
+  const result = new Map<string, EdgeCurveGeom>();
+  const clearX = NODE_HALF_W + 24;
+  const clearY = NODE_HALF_H + 22;
+
+  // Precompute node coordinates & edge midpoints once (avoids repeated Map lookups in O(E*(N+E)))
+  const nodePts: {id: string; x: number; y: number}[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const p = posMap.get(nodes[i].id);
+    if (p) nodePts.push({id: nodes[i].id, x: p.x, y: p.y});
+  }
+
+  const edgeMeta: {
+    edge: MindMapEdge;
+    from: Point2D;
+    to: Point2D;
+    midX: number;
+    midY: number;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  }[] = [];
+
+  for (let i = 0; i < edges.length; i++) {
+    const edge = edges[i];
+    const from = posMap.get(edge.fromId);
+    const to = posMap.get(edge.toId);
+    if (!from || !to) continue;
+    edgeMeta.push({
+      edge,
+      from,
+      to,
+      midX: (from.x + to.x) * 0.5,
+      midY: (from.y + to.y) * 0.5,
+      minX: Math.min(from.x, to.x) - clearX,
+      maxX: Math.max(from.x, to.x) + clearX,
+      minY: Math.min(from.y, to.y) - clearY,
+      maxY: Math.max(from.y, to.y) + clearY,
+    });
+  }
+
+  for (let i = 0; i < edgeMeta.length; i++) {
+    const {edge, from, to, midX, midY, minX, maxX, minY, maxY} = edgeMeta[i];
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1) {
+      result.set(edge.id, {
+        d: `M ${from.x} ${from.y} L ${to.x} ${to.y}`,
+        labelX: from.x,
+        labelY: from.y,
+      });
+      continue;
+    }
+
+    const nx = -dy / dist;
+    const ny = dx / dist;
+    const projHalf = Math.abs(nx) * clearX + Math.abs(ny) * clearY;
+    let maxPush = 0;
+
+    // Bend smoothly away from any non-endpoint node cards close to this segment (AABB-pruned)
+    for (let j = 0; j < nodePts.length; j++) {
+      const np = nodePts[j];
+      if (np.id === edge.fromId || np.id === edge.toId) continue;
+      if (np.x < minX || np.x > maxX || np.y < minY || np.y > maxY) continue;
+      const info = pointToSegmentDistance(np.x, np.y, from.x, from.y, to.x, to.y);
+      if (info.t <= 0.08 || info.t >= 0.92) continue;
+      if (info.dist < projHalf) {
+        const penetration = projHalf - info.dist;
+        const sign = info.cross >= 0 ? -1 : 1;
+        const push = sign * (penetration * 1.9 + 28);
+        if (Math.abs(push) > Math.abs(maxPush)) {
+          maxPush = push;
+        }
+      }
+    }
+
+    let bend = maxPush;
+
+    // Gently separate edges whose midpoints sit close to one another
+    if (bend === 0) {
+      let closeCount = 0;
+      let earlierClose = 0;
+      for (let j = 0; j < edgeMeta.length; j++) {
+        if (j === i) continue;
+        const o = edgeMeta[j];
+        const mdx = midX - o.midX;
+        if (mdx > 42 || mdx < -42) continue;
+        const mdy = midY - o.midY;
+        if (mdy > 42 || mdy < -42) continue;
+        if (mdx * mdx + mdy * mdy < 1764) {
+          closeCount++;
+          if (j < i) earlierClose++;
+        }
+      }
+      if (closeCount > 0) {
+        const slot = earlierClose - closeCount / 2;
+        bend = (slot >= 0 ? 1 : -1) * (Math.abs(slot) + 0.6) * 28;
+      }
+    }
+
+    const maxBend = Math.min(220, Math.max(85, dist * 0.42));
+    if (bend > maxBend) bend = maxBend;
+    else if (bend < -maxBend) bend = -maxBend;
+
+    const cpX = midX + nx * bend;
+    const cpY = midY + ny * bend;
+
+    const endPt =
+      edge.style === 'arrow'
+        ? trimLineToRect(cpX, cpY, to.x, to.y, NODE_HALF_W + 6, NODE_HALF_H + 6)
+        : to;
+
+    const labelX = 0.25 * from.x + 0.5 * cpX + 0.25 * endPt.x;
+    const labelY = 0.25 * from.y + 0.5 * cpY + 0.25 * endPt.y;
+
+    const d =
+      Math.abs(bend) < 1
+        ? `M ${from.x} ${from.y} L ${endPt.x} ${endPt.y}`
+        : `M ${from.x} ${from.y} Q ${cpX} ${cpY} ${endPt.x} ${endPt.y}`;
+
+    result.set(edge.id, {d, labelX, labelY});
+  }
+
+  return result;
+}
+
+function resolveNodeOverlaps(
+  posMap: Map<string, Point2D>,
+  nodes: MindMapNode[],
+  pinnedIds: Set<string>,
+  minSepX: number,
+  minSepY: number,
+  maxPasses = 64
+): void {
+  for (let pass = 0; pass < maxPasses; pass++) {
+    let anyOverlap = false;
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      const pa = posMap.get(a.id)!;
+      const aPinned = pinnedIds.has(a.id);
+      for (let j = i + 1; j < nodes.length; j++) {
+        const b = nodes[j];
+        const bPinned = pinnedIds.has(b.id);
+        if (aPinned && bPinned) continue;
+        const pb = posMap.get(b.id)!;
+        const dx = pb.x - pa.x;
+        const dy = pb.y - pa.y;
+        const overlapX = minSepX - Math.abs(dx);
+        const overlapY = minSepY - Math.abs(dy);
+        if (overlapX > 0 && overlapY > 0) {
+          anyOverlap = true;
+          const moveX = overlapX < overlapY * 2.1;
+          const sign = moveX ? (dx >= 0 ? 1 : -1) : dy >= 0 ? 1 : -1;
+          const push = (moveX ? overlapX : overlapY) + 1;
+          if (aPinned) {
+            if (moveX) pb.x += sign * push;
+            else pb.y += sign * push;
+          } else if (bPinned) {
+            if (moveX) pa.x -= sign * push;
+            else pa.y -= sign * push;
+          } else {
+            if (moveX) {
+              pa.x -= sign * (push * 0.5);
+              pb.x += sign * (push * 0.5);
+            } else {
+              pa.y -= sign * (push * 0.5);
+              pb.y += sign * (push * 0.5);
+            }
+          }
+        }
+      }
+    }
+    if (!anyOverlap) break;
+  }
+}
+
+function countNodeEdgeObstructions(
+  posMap: Map<string, Point2D>,
+  nodes: MindMapNode[],
+  edges: MindMapEdge[]
+): number {
+  let hits = 0;
+  const clearX = NODE_HALF_W + 14;
+  const clearY = NODE_HALF_H + 12;
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    const from = posMap.get(e.fromId);
+    const to = posMap.get(e.toId);
+    if (!from || !to) continue;
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1) continue;
+    const projHalf = Math.abs(-dy / dist) * clearX + Math.abs(dx / dist) * clearY;
+    const minX = Math.min(from.x, to.x) - clearX;
+    const maxX = Math.max(from.x, to.x) + clearX;
+    const minY = Math.min(from.y, to.y) - clearY;
+    const maxY = Math.max(from.y, to.y) + clearY;
+    for (let j = 0; j < nodes.length; j++) {
+      const n = nodes[j];
+      if (n.id === e.fromId || n.id === e.toId) continue;
+      const p = posMap.get(n.id)!;
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+      const info = pointToSegmentDistance(p.x, p.y, from.x, from.y, to.x, to.y);
+      if (info.t > 0.08 && info.t < 0.92 && info.dist < projHalf) {
+        hits++;
+      }
+    }
+  }
+  return hits;
+}
+
+function countNodeOverlaps(
+  posMap: Map<string, Point2D>,
+  nodes: MindMapNode[],
+  minSepX: number,
+  minSepY: number
+): number {
+  let count = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    const pa = posMap.get(nodes[i].id)!;
+    for (let j = i + 1; j < nodes.length; j++) {
+      const pb = posMap.get(nodes[j].id)!;
+      if (Math.abs(pb.x - pa.x) < minSepX && Math.abs(pb.y - pa.y) < minSepY) {
+        count++;
+      }
+    }
+  }
+  return count;
+}
+
+function runForceRelaxation(
+  posMap: Map<string, Point2D>,
+  nodes: MindMapNode[],
+  pinnedIds: Set<string>,
+  unpinned: MindMapNode[],
+  edges: MindMapEdge[],
+  adj: Map<string, Set<string>>,
+  incidentEdgeMap: Map<string, number[]>,
+  anchorX: number,
+  anchorY: number,
+  maxSteps: number,
+  swapPasses: number,
+  minSepX: number,
+  minSepY: number
+): {score: number; crossings: number; hits: number; lenSq: number} {
+  const idealEdgeLen = 250;
+  const repK = idealEdgeLen * idealEdgeLen * 0.88;
+  const dispX = new Float64Array(unpinned.length);
+  const dispY = new Float64Array(unpinned.length);
+  const unpinnedIdx = new Map<string, number>();
+  for (let i = 0; i < unpinned.length; i++) unpinnedIdx.set(unpinned[i].id, i);
+
+  // Adaptive cooling loop that runs until mechanical equilibrium (one click converges fully!)
+  for (let step = 0; step < maxSteps; step++) {
+    const progress = step / maxSteps;
+    const temp = Math.max(1.2, (1 - progress) * (1 - progress) * 44 + 1.2);
+    dispX.fill(0);
+    dispY.fill(0);
+
+    // Anisotropic repulsion between all pairs of nodes
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      const pa = posMap.get(a.id)!;
+      const ai = unpinnedIdx.get(a.id);
+      for (let j = i + 1; j < nodes.length; j++) {
+        const b = nodes[j];
+        const bi = unpinnedIdx.get(b.id);
+        if (ai === undefined && bi === undefined) continue;
+        const pb = posMap.get(b.id)!;
+        let dx = pa.x - pb.x;
+        let dy = pa.y - pb.y;
+        const effDy = dy * 2.1;
+        let dSq = dx * dx + effDy * effDy;
+        if (dSq < 1) {
+          const angle = ((i * 7 + j * 13) % 360) * (Math.PI / 180);
+          dx = Math.cos(angle) * 2;
+          dy = Math.sin(angle) * 2;
+          dSq = 4;
+        }
+        const d = Math.sqrt(dSq);
+        const force = repK / dSq;
+        const fx = (dx / d) * force;
+        const fy = (effDy / d) * force * 0.52;
+
+        if (ai !== undefined) {
+          dispX[ai] += fx;
+          dispY[ai] += fy;
+        }
+        if (bi !== undefined) {
+          dispX[bi] -= fx;
+          dispY[bi] -= fy;
+        }
+      }
+    }
+
+    // Spring attraction along edges
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      const ai = unpinnedIdx.get(e.fromId);
+      const bi = unpinnedIdx.get(e.toId);
+      if (ai === undefined && bi === undefined) continue;
+      if (e.fromId === e.toId) continue;
+      const pa = posMap.get(e.fromId)!;
+      const pb = posMap.get(e.toId)!;
+      const dx = pb.x - pa.x;
+      const dy = pb.y - pa.y;
+      const effDy = dy * 1.4;
+      const d = Math.hypot(dx, effDy) || 1;
+      const force = ((d - idealEdgeLen) / idealEdgeLen) * 22;
+      const fx = (dx / d) * force;
+      const fy = (dy / d) * force;
+      if (ai !== undefined) {
+        dispX[ai] += fx;
+        dispY[ai] += fy;
+      }
+      if (bi !== undefined) {
+        dispX[bi] -= fx;
+        dispY[bi] -= fy;
+      }
+    }
+
+    // Node-to-edge clearance push (keeps unpinned nodes off crossing segments)
+    for (let ui = 0; ui < unpinned.length; ui++) {
+      const u = unpinned[ui];
+      const pu = posMap.get(u.id)!;
+      for (let ei = 0; ei < edges.length; ei++) {
+        const e = edges[ei];
+        if (e.fromId === u.id || e.toId === u.id) continue;
+        const pa = posMap.get(e.fromId)!;
+        const pb = posMap.get(e.toId)!;
+        if (
+          pu.x < Math.min(pa.x, pb.x) - 86 ||
+          pu.x > Math.max(pa.x, pb.x) + 86 ||
+          pu.y < Math.min(pa.y, pb.y) - 86 ||
+          pu.y > Math.max(pa.y, pb.y) + 86
+        ) {
+          continue;
+        }
+        const info = pointToSegmentDistance(pu.x, pu.y, pa.x, pa.y, pb.x, pb.y);
+        if (info.t > 0.08 && info.t < 0.92 && info.dist < 82) {
+          const ex = pb.x - pa.x;
+          const ey = pb.y - pa.y;
+          const elen = Math.hypot(ex, ey) || 1;
+          const sign = info.cross >= 0 ? 1 : -1;
+          const push = ((82 - info.dist) / 82) * 16;
+          dispX[ui] += (-ey / elen) * sign * push;
+          dispY[ui] += (ex / elen) * sign * push;
+        }
+      }
+    }
+
+    // Soft gravity toward anchor centroid (stronger for isolated nodes)
+    for (let ui = 0; ui < unpinned.length; ui++) {
+      const u = unpinned[ui];
+      const pu = posMap.get(u.id)!;
+      const degree = adj.get(u.id)?.size ?? 0;
+      const g = degree === 0 ? 0.065 : 0.024;
+      dispX[ui] += (anchorX - pu.x) * g;
+      dispY[ui] += (anchorY - pu.y) * g;
+    }
+
+    let maxMove = 0;
+    for (let ui = 0; ui < unpinned.length; ui++) {
+      const pu = posMap.get(unpinned[ui].id)!;
+      const mx = dispX[ui];
+      const my = dispY[ui];
+      const mag = Math.hypot(mx, my);
+      if (mag > 0.001) {
+        const clamped = mag < temp ? mag : temp;
+        const stepX = (mx / mag) * clamped;
+        const stepY = (my / mag) * clamped;
+        pu.x += stepX;
+        pu.y += stepY;
+        const moved = Math.hypot(stepX, stepY);
+        if (moved > maxMove) maxMove = moved;
+      }
+    }
+
+    // Early exit once settled at true equilibrium
+    if (step >= 65 && maxMove < 0.35) {
+      break;
+    }
+  }
+
+  // Fast incident-edge crossing reduction swap pass (strictly unpinned pairs)
+  if (unpinned.length >= 2 && edges.length >= 2 && swapPasses > 0) {
+    let curCrossings = countEdgeCrossings(posMap, edges);
+    let curLen = sumEdgeLengthSq(posMap, edges);
+    for (let pass = 0; pass < swapPasses && curCrossings > 0; pass++) {
+      let improved = false;
+      for (let i = 0; i < unpinned.length; i++) {
+        const aId = unpinned[i].id;
+        const incA = incidentEdgeMap.get(aId);
+        for (let j = i + 1; j < unpinned.length; j++) {
+          const bId = unpinned[j].id;
+          const incB = incidentEdgeMap.get(bId);
+          if ((!incA || incA.length === 0) && (!incB || incB.length === 0)) continue;
+          const incidentSet = new Set<number>();
+          if (incA) for (const idx of incA) incidentSet.add(idx);
+          if (incB) for (const idx of incB) incidentSet.add(idx);
+
+          const beforeLocal = countCrossingsForPair(aId, bId, posMap, edges, incidentSet);
+          const pa = posMap.get(aId)!;
+          const pb = posMap.get(bId)!;
+          posMap.set(aId, pb);
+          posMap.set(bId, pa);
+          const afterLocal = countCrossingsForPair(aId, bId, posMap, edges, incidentSet);
+
+          if (afterLocal < beforeLocal) {
+            curCrossings += afterLocal - beforeLocal;
+            curLen = sumEdgeLengthSq(posMap, edges);
+            improved = true;
+          } else if (afterLocal === beforeLocal) {
+            const nextLen = sumEdgeLengthSq(posMap, edges);
+            if (nextLen < curLen * 0.94) {
+              curLen = nextLen;
+              improved = true;
+            } else {
+              posMap.set(aId, pa);
+              posMap.set(bId, pb);
+            }
+          } else {
+            posMap.set(aId, pa);
+            posMap.set(bId, pb);
+          }
+        }
+      }
+      if (!improved) break;
+    }
+  }
+
+  // Strictly eliminate all card overlaps without moving pinned nodes
+  resolveNodeOverlaps(posMap, nodes, pinnedIds, minSepX, minSepY, 64);
+
+  const crossings = countEdgeCrossings(posMap, edges);
+  const hits = countNodeEdgeObstructions(posMap, nodes, edges);
+  const lenSq = sumEdgeLengthSq(posMap, edges);
+  const score = crossings * 100000 + hits * 5000 + Math.sqrt(lenSq);
+  return {score, crossings, hits, lenSq};
+}
+
+function buildBfsRadialSeed(
+  nodes: MindMapNode[],
+  pinned: MindMapNode[],
+  pinnedIds: Set<string>,
+  adj: Map<string, Set<string>>,
+  anchorX: number,
+  anchorY: number
+): Map<string, Point2D> {
+  const seed = new Map<string, Point2D>();
+  for (const n of nodes) {
+    seed.set(n.id, {x: n.x, y: n.y});
+  }
+
+  const visited = new Set<string>();
+  const queue: {id: string; depth: number; angle: number; span: number}[] = [];
+
+  if (pinned.length > 0) {
+    pinned.forEach((p) => {
+      visited.add(p.id);
+      queue.push({id: p.id, depth: 0, angle: 0, span: Math.PI * 2});
+    });
+  } else {
+    // Pick highest-degree hub node as radial root
+    let bestHub = nodes[0];
+    let bestDeg = -1;
+    for (const n of nodes) {
+      const deg = adj.get(n.id)?.size ?? 0;
+      if (deg > bestDeg) {
+        bestDeg = deg;
+        bestHub = n;
+      }
+    }
+    visited.add(bestHub.id);
+    seed.set(bestHub.id, {x: anchorX, y: anchorY});
+    queue.push({id: bestHub.id, depth: 0, angle: 0, span: Math.PI * 2});
+  }
+
+  while (queue.length > 0) {
+    const item = queue.shift()!;
+    const origin = seed.get(item.id)!;
+    const neighbors = Array.from(adj.get(item.id) ?? []).filter((nid) => !visited.has(nid));
+    if (neighbors.length === 0) continue;
+
+    // Sort deterministically by degree descending so hubs sit evenly spaced
+    neighbors.sort((a, b) => (adj.get(b)?.size ?? 0) - (adj.get(a)?.size ?? 0));
+
+    const rx = 265 + item.depth * 30;
+    const ry = 135 + item.depth * 22;
+    const step = item.depth === 0 ? (Math.PI * 2) / neighbors.length : item.span / neighbors.length;
+    const startAngle =
+      item.depth === 0 ? -Math.PI / 2 : item.angle - item.span * 0.5 + step * 0.5;
+
+    neighbors.forEach((nid, idx) => {
+      visited.add(nid);
+      const a = startAngle + idx * step;
+      if (!pinnedIds.has(nid)) {
+        seed.set(nid, {
+          x: origin.x + Math.cos(a) * rx,
+          y: origin.y + Math.sin(a) * ry,
+        });
+      }
+      queue.push({id: nid, depth: item.depth + 1, angle: a, span: Math.max(0.7, step * 0.9)});
+    });
+  }
+
+  // Place disconnected nodes neatly on an outer arc around anchor
+  const unvisited = nodes.filter((n) => !visited.has(n.id) && !pinnedIds.has(n.id));
+  if (unvisited.length > 0) {
+    const outerRx = 340 + Math.sqrt(nodes.length) * 65;
+    const outerRy = 200 + Math.sqrt(nodes.length) * 38;
+    unvisited.forEach((n, idx) => {
+      const a = (idx / unvisited.length) * Math.PI * 2 - Math.PI / 2;
+      seed.set(n.id, {
+        x: anchorX + Math.cos(a) * outerRx,
+        y: anchorY + Math.sin(a) * outerRy,
+      });
+    });
+  }
+
+  return seed;
+}
+
+function buildComponentClusterSeed(
+  nodes: MindMapNode[],
+  pinnedIds: Set<string>,
+  adj: Map<string, Set<string>>,
+  anchorX: number,
+  anchorY: number
+): Map<string, Point2D> {
+  const seed = new Map<string, Point2D>();
+  for (const n of nodes) seed.set(n.id, {x: n.x, y: n.y});
+
+  const seen = new Set<string>();
+  const comps: string[][] = [];
+  for (const n of nodes) {
+    if (seen.has(n.id)) continue;
+    const comp: string[] = [];
+    const stack = [n.id];
+    seen.add(n.id);
+    while (stack.length > 0) {
+      const id = stack.pop()!;
+      comp.push(id);
+      for (const nb of adj.get(id) ?? []) {
+        if (!seen.has(nb)) {
+          seen.add(nb);
+          stack.push(nb);
+        }
+      }
+    }
+    comps.push(comp);
+  }
+
+  comps.sort((a, b) => b.length - a.length);
+  const compRadiusX = comps.length > 1 ? 260 + comps.length * 90 : 0;
+  const compRadiusY = comps.length > 1 ? 140 + comps.length * 48 : 0;
+
+  comps.forEach((comp, ci) => {
+    const compAngle = (ci / Math.max(1, comps.length)) * Math.PI * 2;
+    const cx = anchorX + Math.cos(compAngle) * compRadiusX;
+    const cy = anchorY + Math.sin(compAngle) * compRadiusY;
+    const localR = comp.length <= 1 ? 0 : Math.max(145, comp.length * 42);
+    comp.forEach((nid, ni) => {
+      if (pinnedIds.has(nid)) return;
+      const a = (ni / comp.length) * Math.PI * 2 - Math.PI / 2;
+      seed.set(nid, {
+        x: cx + Math.cos(a) * localR,
+        y: cy + Math.sin(a) * localR * 0.58,
+      });
+    });
+  });
+
+  return seed;
+}
+
+function computeTidyPositions(
+  nodes: MindMapNode[],
+  edges: MindMapEdge[]
+): Record<string, Point2D> {
+  const pinnedIds = new Set<string>();
+  const unpinned: MindMapNode[] = [];
+  const pinned: MindMapNode[] = [];
+
+  for (const n of nodes) {
+    if (n.pinned) {
+      pinnedIds.add(n.id);
+      pinned.push(n);
+    } else {
+      unpinned.push(n);
+    }
+  }
+
+  if (unpinned.length === 0) {
+    return Object.fromEntries(nodes.map((n) => [n.id, {x: n.x, y: n.y}]));
+  }
+
+  const adj = new Map<string, Set<string>>();
+  const incidentEdgeMap = new Map<string, number[]>();
+  for (const n of nodes) {
+    adj.set(n.id, new Set());
+    incidentEdgeMap.set(n.id, []);
+  }
+  edges.forEach((e, idx) => {
+    if (adj.has(e.fromId) && adj.has(e.toId) && e.fromId !== e.toId) {
+      adj.get(e.fromId)!.add(e.toId);
+      adj.get(e.toId)!.add(e.fromId);
+      incidentEdgeMap.get(e.fromId)!.push(idx);
+      incidentEdgeMap.get(e.toId)!.push(idx);
+    }
+  });
+
+  const anchorNodes = pinned.length > 0 ? pinned : nodes;
+  const anchorX = anchorNodes.reduce((sum, n) => sum + n.x, 0) / anchorNodes.length;
+  const anchorY = anchorNodes.reduce((sum, n) => sum + n.y, 0) / anchorNodes.length;
+
+  const minSepX = NODE_HALF_W * 2 + 46; // 242px
+  const minSepY = NODE_HALF_H * 2 + 40; // 92px
+  const isLarge = unpinned.length > 55;
+  const maxSteps = isLarge ? 360 : 600;
+  const swapPasses = isLarge ? 4 : 10;
+
+  // Candidate 1: current positions relaxed to full equilibrium (guarantees idempotence!)
+  const currentSeed = new Map<string, Point2D>();
+  for (const n of nodes) currentSeed.set(n.id, {x: n.x, y: n.y});
+  const currentOverlapCount = countNodeOverlaps(currentSeed, nodes, minSepX, minSepY);
+  const currentScore =
+    currentOverlapCount > 0
+      ? Infinity
+      : countEdgeCrossings(currentSeed, edges) * 100000 +
+        countNodeEdgeObstructions(currentSeed, nodes, edges) * 5000 +
+        Math.sqrt(sumEdgeLengthSq(currentSeed, edges));
+
+  const candidates: Map<string, Point2D>[] = [
+    currentSeed,
+    buildBfsRadialSeed(nodes, pinned, pinnedIds, adj, anchorX, anchorY),
+  ];
+  if (!isLarge && unpinned.length >= 2) {
+    candidates.push(buildComponentClusterSeed(nodes, pinnedIds, adj, anchorX, anchorY));
+  }
+
+  let bestMap = currentSeed;
+  let bestScore = Infinity;
+
+  for (const seed of candidates) {
+    const {score} = runForceRelaxation(
+      seed,
+      nodes,
+      pinnedIds,
+      unpinned,
+      edges,
+      adj,
+      incidentEdgeMap,
+      anchorX,
+      anchorY,
+      maxSteps,
+      swapPasses,
+      minSepX,
+      minSepY
+    );
+    if (score < bestScore) {
+      bestScore = score;
+      bestMap = seed;
+    }
+  }
+
+  // If current layout is already overlap-free and strictly as clean as the best solved layout, keep it still
+  if (currentOverlapCount === 0 && currentScore <= bestScore + 15) {
+    return Object.fromEntries(nodes.map((n) => [n.id, {x: n.x, y: n.y}]));
+  }
+
+  const out: Record<string, Point2D> = {};
+  for (const n of nodes) {
+    const p = bestMap.get(n.id)!;
+    out[n.id] = n.pinned ? {x: n.x, y: n.y} : {x: Math.round(p.x), y: Math.round(p.y)};
+  }
+  return out;
+}
+
+interface MindMapEdgeItemProps {
+  edge: MindMapEdge;
+  geom: EdgeCurveGeom;
+  isSelected: boolean;
+  onSelect: (edgeId: string) => void;
+}
+
+const MindMapEdgeItem = memo(function MindMapEdgeItem({
+  edge,
+  geom,
+  isSelected,
+  onSelect,
+}: MindMapEdgeItemProps) {
+  const {d, labelX, labelY} = geom;
+  const handleSelect = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    onSelect(edge.id);
+  };
+  return (
+    <g className="pointer-events-auto cursor-pointer" data-mm-interactive>
+      <path
+        d={d}
+        fill="none"
+        stroke="transparent"
+        strokeWidth={18}
+        onClick={handleSelect}
+      />
+      {isSelected && (
+        <path
+          d={d}
+          fill="none"
+          stroke={edge.color}
+          strokeWidth={edge.style === 'bold' ? 10 : 8}
+          strokeOpacity={0.28}
+          strokeLinecap="round"
+        />
+      )}
+      <path
+        d={d}
+        fill="none"
+        stroke={edge.color}
+        strokeWidth={edge.style === 'bold' ? 4 : 2.25}
+        strokeDasharray={edgeDashArray(edge.style)}
+        strokeLinecap="round"
+        markerEnd={edge.style === 'arrow' ? `url(#mm-arrow-${edge.color.replace('#', '')})` : undefined}
+        onClick={handleSelect}
+      />
+      {edge.label && (
+        <g onClick={handleSelect}>
+          <rect
+            x={labelX - Math.max(24, edge.label.length * 3.8 + 10)}
+            y={labelY - 10}
+            width={Math.max(48, edge.label.length * 7.6 + 20)}
+            height={20}
+            rx={10}
+            fill="rgba(24, 24, 30, 0.86)"
+            stroke={edge.color}
+            strokeWidth={1}
+          />
+          <text
+            x={labelX}
+            y={labelY + 3.5}
+            textAnchor="middle"
+            fontSize={10.5}
+            fontWeight={600}
+            fill="#f8fafc"
+          >
+            {edge.label}
+          </text>
+        </g>
+      )}
+    </g>
+  );
+});
+
+interface MindMapNodeCardProps {
+  node: MindMapNode;
+  x: number;
+  y: number;
+  color: string;
+  isSelected: boolean;
+  isSource: boolean;
+  isDragging: boolean;
+  linkedChar?: CharacterProfile;
+  onStartDrag: (e: React.PointerEvent, node: MindMapNode, immediate: boolean) => void;
+  onBodyClick: (e: React.MouseEvent, nodeId: string) => void;
+  onTogglePin: (e: React.MouseEvent, nodeId: string) => void;
+  onConnectClick: (e: React.MouseEvent, nodeId: string) => void;
+}
+
+const MindMapNodeCard = memo(function MindMapNodeCard({
+  node,
+  x,
+  y,
+  color,
+  isSelected,
+  isSource,
+  isDragging,
+  linkedChar,
+  onStartDrag,
+  onBodyClick,
+  onTogglePin,
+  onConnectClick,
+}: MindMapNodeCardProps) {
+  const isPinned = Boolean(node.pinned);
+  return (
+    <div
+      data-mm-interactive
+      onPointerDown={(e) => onStartDrag(e, node, false)}
+      onClick={(e) => onBodyClick(e, node.id)}
+      className={`group absolute left-0 top-0 flex w-[196px] select-none items-center gap-1 rounded-2xl border px-1.5 py-2 ${
+        isDragging
+          ? 'z-30 cursor-grabbing shadow-[0_18px_40px_-10px_rgba(15,23,42,0.48)]'
+          : 'cursor-grab shadow-[0_10px_28px_-12px_rgba(15,23,42,0.32)] hover:shadow-[0_14px_34px_-12px_rgba(15,23,42,0.42)]'
+      } ${
+        isSelected || isSource
+          ? 'ring-2 ring-[#007AFF] dark:ring-[#5AC8FA]'
+          : isPinned
+            ? 'ring-1 ring-amber-500/45 dark:ring-amber-400/45'
+            : ''
+      } bg-white/95 text-zinc-900 dark:bg-zinc-900/95 dark:text-zinc-50`}
+      style={{
+        transform: `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)${isDragging ? ' scale(1.03)' : ''}`,
+        borderColor: isPinned ? '#f59e0b' : `${color}88`,
+        touchAction: 'none',
+        contain: 'layout style',
+      }}
+    >
+      <button
+        type="button"
+        onPointerDown={(e) => onStartDrag(e, node, true)}
+        onClick={(e) => e.stopPropagation()}
+        title={`Move ${node.label}`}
+        aria-label={`Move ${node.label}`}
+        style={{touchAction: 'none'}}
+        className="flex h-7 w-4 shrink-0 cursor-grab items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-900/[0.08] hover:text-zinc-700 active:cursor-grabbing dark:hover:bg-white/[0.1] dark:hover:text-zinc-200"
+      >
+        <GripVertical className="h-3.5 w-3.5" />
+      </button>
+
+      {linkedChar ? (
+        <CharacterAvatar
+          name={linkedChar.name}
+          avatarUrl={linkedChar.avatarUrl}
+          accentColor={linkedChar.accentColor}
+          className="h-6 w-6 shrink-0 rounded-full"
+          textClassName="text-[9px]"
+        />
+      ) : (
+        <span
+          className="h-2.5 w-2.5 shrink-0 rounded-full"
+          style={{backgroundColor: color}}
+          aria-hidden="true"
+        />
+      )}
+
+      <span className="min-w-0 flex-1 truncate pl-0.5 text-[12px] font-semibold leading-tight">
+        {node.label}
+      </span>
+
+      <button
+        type="button"
+        data-mm-node-action="pin"
+        onClick={(e) => onTogglePin(e, node.id)}
+        title={
+          isPinned
+            ? 'Pinned — stays fixed during Tidy Loose (click to unpin)'
+            : 'Pin node so Tidy Loose leaves it here'
+        }
+        aria-label={isPinned ? `Unpin ${node.label}` : `Pin ${node.label}`}
+        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-colors ${
+          isPinned
+            ? 'bg-amber-500/20 text-amber-600 dark:bg-amber-400/20 dark:text-amber-300'
+            : 'text-zinc-400 opacity-65 hover:bg-amber-500/12 hover:text-amber-600 hover:opacity-100 group-hover:opacity-100 dark:hover:text-amber-300'
+        }`}
+      >
+        {isPinned ? <Pin className="h-3 w-3" /> : <PinOff className="h-3 w-3" />}
+      </button>
+
+      <button
+        type="button"
+        data-mm-node-action="connect"
+        onClick={(e) => onConnectClick(e, node.id)}
+        title={isSource ? 'Cancel connection' : `Connect from ${node.label}`}
+        aria-label={`Connect from ${node.label}`}
+        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-colors ${
+          isSource
+            ? 'bg-[#007AFF] text-white'
+            : 'text-zinc-400 hover:bg-[#007AFF]/15 hover:text-[#007AFF] dark:hover:text-[#5AC8FA]'
+        }`}
+      >
+        <Link2 className="h-3 w-3" />
+      </button>
+    </div>
+  );
+});
 
 export function MindMapWorkspace({
   mindMaps,
@@ -121,18 +1138,35 @@ export function MindMapWorkspace({
   const [createMapDraft, setCreateMapDraft] = useState('');
 
   const [edgeStyleDefault, setEdgeStyleDefault] = useState<MindMapEdgeStyle>('solid');
+  const [posOverrides, setPosOverrides] = useState<Record<string, Point2D> | null>(null);
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [isArranging, setIsArranging] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
-  const panDragRef = useRef<{startX: number; startY: number; origX: number; origY: number} | null>(
-    null
-  );
+  const worldLayerRef = useRef<HTMLDivElement>(null);
+  const panDragRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    lastX: number;
+    lastY: number;
+  } | null>(null);
   const nodeDragRef = useRef<{
     nodeId: string;
     startClientX: number;
     startClientY: number;
     origX: number;
     origY: number;
+    moved: boolean;
+    lastX: number;
+    lastY: number;
   } | null>(null);
+  const suppressClickRef = useRef(false);
+  const animRafRef = useRef<number | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const previewRafRef = useRef<number | null>(null);
+  const pendingCursorWorldRef = useRef<Point2D | null>(null);
   const zoomRef = useRef(zoom);
   const panRef = useRef(pan);
   zoomRef.current = zoom;
@@ -166,7 +1200,35 @@ export function MindMapWorkspace({
     setSelectedEdgeId(null);
     setConnectingFromId(null);
     setAddMenuOpen(false);
+    setPosOverrides(null);
+    setDraggingNodeId(null);
+    setIsArranging(false);
+    if (animRafRef.current !== null) {
+      cancelAnimationFrame(animRafRef.current);
+      animRafRef.current = null;
+    }
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    if (previewRafRef.current !== null) {
+      cancelAnimationFrame(previewRafRef.current);
+      previewRafRef.current = null;
+    }
+    nodeDragRef.current = null;
+    panDragRef.current = null;
+    pendingCursorWorldRef.current = null;
+    document.body.style.userSelect = '';
+    document.body.style.cursor = '';
   }, [activeMap?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (animRafRef.current !== null) {
+        cancelAnimationFrame(animRafRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (activeMap && activeMap.categories.length > 0 && !newNodeCategoryId) {
@@ -199,33 +1261,91 @@ export function MindMapWorkspace({
     };
   }, []);
 
-  // Global Pointer Listeners for smooth node dragging and canvas panning on web & touch
+  // Global Pointer Listeners: zero-re-render direct DOM panning & rAF-coalesced node dragging
   useEffect(() => {
     const handleMove = (e: PointerEvent) => {
       if (nodeDragRef.current) {
         const d = nodeDragRef.current;
-        const dx = (e.clientX - d.startClientX) / zoomRef.current;
-        const dy = (e.clientY - d.startClientY) / zoomRef.current;
-        updateMapRef.current((m) => ({
-          ...m,
-          nodes: m.nodes.map((n) =>
-            n.id === d.nodeId ? {...n, x: Math.round(d.origX + dx), y: Math.round(d.origY + dy)} : n
-          ),
-        }));
+        const rawDx = e.clientX - d.startClientX;
+        const rawDy = e.clientY - d.startClientY;
+        if (!d.moved && Math.hypot(rawDx, rawDy) < 4) return;
+        if (!d.moved) {
+          d.moved = true;
+          suppressClickRef.current = true;
+          setDraggingNodeId(d.nodeId);
+          setSelectedNodeId(d.nodeId);
+          setSelectedEdgeId(null);
+          document.body.style.userSelect = 'none';
+          document.body.style.cursor = 'grabbing';
+        }
+        d.lastX = Math.round(d.origX + rawDx / zoomRef.current);
+        d.lastY = Math.round(d.origY + rawDy / zoomRef.current);
+        if (dragRafRef.current === null) {
+          dragRafRef.current = requestAnimationFrame(() => {
+            dragRafRef.current = null;
+            const active = nodeDragRef.current;
+            if (active && active.moved) {
+              setPosOverrides({[active.nodeId]: {x: active.lastX, y: active.lastY}});
+            }
+          });
+        }
         return;
       }
       if (panDragRef.current) {
         const p = panDragRef.current;
-        setPan({x: p.origX + (e.clientX - p.startX), y: p.origY + (e.clientY - p.startY)});
+        const nextX = p.origX + (e.clientX - p.startX);
+        const nextY = p.origY + (e.clientY - p.startY);
+        p.lastX = nextX;
+        p.lastY = nextY;
+        panRef.current = {x: nextX, y: nextY};
+        if (worldLayerRef.current) {
+          worldLayerRef.current.style.transform = `translate3d(${nextX}px, ${nextY}px, 0) scale(${zoomRef.current})`;
+        }
+        if (stageRef.current) {
+          stageRef.current.style.backgroundPosition = `${Math.round(nextX)}px ${Math.round(nextY)}px`;
+        }
         return;
       }
       if (connectingFromId) {
-        setCursorWorld(screenToWorld(e.clientX, e.clientY));
+        pendingCursorWorldRef.current = screenToWorld(e.clientX, e.clientY);
+        if (previewRafRef.current === null) {
+          previewRafRef.current = requestAnimationFrame(() => {
+            previewRafRef.current = null;
+            if (pendingCursorWorldRef.current) {
+              setCursorWorld(pendingCursorWorldRef.current);
+            }
+          });
+        }
       }
     };
 
     const handleUp = () => {
-      if (nodeDragRef.current || panDragRef.current) {
+      if (dragRafRef.current !== null) {
+        cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      if (previewRafRef.current !== null) {
+        cancelAnimationFrame(previewRafRef.current);
+        previewRafRef.current = null;
+      }
+      const drag = nodeDragRef.current;
+      if (drag && drag.moved) {
+        const {nodeId, lastX, lastY} = drag;
+        updateMapRef.current((m) => ({
+          ...m,
+          nodes: m.nodes.map((n) => (n.id === nodeId ? {...n, x: lastX, y: lastY} : n)),
+        }));
+        setPosOverrides(null);
+        setDraggingNodeId(null);
+        setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 0);
+      }
+      const panDrag = panDragRef.current;
+      if (panDrag && (panDrag.lastX !== panDrag.origX || panDrag.lastY !== panDrag.origY)) {
+        setPan({x: panDrag.lastX, y: panDrag.lastY});
+      }
+      if (drag || panDrag) {
         document.body.style.userSelect = '';
         document.body.style.cursor = '';
       }
@@ -240,27 +1360,50 @@ export function MindMapWorkspace({
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
+      if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current);
+      if (previewRafRef.current !== null) cancelAnimationFrame(previewRafRef.current);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
     };
   }, [connectingFromId, screenToWorld]);
 
-  const startNodeDrag = (e: React.PointerEvent, node: MindMapNode) => {
+  const posOverridesRef = useRef(posOverrides);
+  posOverridesRef.current = posOverrides;
+  const connectingFromIdRef = useRef(connectingFromId);
+  connectingFromIdRef.current = connectingFromId;
+
+  const startNodeDrag = useCallback((e: React.PointerEvent, node: MindMapNode, immediate = false) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (connectingFromIdRef.current) return;
+    if ((e.target as HTMLElement).closest('button[data-mm-node-action]')) return;
     e.stopPropagation();
-    e.preventDefault();
-    setSelectedNodeId(node.id);
-    setSelectedEdgeId(null);
+    if (immediate) e.preventDefault();
+    if (animRafRef.current !== null) {
+      cancelAnimationFrame(animRafRef.current);
+      animRafRef.current = null;
+      setIsArranging(false);
+      setPosOverrides(null);
+    }
+    const currentPos = posOverridesRef.current?.[node.id] ?? {x: node.x, y: node.y};
     nodeDragRef.current = {
       nodeId: node.id,
       startClientX: e.clientX,
       startClientY: e.clientY,
-      origX: node.x,
-      origY: node.y,
+      origX: currentPos.x,
+      origY: currentPos.y,
+      moved: immediate,
+      lastX: currentPos.x,
+      lastY: currentPos.y,
     };
-    document.body.style.userSelect = 'none';
-    document.body.style.cursor = 'grabbing';
-  };
+    if (immediate) {
+      suppressClickRef.current = true;
+      setDraggingNodeId(node.id);
+      setSelectedNodeId(node.id);
+      setSelectedEdgeId(null);
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = 'grabbing';
+    }
+  }, []);
 
   const startPan = (e: React.PointerEvent) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -274,8 +1417,10 @@ export function MindMapWorkspace({
     panDragRef.current = {
       startX: e.clientX,
       startY: e.clientY,
-      origX: pan.x,
-      origY: pan.y,
+      origX: panRef.current.x,
+      origY: panRef.current.y,
+      lastX: panRef.current.x,
+      lastY: panRef.current.y,
     };
     document.body.style.userSelect = 'none';
     document.body.style.cursor = 'grabbing';
@@ -380,24 +1525,25 @@ export function MindMapWorkspace({
     onNotice(`Added "${ev.title}" to mind map.`);
   };
 
-  const handleConnectClick = (e: React.MouseEvent, nodeId: string) => {
+  const handleConnectClick = useCallback((e: React.MouseEvent, nodeId: string) => {
     e.stopPropagation();
     if (!activeMap) return;
-    if (!connectingFromId) {
+    const fromId = connectingFromIdRef.current;
+    if (!fromId) {
       setConnectingFromId(nodeId);
       setSelectedNodeId(null);
       setSelectedEdgeId(null);
       return;
     }
-    if (connectingFromId === nodeId) {
+    if (fromId === nodeId) {
       setConnectingFromId(null);
       setCursorWorld(null);
       return;
     }
     const duplicate = activeMap.edges.some(
       (ed) =>
-        (ed.fromId === connectingFromId && ed.toId === nodeId) ||
-        (ed.fromId === nodeId && ed.toId === connectingFromId)
+        (ed.fromId === fromId && ed.toId === nodeId) ||
+        (ed.fromId === nodeId && ed.toId === fromId)
     );
     if (duplicate) {
       onNotice('Those two nodes are already connected.');
@@ -405,30 +1551,129 @@ export function MindMapWorkspace({
       setCursorWorld(null);
       return;
     }
-    const fromNode = activeMap.nodes.find((n) => n.id === connectingFromId);
+    const fromNode = activeMap.nodes.find((n) => n.id === fromId);
     const fromCat = fromNode ? categoryMap.get(fromNode.categoryId) : undefined;
     const edge: MindMapEdge = {
       id: generateId('mme'),
-      fromId: connectingFromId,
+      fromId,
       toId: nodeId,
       style: edgeStyleDefault,
       color: fromCat?.color ?? '#0071e3',
       label: '',
     };
-    updateMap((m) => ({...m, edges: [...m.edges, edge]}));
+    updateMapRef.current((m) => ({...m, edges: [...m.edges, edge]}));
     setConnectingFromId(null);
     setCursorWorld(null);
     setSelectedEdgeId(edge.id);
-  };
+  }, [activeMap, categoryMap, edgeStyleDefault, onNotice]);
 
-  const handleNodeBodyClick = (e: React.MouseEvent, nodeId: string) => {
+  const handleNodeBodyClick = useCallback((e: React.MouseEvent, nodeId: string) => {
     e.stopPropagation();
-    if (connectingFromId) {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    if (connectingFromIdRef.current) {
       handleConnectClick(e, nodeId);
       return;
     }
     setSelectedNodeId(nodeId);
     setSelectedEdgeId(null);
+  }, [handleConnectClick]);
+
+  const handleTogglePin = useCallback((e: React.MouseEvent, nodeId: string) => {
+    e.stopPropagation();
+    updateMapRef.current((m) => ({
+      ...m,
+      nodes: m.nodes.map((n) => (n.id === nodeId ? {...n, pinned: !n.pinned} : n)),
+    }));
+  }, []);
+
+  const handleSelectEdge = useCallback((edgeId: string) => {
+    setSelectedEdgeId(edgeId);
+    setSelectedNodeId(null);
+  }, []);
+
+  const handleArrangeLoose = () => {
+    if (!activeMap) return;
+    const looseCount = activeMap.nodes.filter((n) => !n.pinned).length;
+    if (looseCount === 0 || activeMap.nodes.length <= 1) {
+      onNotice('Pin fewer nodes to rearrange the loose ones.');
+      return;
+    }
+    if (animRafRef.current !== null) {
+      cancelAnimationFrame(animRafRef.current);
+      animRafRef.current = null;
+    }
+
+    const startPositions: Record<string, Point2D> = {};
+    for (const n of activeMap.nodes) {
+      startPositions[n.id] = posOverrides?.[n.id] ?? {x: n.x, y: n.y};
+    }
+
+    const workingNodes = activeMap.nodes.map((n) => ({
+      ...n,
+      x: startPositions[n.id].x,
+      y: startPositions[n.id].y,
+    }));
+    const targets = computeTidyPositions(workingNodes, activeMap.edges);
+
+    const movedAny = activeMap.nodes.some((n) => {
+      if (n.pinned) return false;
+      const s = startPositions[n.id];
+      const t = targets[n.id];
+      return Math.hypot(t.x - s.x, t.y - s.y) > 1;
+    });
+
+    if (!movedAny) {
+      onNotice('Loose nodes are already cleanly arranged.');
+      return;
+    }
+
+    setIsArranging(true);
+    const duration = 440;
+    const t0 = performance.now();
+
+    const step = (now: number) => {
+      const raw = Math.min(1, (now - t0) / duration);
+      const eased = 1 - Math.pow(1 - raw, 3);
+      const frame: Record<string, Point2D> = {};
+      for (const n of activeMap.nodes) {
+        if (n.pinned) {
+          frame[n.id] = {x: n.x, y: n.y};
+        } else {
+          const s = startPositions[n.id];
+          const t = targets[n.id];
+          frame[n.id] = {
+            x: s.x + (t.x - s.x) * eased,
+            y: s.y + (t.y - s.y) * eased,
+          };
+        }
+      }
+      setPosOverrides(frame);
+
+      if (raw < 1) {
+        animRafRef.current = requestAnimationFrame(step);
+      } else {
+        animRafRef.current = null;
+        setIsArranging(false);
+        setPosOverrides(null);
+        updateMapRef.current((m) => ({
+          ...m,
+          nodes: m.nodes.map((n) =>
+            n.pinned || !targets[n.id] ? n : {...n, x: targets[n.id].x, y: targets[n.id].y}
+          ),
+        }));
+        const pinnedCount = activeMap.nodes.length - looseCount;
+        onNotice(
+          pinnedCount > 0
+            ? `Tidied ${looseCount} loose node${looseCount === 1 ? '' : 's'} around ${pinnedCount} pinned.`
+            : `Tidied ${looseCount} node${looseCount === 1 ? '' : 's'}.`
+        );
+      }
+    };
+
+    animRafRef.current = requestAnimationFrame(step);
   };
 
   const handleDeleteNode = (nodeId: string) => {
@@ -458,6 +1703,31 @@ export function MindMapWorkspace({
   const selectedNode = activeMap?.nodes.find((n) => n.id === selectedNodeId) ?? null;
   const selectedEdge = activeMap?.edges.find((ed) => ed.id === selectedEdgeId) ?? null;
   const connectingSource = activeMap?.nodes.find((n) => n.id === connectingFromId) ?? null;
+  const pinnedCount = activeMap ? activeMap.nodes.filter((n) => n.pinned).length : 0;
+  const looseCount = activeMap ? activeMap.nodes.length - pinnedCount : 0;
+
+  const displayPosMap = useMemo(() => {
+    const map = new Map<string, Point2D>();
+    if (!activeMap) return map;
+    for (const n of activeMap.nodes) {
+      map.set(n.id, posOverrides?.[n.id] ?? {x: n.x, y: n.y});
+    }
+    return map;
+  }, [activeMap, posOverrides]);
+
+  const edgeCurvesMap = useMemo(() => {
+    if (!activeMap) return new Map<string, EdgeCurveGeom>();
+    return computeAllEdgeCurves(activeMap.nodes, activeMap.edges, displayPosMap);
+  }, [activeMap, displayPosMap]);
+
+  const uniqueArrowColors = useMemo(() => {
+    if (!activeMap) return [];
+    const colors = new Set<string>();
+    for (const ed of activeMap.edges) {
+      if (ed.style === 'arrow') colors.add(ed.color);
+    }
+    return Array.from(colors);
+  }, [activeMap]);
 
   if (!activeMap) {
     return (
@@ -566,6 +1836,24 @@ export function MindMapWorkspace({
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              onClick={handleArrangeLoose}
+              disabled={!activeMap || looseCount === 0 || activeMap.nodes.length <= 1 || isArranging}
+              title={
+                looseCount === 0
+                  ? 'All nodes are pinned — unpin a node to rearrange it'
+                  : 'Rearrange loose nodes cleanly while keeping pinned nodes fixed'
+              }
+              className="glass-btn px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Sparkles className={`h-3.5 w-3.5 ${isArranging ? 'animate-spin' : ''}`} />
+              <span>Tidy Loose</span>
+              {looseCount > 0 && pinnedCount > 0 && (
+                <span className="ml-0.5 text-[10px] opacity-70">({looseCount})</span>
+              )}
+            </button>
 
             <button
               type="button"
@@ -740,18 +2028,30 @@ export function MindMapWorkspace({
           </div>
         </div>
 
-        {/* Category Color Legend */}
-        <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-zinc-600 dark:text-zinc-300/80">
-          {activeMap.categories.map((cat) => (
-            <span key={cat.id} className="inline-flex items-center gap-1.5">
-              <span
-                className="h-2.5 w-2.5 rounded-full"
-                style={{backgroundColor: cat.color}}
-                aria-hidden="true"
-              />
-              <span>{cat.name}</span>
-            </span>
-          ))}
+        {/* Category Color Legend & Pin Status */}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-600 dark:text-zinc-300/80">
+          <div className="flex flex-wrap items-center gap-3">
+            {activeMap.categories.map((cat) => (
+              <span key={cat.id} className="inline-flex items-center gap-1.5">
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{backgroundColor: cat.color}}
+                  aria-hidden="true"
+                />
+                <span>{cat.name}</span>
+              </span>
+            ))}
+          </div>
+          {activeMap.nodes.length > 0 && (
+            <div className="inline-flex items-center gap-2 text-[10.5px] text-zinc-500 dark:text-zinc-400">
+              <span className="inline-flex items-center gap-1">
+                <Pin className="h-3 w-3 text-amber-500" />
+                {pinnedCount} pinned
+              </span>
+              <span>·</span>
+              <span>{looseCount} loose</span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -804,10 +2104,12 @@ export function MindMapWorkspace({
 
         {/* World Layer centered in stage */}
         <div
+          ref={worldLayerRef}
           className="absolute left-1/2 top-1/2"
           style={{
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
             transformOrigin: '0 0',
+            willChange: 'transform',
           }}
         >
           {/* SVG Connections Layer */}
@@ -818,204 +2120,79 @@ export function MindMapWorkspace({
             viewBox="-2000 -2000 4000 4000"
           >
             <defs>
-              {activeMap.edges.map((edge) =>
-                edge.style === 'arrow' ? (
-                  <marker
-                    key={`marker-${edge.id}`}
-                    id={`mm-arrow-${edge.id}`}
-                    markerWidth="10"
-                    markerHeight="10"
-                    refX="8"
-                    refY="3.5"
-                    orient="auto"
-                    markerUnits="strokeWidth"
-                  >
-                    <polygon points="0 0, 9 3.5, 0 7" fill={edge.color} />
-                  </marker>
-                ) : null
-              )}
+              {uniqueArrowColors.map((color) => (
+                <marker
+                  key={`marker-${color}`}
+                  id={`mm-arrow-${color.replace('#', '')}`}
+                  markerWidth="10"
+                  markerHeight="10"
+                  refX="8"
+                  refY="3.5"
+                  orient="auto"
+                  markerUnits="strokeWidth"
+                >
+                  <polygon points="0 0, 9 3.5, 0 7" fill={color} />
+                </marker>
+              ))}
             </defs>
 
             {activeMap.edges.map((edge) => {
-              const from = activeMap.nodes.find((n) => n.id === edge.fromId);
-              const to = activeMap.nodes.find((n) => n.id === edge.toId);
-              if (!from || !to) return null;
-              const isSelected = selectedEdgeId === edge.id;
-              const end =
-                edge.style === 'arrow'
-                  ? trimLineToRect(from.x, from.y, to.x, to.y, NODE_HALF_W + 6, NODE_HALF_H + 6)
-                  : {x: to.x, y: to.y};
-              const midX = (from.x + to.x) / 2;
-              const midY = (from.y + to.y) / 2;
-
+              const geom = edgeCurvesMap.get(edge.id);
+              if (!geom) return null;
               return (
-                <g key={edge.id} className="pointer-events-auto cursor-pointer" data-mm-interactive>
-                  {/* Generous invisible hit area for mouse & touch */}
-                  <line
-                    x1={from.x}
-                    y1={from.y}
-                    x2={end.x}
-                    y2={end.y}
-                    stroke="transparent"
-                    strokeWidth={18}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSelectedEdgeId(edge.id);
-                      setSelectedNodeId(null);
-                    }}
-                  />
-                  {/* Selection glow */}
-                  {isSelected && (
-                    <line
-                      x1={from.x}
-                      y1={from.y}
-                      x2={end.x}
-                      y2={end.y}
-                      stroke={edge.color}
-                      strokeWidth={edge.style === 'bold' ? 10 : 8}
-                      strokeOpacity={0.28}
-                      strokeLinecap="round"
-                    />
-                  )}
-                  <line
-                    x1={from.x}
-                    y1={from.y}
-                    x2={end.x}
-                    y2={end.y}
-                    stroke={edge.color}
-                    strokeWidth={edge.style === 'bold' ? 4 : 2.25}
-                    strokeDasharray={edgeDashArray(edge.style)}
-                    strokeLinecap="round"
-                    markerEnd={edge.style === 'arrow' ? `url(#mm-arrow-${edge.id})` : undefined}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSelectedEdgeId(edge.id);
-                      setSelectedNodeId(null);
-                    }}
-                  />
-                  {edge.label && (
-                    <g
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedEdgeId(edge.id);
-                        setSelectedNodeId(null);
-                      }}
-                    >
-                      <rect
-                        x={midX - Math.max(24, edge.label.length * 3.8 + 10)}
-                        y={midY - 10}
-                        width={Math.max(48, edge.label.length * 7.6 + 20)}
-                        height={20}
-                        rx={10}
-                        fill="rgba(24, 24, 30, 0.86)"
-                        stroke={edge.color}
-                        strokeWidth={1}
-                      />
-                      <text
-                        x={midX}
-                        y={midY + 3.5}
-                        textAnchor="middle"
-                        fontSize={10.5}
-                        fontWeight={600}
-                        fill="#f8fafc"
-                      >
-                        {edge.label}
-                      </text>
-                    </g>
-                  )}
-                </g>
+                <MindMapEdgeItem
+                  key={edge.id}
+                  edge={edge}
+                  geom={geom}
+                  isSelected={selectedEdgeId === edge.id}
+                  onSelect={handleSelectEdge}
+                />
               );
             })}
 
             {/* Live dashed connection preview */}
-            {connectingSource && cursorWorld && (
-              <line
-                x1={connectingSource.x}
-                y1={connectingSource.y}
-                x2={cursorWorld.x}
-                y2={cursorWorld.y}
-                stroke="#007AFF"
-                strokeWidth={2}
-                strokeDasharray="6 6"
-                strokeLinecap="round"
-              />
-            )}
+            {connectingSource && cursorWorld && (() => {
+              const srcPos = displayPosMap.get(connectingSource.id) ?? connectingSource;
+              return (
+                <line
+                  x1={srcPos.x}
+                  y1={srcPos.y}
+                  x2={cursorWorld.x}
+                  y2={cursorWorld.y}
+                  stroke="#007AFF"
+                  strokeWidth={2}
+                  strokeDasharray="6 6"
+                  strokeLinecap="round"
+                />
+              );
+            })()}
           </svg>
 
           {/* Nodes Layer */}
           {activeMap.nodes.map((node) => {
             const cat = categoryMap.get(node.categoryId);
             const color = cat?.color ?? '#0071e3';
-            const isSelected = selectedNodeId === node.id;
-            const isSource = connectingFromId === node.id;
+            const pos = displayPosMap.get(node.id) ?? {x: node.x, y: node.y};
             const linkedChar = node.linkedCharacterId
               ? characterMap.get(node.linkedCharacterId)
               : undefined;
 
             return (
-              <div
+              <MindMapNodeCard
                 key={node.id}
-                data-mm-interactive
-                onClick={(e) => handleNodeBodyClick(e, node.id)}
-                className={`group absolute flex w-[176px] -translate-x-1/2 -translate-y-1/2 select-none items-center gap-1.5 rounded-2xl border px-2 py-2 shadow-[0_10px_28px_-12px_rgba(15,23,42,0.32)] backdrop-blur-xl transition-shadow ${
-                  isSelected || isSource
-                    ? 'ring-2 ring-[#007AFF] dark:ring-[#5AC8FA]'
-                    : 'hover:shadow-[0_14px_34px_-12px_rgba(15,23,42,0.42)]'
-                } bg-white/88 text-zinc-900 dark:bg-zinc-900/88 dark:text-zinc-50`}
-                style={{
-                  left: node.x,
-                  top: node.y,
-                  borderColor: `${color}88`,
-                }}
-              >
-                {/* Explicit Drag Handle */}
-                <button
-                  type="button"
-                  onPointerDown={(e) => startNodeDrag(e, node)}
-                  onClick={(e) => e.stopPropagation()}
-                  title={`Move ${node.label}`}
-                  aria-label={`Move ${node.label}`}
-                  style={{touchAction: 'none'}}
-                  className="flex h-7 w-5 shrink-0 cursor-grab items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-900/[0.08] hover:text-zinc-700 active:cursor-grabbing dark:hover:bg-white/[0.1] dark:hover:text-zinc-200"
-                >
-                  <GripVertical className="h-3.5 w-3.5" />
-                </button>
-
-                {linkedChar ? (
-                  <CharacterAvatar
-                    name={linkedChar.name}
-                    avatarUrl={linkedChar.avatarUrl}
-                    accentColor={linkedChar.accentColor}
-                    className="h-6 w-6 shrink-0 rounded-full"
-                    textClassName="text-[9px]"
-                  />
-                ) : (
-                  <span
-                    className="h-2.5 w-2.5 shrink-0 rounded-full"
-                    style={{backgroundColor: color}}
-                    aria-hidden="true"
-                  />
-                )}
-
-                <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold leading-tight">
-                  {node.label}
-                </span>
-
-                {/* Explicit Connect Handle */}
-                <button
-                  type="button"
-                  onClick={(e) => handleConnectClick(e, node.id)}
-                  title={isSource ? 'Cancel connection' : `Connect from ${node.label}`}
-                  aria-label={`Connect from ${node.label}`}
-                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-colors ${
-                    isSource
-                      ? 'bg-[#007AFF] text-white'
-                      : 'text-zinc-400 hover:bg-[#007AFF]/15 hover:text-[#007AFF] dark:hover:text-[#5AC8FA]'
-                  }`}
-                >
-                  <Link2 className="h-3 w-3" />
-                </button>
-              </div>
+                node={node}
+                x={pos.x}
+                y={pos.y}
+                color={color}
+                isSelected={selectedNodeId === node.id}
+                isSource={connectingFromId === node.id}
+                isDragging={draggingNodeId === node.id}
+                linkedChar={linkedChar}
+                onStartDrag={startNodeDrag}
+                onBodyClick={handleNodeBodyClick}
+                onTogglePin={handleTogglePin}
+                onConnectClick={handleConnectClick}
+              />
             );
           })}
         </div>
@@ -1117,6 +2294,28 @@ export function MindMapWorkspace({
                   <ExternalLink className="h-3 w-3 opacity-60" />
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={(e) => handleTogglePin(e, selectedNode.id)}
+                className={`glass-btn w-full py-1.5 text-xs font-medium ${
+                  selectedNode.pinned
+                    ? '!border-amber-500/45 !bg-amber-500/15 !text-amber-700 dark:!text-amber-300'
+                    : ''
+                }`}
+              >
+                {selectedNode.pinned ? (
+                  <>
+                    <Pin className="h-3.5 w-3.5" />
+                    Pinned to board (Unpin)
+                  </>
+                ) : (
+                  <>
+                    <PinOff className="h-3.5 w-3.5" />
+                    Pin to board
+                  </>
+                )}
+              </button>
 
               <div className="flex items-center gap-1.5 pt-1">
                 <button

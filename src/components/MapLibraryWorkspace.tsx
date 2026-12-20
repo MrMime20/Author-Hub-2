@@ -34,7 +34,8 @@ import type {
   MapLocationPin,
   StoryMap,
 } from '../types.ts';
-import {createStarterMap, generateId} from '../utils/storage.ts';
+import {MAP_PRESETS, type MapPreset} from '../utils/imagePresets.ts';
+import {generateId} from '../utils/storage.ts';
 import {resizeWallpaperToDataUrl} from '../utils/wallpapers.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
 
@@ -71,22 +72,115 @@ const COLOR_SWATCHES = [
 ];
 const SPEED_OPTIONS: (0.5 | 1 | 2 | 4)[] = [0.5, 1, 2, 4];
 
-/** Format a signed world year using customizable neutral era labels (zero BC/AD assumptions). */
+const MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+
+const SUB_YEAR_QUICK_TICKS: {label: string; offset: number}[] = [
+  {label: 'Start', offset: 0},
+  {label: '¼', offset: 0.25},
+  {label: 'Mid', offset: 0.5},
+  {label: '¾', offset: 0.75},
+  {label: 'End', offset: 0.995},
+];
+
+type SubYearFormatMode = 'percent' | 'custom' | 'months' | 'quarters';
+
+interface SubYearDisplayOpts {
+  mode?: SubYearFormatMode;
+  divisions?: number;
+  labels?: string[];
+}
+
+function getPointTime(pt: MapJourneyPoint): number | undefined {
+  if (typeof pt.year !== 'number' || !Number.isFinite(pt.year)) return undefined;
+  const off =
+    typeof pt.yearOffset === 'number' && Number.isFinite(pt.yearOffset)
+      ? Math.max(0, Math.min(0.9999, pt.yearOffset))
+      : 0;
+  return pt.year + off;
+}
+
+function splitTimeToYearOffset(value: number): {year: number; yearOffset?: number} {
+  const year = Math.floor(value + 1e-9);
+  const rawOffset = value - year;
+  const clamped = Math.max(0, Math.min(0.9999, rawOffset));
+  const rounded = Number(clamped.toFixed(4));
+  return rounded > 0 ? {year, yearOffset: rounded} : {year};
+}
+
+function formatSubYear(frac: number, opts?: SubYearDisplayOpts): string {
+  const mode = opts?.mode ?? 'percent';
+  const f = Math.max(0, Math.min(0.9999, frac));
+  if (mode === 'custom') {
+    const customLabels = (opts?.labels ?? []).map((s) => s.trim()).filter(Boolean);
+    const count =
+      customLabels.length > 0
+        ? customLabels.length
+        : Math.max(2, Math.min(36, Math.round(opts?.divisions ?? 4)));
+    const idx = Math.min(count - 1, Math.floor(f * count + 1e-6));
+    if (customLabels.length > 0) {
+      return customLabels[idx];
+    }
+    return `Part ${idx + 1}/${count}`;
+  }
+  if (mode === 'quarters') {
+    if (f < 0.25) return 'Early';
+    if (f < 0.5) return 'Mid-Early';
+    if (f < 0.75) return 'Mid-Late';
+    return 'Late';
+  }
+  if (mode === 'months') {
+    let dayIdx = Math.min(364, Math.floor(f * 365 + 1e-6));
+    for (let m = 0; m < 12; m++) {
+      if (dayIdx < MONTH_DAYS[m]) {
+        return `${MONTH_NAMES[m]} ${dayIdx + 1}`;
+      }
+      dayIdx -= MONTH_DAYS[m];
+    }
+    return 'Dec 31';
+  }
+  // Neutral default: calendar-agnostic percentage through the year
+  return `${Math.round(f * 100)}%`;
+}
+
+/** Format a signed world year (with optional intra-year precision) using customizable neutral era labels. */
 function formatWorldYear(
   value: number,
   beforeLabel?: string,
-  afterLabel?: string
+  afterLabel?: string,
+  showSubYear = false,
+  subYearOpts?: SubYearDisplayOpts
 ): string {
-  const yr = Math.round(value);
   const before = (beforeLabel ?? '').trim();
   const after = (afterLabel ?? '').trim();
+  const yr = showSubYear ? Math.floor(value + 1e-9) : Math.round(value);
+  const frac = showSubYear ? Math.max(0, value - yr) : 0;
+
+  let base: string;
   if (yr < 0) {
-    return before ? `${Math.abs(yr)} ${before}` : `${yr}`;
+    base = before ? `${Math.abs(yr)} ${before}` : `${yr}`;
+  } else if (yr > 0) {
+    base = after ? `${yr} ${after}` : `${yr}`;
+  } else {
+    base = after ? `0 ${after}` : '0';
   }
-  if (yr > 0) {
-    return after ? `${yr} ${after}` : `${yr}`;
-  }
-  return after ? `0 ${after}` : '0';
+
+  if (!showSubYear) return base;
+  return `${base} · ${formatSubYear(frac, subYearOpts)}`;
 }
 
 function getPathTravelers(path: MapJourneyPath): string[] {
@@ -134,28 +228,30 @@ function interpolateByProgress(points: MapJourneyPoint[], progress: number): Map
  */
 function resolvePathTimes(points: MapJourneyPoint[]): number[] | null {
   const timedIndices: number[] = [];
-  points.forEach((pt, idx) => {
-    if (typeof pt.year === 'number' && Number.isFinite(pt.year)) timedIndices.push(idx);
+  const rawTimes: (number | undefined)[] = points.map((pt, idx) => {
+    const t = getPointTime(pt);
+    if (t !== undefined) timedIndices.push(idx);
+    return t;
   });
   if (timedIndices.length === 0) return null;
 
   const times = new Array<number>(points.length);
   // Extrapolate before first timed point
   const firstIdx = timedIndices[0];
-  const firstYear = points[firstIdx].year as number;
-  for (let i = 0; i <= firstIdx; i++) times[i] = firstYear;
+  const firstTime = rawTimes[firstIdx] as number;
+  for (let i = 0; i <= firstIdx; i++) times[i] = firstTime;
 
   // Extrapolate after last timed point
   const lastIdx = timedIndices[timedIndices.length - 1];
-  const lastYear = points[lastIdx].year as number;
-  for (let i = lastIdx; i < points.length; i++) times[i] = lastYear;
+  const lastTime = rawTimes[lastIdx] as number;
+  for (let i = lastIdx; i < points.length; i++) times[i] = lastTime;
 
   // Interpolate between each pair of timed waypoints by arc length
   for (let k = 0; k < timedIndices.length - 1; k++) {
     const a = timedIndices[k];
     const b = timedIndices[k + 1];
-    const yA = points[a].year as number;
-    const yB = points[b].year as number;
+    const yA = rawTimes[a] as number;
+    const yB = rawTimes[b] as number;
     times[a] = yA;
     times[b] = yB;
     if (b - a <= 1) continue;
@@ -265,12 +361,18 @@ function syncConnectedEndpoints(paths: MapJourneyPath[]): MapJourneyPath[] {
         if (anchor) {
           const first = pts[0];
           const nextYear = anchor.year !== undefined ? anchor.year : first.year;
-          if (first.x !== anchor.x || first.y !== anchor.y || first.year !== nextYear) {
+          const nextOffset = anchor.year !== undefined ? anchor.yearOffset : first.yearOffset;
+          if (
+            first.x !== anchor.x ||
+            first.y !== anchor.y ||
+            first.year !== nextYear ||
+            first.yearOffset !== nextOffset
+          ) {
             if (!ptsChanged) {
               pts = [...pts];
               ptsChanged = true;
             }
-            pts[0] = {...first, x: anchor.x, y: anchor.y, year: nextYear};
+            pts[0] = {...first, x: anchor.x, y: anchor.y, year: nextYear, yearOffset: nextOffset};
           }
         }
       }
@@ -283,12 +385,18 @@ function syncConnectedEndpoints(paths: MapJourneyPath[]): MapJourneyPath[] {
           const lastIdx = pts.length - 1;
           const last = pts[lastIdx];
           const nextYear = anchor.year !== undefined ? anchor.year : last.year;
-          if (last.x !== anchor.x || last.y !== anchor.y || last.year !== nextYear) {
+          const nextOffset = anchor.year !== undefined ? anchor.yearOffset : last.yearOffset;
+          if (
+            last.x !== anchor.x ||
+            last.y !== anchor.y ||
+            last.year !== nextYear ||
+            last.yearOffset !== nextOffset
+          ) {
             if (!ptsChanged) {
               pts = [...pts];
               ptsChanged = true;
             }
-            pts[lastIdx] = {...last, x: anchor.x, y: anchor.y, year: nextYear};
+            pts[lastIdx] = {...last, x: anchor.x, y: anchor.y, year: nextYear, yearOffset: nextOffset};
           }
         }
       }
@@ -422,36 +530,103 @@ interface PathSample {
   reachedIndex: number;
 }
 
+interface PathWindow {
+  start: number;
+  end: number;
+}
+
 /**
  * Sample a path's position and reached waypoint index at the current scrubber value.
+ * In percentage mode, `window` maps the branch onto [start..end] of the global 0..1 timeline
+ * so it remains hidden (null) until the parent reaches the split point and finishes right at rejoin.
  */
 function samplePathAtTime(
   path: MapJourneyPath,
   currentValue: number,
-  useYears: boolean
+  useYears: boolean,
+  window?: PathWindow,
+  inheritedTimes?: {start?: number; end?: number}
 ): PathSample | null {
   if (path.points.length < 2) return null;
 
   if (!useYears) {
-    const progress = Math.max(0, Math.min(1, currentValue / 100));
+    const globalProgress = Math.max(0, Math.min(1, currentValue / 100));
+    const winStart = window?.start ?? 0;
+    const winEnd = window?.end ?? 1;
+
+    // Never show a character on a split branch before the parent reaches the split point
+    if (path.parentPathId !== undefined && globalProgress < winStart - 1e-6) {
+      return null;
+    }
+
+    const span = winEnd - winStart;
+    const progress =
+      span > 1e-6
+        ? Math.max(0, Math.min(1, (globalProgress - winStart) / span))
+        : globalProgress >= winStart - 1e-6
+          ? 1
+          : 0;
+
     const arc = computeArcProgress(path.points);
     let reachedIndex = 0;
     for (let i = 0; i < arc.length; i++) {
       if (progress + 1e-6 >= arc[i]) reachedIndex = i;
     }
     const pt = interpolateByProgress(path.points, progress);
+    const active = globalProgress > winStart + 1e-6 && globalProgress < winEnd - 1e-6;
+    const finished = globalProgress >= winEnd - 1e-6;
     return {
       x: pt.x,
       y: pt.y,
-      active: currentValue > 0 && currentValue < 100,
-      finished: currentValue >= 100,
+      active,
+      finished,
       reachedIndex,
     };
   }
 
   const times = resolvePathTimes(path.points);
   if (!times) {
-    // Untimed path on a timed map: wait at start waypoint
+    // Untimed branch attached to a timed parent/rejoin window
+    const startYear = inheritedTimes?.start;
+    const endYear = inheritedTimes?.end;
+    if (startYear !== undefined) {
+      if (currentValue < startYear) return null;
+      if (endYear !== undefined && endYear > startYear) {
+        if (currentValue >= endYear) {
+          const last = path.points[path.points.length - 1];
+          return {
+            x: last.x,
+            y: last.y,
+            active: false,
+            finished: true,
+            reachedIndex: path.points.length - 1,
+          };
+        }
+        const progress = Math.max(0, Math.min(1, (currentValue - startYear) / (endYear - startYear)));
+        const arc = computeArcProgress(path.points);
+        let reachedIndex = 0;
+        for (let i = 0; i < arc.length; i++) {
+          if (progress + 1e-6 >= arc[i]) reachedIndex = i;
+        }
+        const pt = interpolateByProgress(path.points, progress);
+        return {
+          x: pt.x,
+          y: pt.y,
+          active: currentValue > startYear,
+          finished: false,
+          reachedIndex,
+        };
+      }
+      return {
+        x: path.points[0].x,
+        y: path.points[0].y,
+        active: false,
+        finished: false,
+        reachedIndex: 0,
+      };
+    }
+
+    // Root untimed path on a timed map: wait at start waypoint
     return {
       x: path.points[0].x,
       y: path.points[0].y,
@@ -459,6 +634,15 @@ function samplePathAtTime(
       finished: false,
       reachedIndex: 0,
     };
+  }
+
+  // Timed branch must still never appear before its parent reaches the split point
+  if (
+    path.parentPathId !== undefined &&
+    inheritedTimes?.start !== undefined &&
+    currentValue < inheritedTimes.start
+  ) {
+    return null;
   }
 
   const start = times[0];
@@ -498,14 +682,15 @@ function samplePathAtTime(
 }
 
 /**
- * Determine whether a branch's travelers have already departed their parent path at currentValue.
+ * Determine whether a branch's travelers have departed their parent path at currentValue.
  */
 function hasBranchDeparted(
   branch: MapJourneyPath,
   parentSample: PathSample | null,
   pathsById: Map<string, MapJourneyPath>,
   currentValue: number,
-  useYears: boolean
+  useYears: boolean,
+  branchWindow?: PathWindow
 ): boolean {
   if (branch.parentPathId === undefined || branch.parentPointIndex === undefined) return false;
   const parent = pathsById.get(branch.parentPathId);
@@ -518,15 +703,23 @@ function hasBranchDeparted(
     }
     const branchTimes = resolvePathTimes(branch.points);
     if (branchTimes) {
-      return currentValue >= branchTimes[0];
+      return Boolean(parentSample) && currentValue >= branchTimes[0];
     }
+    return parentSample ? parentSample.reachedIndex >= branch.parentPointIndex : false;
+  }
+
+  const globalProgress = Math.max(0, Math.min(1, currentValue / 100));
+  if (branchWindow) {
+    return globalProgress >= branchWindow.start - 1e-6;
   }
   return parentSample ? parentSample.reachedIndex >= branch.parentPointIndex : false;
 }
 
 /**
  * Compute all animated path markers and their active (non-duplicated) travelers at currentValue:
- * - When a traveler splits off onto a child branch, they LEAVE the parent path from that stop onward.
+ * - Before a split branch's parent reaches the split stop, NO character appears on the branch.
+ * - When a traveler splits off onto a child branch, they LEAVE the parent path from that stop onward
+ *   and begin their journey directly at the split stop.
  * - When a branch reconnects to a target path and both have reached the rejoin stop, the branch's
  *   active travelers MERGE back onto the target path and the branch marker hides to avoid duplicates.
  */
@@ -537,10 +730,99 @@ function computeJourneyFrameState(
   characterMap: Map<string, CharacterProfile>
 ): {path: MapJourneyPath; sample: PathSample; travelers: CharacterProfile[]}[] {
   const pathsById = new Map(paths.map((p) => [p.id, p]));
+
+  // Compute global [start..end] fraction windows for percentage-mode playback (handles nested splits & rejoins)
+  const windowCache = new Map<string, PathWindow>();
+  const winVisiting = new Set<string>();
+
+  const getPathWindow = (pathId: string): PathWindow => {
+    const cached = windowCache.get(pathId);
+    if (cached) return cached;
+    if (winVisiting.has(pathId)) return {start: 0, end: 1};
+    const p = pathsById.get(pathId);
+    if (!p || p.points.length < 2) return {start: 0, end: 1};
+
+    winVisiting.add(pathId);
+    let start = 0;
+    let end = 1;
+
+    if (p.parentPathId !== undefined && p.parentPointIndex !== undefined) {
+      const parent = pathsById.get(p.parentPathId);
+      if (parent && parent.points.length >= 2) {
+        const parentWin = getPathWindow(parent.id);
+        const parentArc = computeArcProgress(parent.points);
+        const splitLocal = parentArc[Math.min(p.parentPointIndex, parentArc.length - 1)] ?? 0;
+        start = parentWin.start + (parentWin.end - parentWin.start) * splitLocal;
+      }
+    }
+
+    if (p.rejoinPathId !== undefined && p.rejoinPointIndex !== undefined) {
+      const target = pathsById.get(p.rejoinPathId);
+      if (target && target.points.length >= 2) {
+        const targetWin = getPathWindow(target.id);
+        const targetArc = computeArcProgress(target.points);
+        const rejoinLocal = targetArc[Math.min(p.rejoinPointIndex, targetArc.length - 1)] ?? 1;
+        const candidateEnd = targetWin.start + (targetWin.end - targetWin.start) * rejoinLocal;
+        end = candidateEnd > start + 1e-4 ? candidateEnd : 1;
+      }
+    }
+
+    winVisiting.delete(pathId);
+    const win = {start, end};
+    windowCache.set(pathId, win);
+    return win;
+  };
+
+  // Resolve inherited start/end world years for branches anchored to timed paths
+  const getInheritedYears = (p: MapJourneyPath): {start?: number; end?: number} => {
+    let start: number | undefined;
+    let end: number | undefined;
+    if (p.parentPathId !== undefined && p.parentPointIndex !== undefined) {
+      const parent = pathsById.get(p.parentPathId);
+      if (parent) {
+        const parentTimes = resolvePathTimes(parent.points);
+        if (parentTimes && parentTimes[p.parentPointIndex] !== undefined) {
+          start = parentTimes[p.parentPointIndex];
+        }
+      }
+    }
+    if (p.rejoinPathId !== undefined && p.rejoinPointIndex !== undefined) {
+      const target = pathsById.get(p.rejoinPathId);
+      if (target) {
+        const targetTimes = resolvePathTimes(target.points);
+        if (targetTimes && targetTimes[p.rejoinPointIndex] !== undefined) {
+          end = targetTimes[p.rejoinPointIndex];
+        }
+      }
+    }
+    return {start, end};
+  };
+
   const samples = new Map<string, PathSample | null>();
   for (const p of paths) {
-    samples.set(p.id, samplePathAtTime(p, currentValue, useYears));
+    const win = useYears ? undefined : getPathWindow(p.id);
+    const inherited = useYears ? getInheritedYears(p) : undefined;
+    samples.set(p.id, samplePathAtTime(p, currentValue, useYears, win, inherited));
   }
+
+  // Enforce strict rule: if a branch has a parent path, it cannot render before the parent has reached the split
+  const isBranchVisible = (p: MapJourneyPath): boolean => {
+    const seen = new Set<string>();
+    let cur: MapJourneyPath | undefined = p;
+    while (cur && cur.parentPathId !== undefined && cur.parentPointIndex !== undefined) {
+      if (seen.has(cur.id)) break;
+      seen.add(cur.id);
+      const parent = pathsById.get(cur.parentPathId);
+      if (!parent) break;
+      const parentSample = samples.get(parent.id) ?? null;
+      const win = useYears ? undefined : getPathWindow(cur.id);
+      if (!hasBranchDeparted(cur, parentSample, pathsById, currentValue, useYears, win)) {
+        return false;
+      }
+      cur = parent;
+    }
+    return true;
+  };
 
   // Memoized active traveler IDs per path at currentValue (handles nested splits & rejoins)
   const activeIdCache = new Map<string, string[]>();
@@ -552,6 +834,12 @@ function computeJourneyFrameState(
     if (visiting.has(pathId)) return [];
     const p = pathsById.get(pathId);
     if (!p) return [];
+
+    // Before a branch departs its parent, nobody is on the branch yet
+    if (p.parentPathId !== undefined && !isBranchVisible(p)) {
+      activeIdCache.set(pathId, []);
+      return [];
+    }
 
     visiting.add(pathId);
     const pSample = samples.get(pathId) ?? null;
@@ -572,7 +860,8 @@ function computeJourneyFrameState(
 
     for (const ev of events) {
       if (ev.kind === 'split') {
-        if (hasBranchDeparted(ev.branch, pSample, pathsById, currentValue, useYears)) {
+        const win = useYears ? undefined : getPathWindow(ev.branch.id);
+        if (hasBranchDeparted(ev.branch, pSample, pathsById, currentValue, useYears, win)) {
           for (const cid of getPathTravelers(ev.branch)) {
             set.delete(cid);
           }
@@ -580,7 +869,7 @@ function computeJourneyFrameState(
       } else {
         const bSample = samples.get(ev.branch.id) ?? null;
         const targetReached = pSample ? pSample.reachedIndex >= ev.wpIdx : false;
-        const branchArrived = Boolean(bSample?.finished);
+        const branchArrived = Boolean(bSample?.finished) && isBranchVisible(ev.branch);
         if (targetReached && branchArrived) {
           for (const cid of getActiveIds(ev.branch.id)) {
             set.add(cid);
@@ -600,6 +889,11 @@ function computeJourneyFrameState(
   for (const path of paths) {
     const sample = samples.get(path.id) ?? null;
     if (!sample) continue;
+
+    // Never show any marker or character on a split branch until the parent reaches the split point
+    if (path.parentPathId !== undefined && !isBranchVisible(path)) {
+      continue;
+    }
 
     // If this branch has a rejoin target and BOTH the branch finished AND the target reached
     // that rejoin stop, hide this branch marker so its travelers appear only on the target path.
@@ -645,6 +939,7 @@ export function MapLibraryWorkspace({
   const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
   const [selectedWaypointIdx, setSelectedWaypointIdx] = useState<number | null>(null);
   const [moveWholePath, setMoveWholePath] = useState(false);
+  const [presetMapsOpen, setPresetMapsOpen] = useState(false);
 
   const [pendingTokenCharId, setPendingTokenCharId] = useState<string>('');
   const [pendingLocColor, setPendingLocColor] = useState(COLOR_SWATCHES[0]);
@@ -703,24 +998,37 @@ export function MapLibraryWorkspace({
     [characters]
   );
 
-  // Compute global year span across all timed waypoints on the active map
+  // Compute global time span (with intra-year precision) across all timed waypoints on the active map
   const timeRange = useMemo(() => {
-    if (!activeMap) return {useYears: false, min: 0, max: 100};
+    if (!activeMap) return {useYears: false, min: 0, max: 100, showSubYear: false};
     let min = Infinity;
     let max = -Infinity;
+    let hasSubYearOffset = false;
+    const seenWholeYears = new Set<number>();
+    let sharesWholeYear = false;
     for (const p of activeMap.paths) {
       for (const pt of p.points) {
-        if (typeof pt.year === 'number' && Number.isFinite(pt.year)) {
-          if (pt.year < min) min = pt.year;
-          if (pt.year > max) max = pt.year;
+        const t = getPointTime(pt);
+        if (t !== undefined) {
+          if (t < min) min = t;
+          if (t > max) max = t;
+          if ((pt.yearOffset ?? 0) > 0) hasSubYearOffset = true;
+          const yr = pt.year as number;
+          if (seenWholeYears.has(yr)) sharesWholeYear = true;
+          else seenWholeYears.add(yr);
         }
       }
     }
     if (min !== Infinity && max !== -Infinity) {
-      if (min === max) return {useYears: true, min: min - 10, max: max + 10};
-      return {useYears: true, min, max};
+      const span = max - min;
+      const showSubYear = hasSubYearOffset || sharesWholeYear || span < 12;
+      if (span < 1e-6) {
+        const baseYear = Math.floor(min);
+        return {useYears: true, min: baseYear, max: baseYear + 1, showSubYear: true};
+      }
+      return {useYears: true, min, max, showSubYear};
     }
-    return {useYears: false, min: 0, max: 100};
+    return {useYears: false, min: 0, max: 100, showSubYear: false};
   }, [activeMap]);
 
   // Keep simValue clamped inside current range when switching maps or editing years
@@ -883,7 +1191,7 @@ export function MapLibraryWorkspace({
     }
 
     simLastTimeRef.current = performance.now();
-    const span = Math.max(1, timeRange.max - timeRange.min);
+    const span = Math.max(1e-4, timeRange.max - timeRange.min);
     const baseDurationMs = 9000 / simSpeed;
 
     const tick = (now: number) => {
@@ -938,11 +1246,23 @@ export function MapLibraryWorkspace({
     }
   };
 
-  const handleAddStarterMap = () => {
-    const starter = createStarterMap('World Map');
-    onChangeMaps([starter, ...maps]);
-    onSelectMap(starter.id);
-    onNotice('Added starter parchment world map.');
+  const handleAddPresetMap = (preset: MapPreset) => {
+    const now = new Date().toISOString();
+    const created: StoryMap = {
+      id: generateId('map'),
+      name: preset.label,
+      description: preset.subtitle,
+      imageUrl: preset.url,
+      locations: [],
+      tokens: [],
+      paths: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    onChangeMaps([created, ...maps]);
+    onSelectMap(created.id);
+    setPresetMapsOpen(false);
+    onNotice(`Added "${preset.label}" map.`);
   };
 
   const handleMapClick = (e: React.MouseEvent) => {
@@ -1015,7 +1335,16 @@ export function MapLibraryWorkspace({
       const targetPath = activeMap.paths.find((p) => p.id === rejoinTarget.pathId);
       const targetWp = targetPath?.points[rejoinTarget.pointIndex];
       if (targetWp) {
-        pts = [...pts, {x: targetWp.x, y: targetWp.y, year: targetWp.year, label: targetWp.label}];
+        pts = [
+          ...pts,
+          {
+            x: targetWp.x,
+            y: targetWp.y,
+            year: targetWp.year,
+            yearOffset: targetWp.yearOffset,
+            label: targetWp.label,
+          },
+        ];
       }
     }
     if (pts.length < 2) {
@@ -1080,7 +1409,7 @@ export function MapLibraryWorkspace({
       parentTravelerIds: parentTravelers,
       travelerIds: parentTravelers.length > 0 ? [parentTravelers[0]] : [],
     });
-    setDraftPoints([{x: wp.x, y: wp.y, year: wp.year, label: wp.label}]);
+    setDraftPoints([{x: wp.x, y: wp.y, year: wp.year, yearOffset: wp.yearOffset, label: wp.label}]);
     setPickingReconnectForPathId(null);
     setSelectedPathId(null);
     setSelectedWaypointIdx(null);
@@ -1113,13 +1442,14 @@ export function MapLibraryWorkspace({
         const a = p.points[afterIdx];
         const b = p.points[afterIdx + 1];
         if (!a || !b) return p;
+        const tA = getPointTime(a);
+        const tB = getPointTime(b);
+        const midTime =
+          tA !== undefined && tB !== undefined ? splitTimeToYearOffset((tA + tB) / 2) : null;
         const mid: MapJourneyPoint = {
           x: Number(((a.x + b.x) / 2).toFixed(2)),
           y: Number(((a.y + b.y) / 2).toFixed(2)),
-          year:
-            typeof a.year === 'number' && typeof b.year === 'number'
-              ? Math.round((a.year + b.year) / 2)
-              : undefined,
+          ...(midTime ? midTime : {}),
         };
         const nextPts = [...p.points];
         nextPts.splice(afterIdx + 1, 0, mid);
@@ -1208,11 +1538,11 @@ export function MapLibraryWorkspace({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={handleAddStarterMap}
+              onClick={() => setPresetMapsOpen(true)}
               className="glass-btn px-3.5 py-2 text-xs font-medium"
             >
               <MapIcon className="h-3.5 w-3.5" />
-              Starter Map
+              Preset Maps
             </button>
             <button
               type="button"
@@ -1243,10 +1573,10 @@ export function MapLibraryWorkspace({
               <div className="mt-5 flex flex-wrap justify-center gap-2.5">
                 <button
                   type="button"
-                  onClick={handleAddStarterMap}
+                  onClick={() => setPresetMapsOpen(true)}
                   className="glass-btn px-4 py-2 text-sm font-medium"
                 >
-                  Use Starter Map
+                  Browse Preset Maps
                 </button>
                 <button
                   type="button"
@@ -1304,6 +1634,72 @@ export function MapLibraryWorkspace({
             </div>
           )}
         </div>
+
+        {/* Preset Maps Gallery Modal */}
+        {presetMapsOpen && (
+          <div
+            className="animate-glass-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md"
+            role="dialog"
+            aria-modal="true"
+            onClick={() => setPresetMapsOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="animate-glass-modal flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-[26px] border border-white/60 bg-white/94 shadow-2xl backdrop-blur-2xl dark:border-white/18 dark:bg-zinc-900/95"
+            >
+              <div className="flex items-center justify-between border-b border-zinc-900/10 px-6 py-4 dark:border-white/10">
+                <div>
+                  <h3
+                    className="text-lg font-semibold text-zinc-900 dark:text-zinc-50"
+                    style={{fontFamily: 'var(--font-display)'}}
+                  >
+                    Preset Maps
+                  </h3>
+                  <p className="text-xs text-zinc-600 dark:text-zinc-300/80">
+                    Pick a ready-made atlas chart to start plotting locations and journeys.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPresetMapsOpen(false)}
+                  aria-label="Close preset maps"
+                  className="glass-icon-btn h-8 w-8"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto p-6">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {MAP_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => handleAddPresetMap(preset)}
+                      className="group overflow-hidden rounded-2xl border border-zinc-900/12 bg-white/70 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-[#007AFF] hover:shadow-lg dark:border-white/14 dark:bg-zinc-800/70"
+                    >
+                      <div className="aspect-[16/10] w-full overflow-hidden bg-zinc-200 dark:bg-zinc-900">
+                        <img
+                          src={preset.url}
+                          alt={preset.label}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        />
+                      </div>
+                      <div className="p-3">
+                        <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+                          {preset.label}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {preset.subtitle}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -1843,9 +2239,15 @@ export function MapLibraryWorkspace({
                         {pt.label && hasYear ? ' · ' : ''}
                         {hasYear
                           ? formatWorldYear(
-                              pt.year!,
+                              getPointTime(pt)!,
                               activeMap.eraBeforeLabel,
-                              activeMap.eraAfterLabel
+                              activeMap.eraAfterLabel,
+                              timeRange.showSubYear || (pt.yearOffset ?? 0) > 0,
+                              {
+                                mode: activeMap.subYearFormat ?? 'percent',
+                                divisions: activeMap.subYearDivisions,
+                                labels: activeMap.subYearLabels,
+                              }
                             )
                           : ''}
                       </span>
@@ -2036,6 +2438,75 @@ export function MapLibraryWorkspace({
                     />
                   </label>
                 </div>
+                <div className="mt-2.5 space-y-2">
+                  <span className="block text-[10.5px] text-zinc-500">
+                    Year slider style
+                  </span>
+                  <div className="grid grid-cols-3 gap-1 rounded-xl bg-zinc-900/[0.06] p-0.5 dark:bg-white/[0.08]">
+                    {(
+                      [
+                        {id: 'percent', label: 'Percent'},
+                        {id: 'custom', label: 'Custom'},
+                        {id: 'months', label: 'Jan–Dec'},
+                      ] as const
+                    ).map((opt) => {
+                      const active = (activeMap.subYearFormat ?? 'percent') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => updateMap((m) => ({...m, subYearFormat: opt.id}))}
+                          className={`rounded-lg py-1 text-[10.5px] font-medium transition-colors ${
+                            active
+                              ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
+                              : 'text-zinc-600 dark:text-zinc-300'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {(activeMap.subYearFormat ?? 'percent') === 'custom' && (
+                    <div className="space-y-1.5 pt-0.5">
+                      <label className="flex items-center justify-between gap-2 text-[10.5px] text-zinc-500">
+                        <span>Parts / months per year</span>
+                        <input
+                          type="number"
+                          min={2}
+                          max={36}
+                          value={activeMap.subYearDivisions ?? 4}
+                          onChange={(e) => {
+                            const val = Math.max(2, Math.min(36, Math.round(Number(e.target.value) || 4)));
+                            updateMap((m) => ({...m, subYearDivisions: val}));
+                          }}
+                          className="glass-input w-14 px-2 py-0.5 text-center text-xs tabular-nums text-zinc-900 outline-none dark:text-zinc-100"
+                        />
+                      </label>
+                      <label className="block text-[10.5px] text-zinc-500">
+                        Custom names (optional, comma-separated)
+                        <input
+                          type="text"
+                          value={(activeMap.subYearLabels ?? []).join(', ')}
+                          onChange={(e) => {
+                            const labels = e.target.value
+                              .split(',')
+                              .map((s) => s.trim())
+                              .filter(Boolean)
+                              .slice(0, 36);
+                            updateMap((m) => ({
+                              ...m,
+                              subYearLabels: labels.length > 0 ? labels : undefined,
+                              ...(labels.length >= 2 ? {subYearDivisions: labels.length} : {}),
+                            }));
+                          }}
+                          placeholder="e.g. Frost, Bloom, Ember, Ash"
+                          className="glass-input mt-0.5 w-full px-2.5 py-1 text-xs text-zinc-900 outline-none dark:text-zinc-100"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -2094,9 +2565,19 @@ export function MapLibraryWorkspace({
                 <Square className="h-2.5 w-2.5" />
               </button>
 
-              <span className="min-w-[66px] text-center text-[11.5px] font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+              <span className="min-w-[88px] whitespace-nowrap text-center text-[11.5px] font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
                 {timeRange.useYears
-                  ? formatWorldYear(simValue, activeMap.eraBeforeLabel, activeMap.eraAfterLabel)
+                  ? formatWorldYear(
+                      simValue,
+                      activeMap.eraBeforeLabel,
+                      activeMap.eraAfterLabel,
+                      timeRange.showSubYear,
+                      {
+                        mode: activeMap.subYearFormat ?? 'percent',
+                        divisions: activeMap.subYearDivisions,
+                        labels: activeMap.subYearLabels,
+                      }
+                    )
                   : `${Math.round(simValue)}%`}
               </span>
 
@@ -2104,7 +2585,11 @@ export function MapLibraryWorkspace({
                 type="range"
                 min={timeRange.min}
                 max={timeRange.max}
-                step={timeRange.useYears ? Math.max(1, (timeRange.max - timeRange.min) / 200) : 0.5}
+                step={
+                  timeRange.useYears
+                    ? Math.max(0.0001, (timeRange.max - timeRange.min) / 400)
+                    : 0.5
+                }
                 value={simValue}
                 onChange={(e) => {
                   setSimPlaying(false);
@@ -2616,7 +3101,11 @@ export function MapLibraryWorkspace({
                                   ...p,
                                   points: p.points.map((wp, i) =>
                                     i === root.pointIndex
-                                      ? {...wp, year: Number.isFinite(yr) ? yr : undefined}
+                                      ? {
+                                          ...wp,
+                                          year: Number.isFinite(yr) ? yr : undefined,
+                                          yearOffset: Number.isFinite(yr) ? wp.yearOffset : undefined,
+                                        }
                                       : wp
                                   ),
                                 }
@@ -2650,6 +3139,102 @@ export function MapLibraryWorkspace({
                       className="glass-input px-2 py-1 text-xs outline-none"
                     />
                   </div>
+                  {typeof selectedWaypoint.year === 'number' && Number.isFinite(selectedWaypoint.year) && (
+                    <div className="space-y-1.5 pt-0.5">
+                      <div className="flex items-center justify-between gap-2 text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                        <span>Part of year</span>
+                        <span className="font-semibold tabular-nums text-zinc-700 dark:text-zinc-200">
+                          {formatSubYear(selectedWaypoint.yearOffset ?? 0, {
+                            mode: activeMap.subYearFormat ?? 'percent',
+                            divisions: activeMap.subYearDivisions,
+                            labels: activeMap.subYearLabels,
+                          })}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={0.995}
+                        step={0.005}
+                        value={selectedWaypoint.yearOffset ?? 0}
+                        onChange={(e) => {
+                          const offset = Number(e.target.value);
+                          updateMap((m) => {
+                            const root = resolveJunctionRoot(
+                              m.paths,
+                              selectedPath.id,
+                              selectedWaypointIdx
+                            );
+                            const updated = m.paths.map((p) =>
+                              p.id === root.pathId
+                                ? {
+                                    ...p,
+                                    points: p.points.map((wp, i) =>
+                                      i === root.pointIndex
+                                        ? {
+                                            ...wp,
+                                            yearOffset: offset > 0.002 ? Number(offset.toFixed(4)) : undefined,
+                                          }
+                                        : wp
+                                    ),
+                                  }
+                                : p
+                            );
+                            return {...m, paths: syncConnectedEndpoints(updated)};
+                          });
+                        }}
+                        aria-label="Part of year slider"
+                        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-zinc-900/15 accent-[#007AFF] dark:bg-white/18 dark:accent-[#5AC8FA]"
+                      />
+                      <div className="flex items-center justify-between gap-1">
+                        {SUB_YEAR_QUICK_TICKS.map((tick) => {
+                          const current = selectedWaypoint.yearOffset ?? 0;
+                          const isNear = Math.abs(current - tick.offset) < 0.03;
+                          return (
+                            <button
+                              key={tick.label}
+                              type="button"
+                              onClick={() => {
+                                updateMap((m) => {
+                                  const root = resolveJunctionRoot(
+                                    m.paths,
+                                    selectedPath.id,
+                                    selectedWaypointIdx
+                                  );
+                                  const updated = m.paths.map((p) =>
+                                    p.id === root.pathId
+                                      ? {
+                                          ...p,
+                                          points: p.points.map((wp, i) =>
+                                            i === root.pointIndex
+                                              ? {
+                                                  ...wp,
+                                                  yearOffset:
+                                                    tick.offset > 0
+                                                      ? Number(tick.offset.toFixed(4))
+                                                      : undefined,
+                                                }
+                                              : wp
+                                          ),
+                                        }
+                                      : p
+                                  );
+                                  return {...m, paths: syncConnectedEndpoints(updated)};
+                                });
+                              }}
+                              className={`flex-1 rounded-md py-0.5 text-[10px] font-medium transition-colors ${
+                                isNear
+                                  ? 'bg-[#007AFF]/15 text-[#0058B8] dark:bg-[#5AC8FA]/20 dark:text-[#7DD3FC]'
+                                  : 'bg-zinc-900/[0.05] text-zinc-500 hover:bg-zinc-900/[0.1] hover:text-zinc-800 dark:bg-white/[0.06] dark:text-zinc-400 dark:hover:text-zinc-100'
+                              }`}
+                            >
+                              {tick.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleStartBranch(selectedPath, selectedWaypointIdx)}
@@ -2674,9 +3259,15 @@ export function MapLibraryWorkspace({
                       dateLabel:
                         typeof selectedPath.points[0]?.year === 'number'
                           ? formatWorldYear(
-                              selectedPath.points[0].year,
+                              getPointTime(selectedPath.points[0])!,
                               activeMap.eraBeforeLabel,
-                              activeMap.eraAfterLabel
+                              activeMap.eraAfterLabel,
+                              (selectedPath.points[0].yearOffset ?? 0) > 0 || timeRange.showSubYear,
+                              {
+                                mode: activeMap.subYearFormat ?? 'percent',
+                                divisions: activeMap.subYearDivisions,
+                                labels: activeMap.subYearLabels,
+                              }
                             )
                           : undefined,
                       summary: `Journey path on "${activeMap.name}" (${selectedPath.points.length} stops).`,

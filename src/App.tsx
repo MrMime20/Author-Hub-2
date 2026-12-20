@@ -6,21 +6,27 @@ import {
   Dices,
   Download,
   FilePlus,
+  FileText,
   FlaskConical,
   FolderPlus,
+  Gauge,
   GitBranch,
   Image as ImageIcon,
+  Link2,
   Map as MapIcon,
   Maximize2,
   MessageSquare,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
   Rows3,
   Search,
   Share2,
+  Square,
   Sun,
   Upload,
   Users,
@@ -35,15 +41,25 @@ import {CustomMetadataModal} from './components/CustomMetadataModal.tsx';
 import {Dashboard} from './components/Dashboard.tsx';
 import {FileTree} from './components/FileTree.tsx';
 import {GeneratorsWorkspace, type GeneratorTab} from './components/GeneratorsWorkspace.tsx';
+import {LinkNoteModal} from './components/LinkNoteModal.tsx';
 import {MapLibraryWorkspace} from './components/MapLibraryWorkspace.tsx';
 import {MindMapWorkspace} from './components/MindMapWorkspace.tsx';
 import {ProjectCover} from './components/ProjectCover.tsx';
 import {ProjectModal, type ProjectDraft} from './components/ProjectModal.tsx';
-import {RichTextEditor, type RichTextEditorActions} from './components/RichTextEditor.tsx';
+import {
+  RichTextEditor,
+  type RichTextEditorActions,
+  type TypingActivityEvent,
+} from './components/RichTextEditor.tsx';
 import {TimelineMetaModal} from './components/TimelineModal.tsx';
 import {TimelineWorkspace} from './components/TimelineWorkspace.tsx';
 import {WallpaperModal} from './components/WallpaperModal.tsx';
 import {WorldCodexWorkspace} from './components/WorldCodexWorkspace.tsx';
+import {
+  WritingStatsWorkspace,
+  formatClockTimer,
+  formatDurationCompact,
+} from './components/WritingStatsWorkspace.tsx';
 import type {
   CharacterProfile,
   CodexNode,
@@ -64,17 +80,25 @@ import type {
   WallpaperPreferences,
   WorldEntry,
   WorkspaceSection,
+  WritingSession,
 } from './types.ts';
 import {
   connectGoogleDrive,
   disconnectGoogleDrive,
+  getLastDriveSyncTime,
   isDriveConfigured,
+  isDriveSessionRemembered,
   pullStateFromDrive,
   pushStateToDrive,
+  recordDriveSyncTime,
+  trySilentDriveReconnect,
 } from './utils/driveSync.ts';
 import {parseImportedState} from './utils/sanitize.ts';
 import {
+  collectNotesWithPath,
   countCodexTotals,
+  countPlainTextWords,
+  countWordStats,
   createDefaultMindMap,
   createDefaultTimeline,
   createStarterMap,
@@ -84,11 +108,13 @@ import {
   findFileById,
   findFirstFileId,
   generateId,
+  getNoteOutgoingLinkIds,
   insertChildNode,
   loadLocalState,
   moveNodeInTree,
   moveNodeToRootEnd,
   persistLocalState,
+  stripHtml,
   updateNodeById,
 } from './utils/storage.ts';
 import {
@@ -97,6 +123,9 @@ import {
 } from './utils/wallpapers.ts';
 
 const EDITOR_SIZE_MODE_KEY = 'author_hub_editor_size_mode';
+const WPM_IDLE_PAUSE_MS = 3000;
+const WPM_MIN_ACTIVE_MS_FOR_DISPLAY = 2000;
+const WPM_MIN_SAVE_ACTIVE_MS = 1000;
 
 const GLASS_MATERIAL = {
   refraction: 78,
@@ -156,7 +185,31 @@ export default function App() {
   const [customMetaOpen, setCustomMetaOpen] = useState(false);
   const [newTimelineModalOpen, setNewTimelineModalOpen] = useState(false);
   const [wallpaperModalOpen, setWallpaperModalOpen] = useState(false);
+  const [linkNoteModalOpen, setLinkNoteModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [wpmSession, setWpmSession] = useState<{
+    fileId: string;
+    fileName: string;
+    status: 'waiting' | 'typing' | 'idle' | 'paused';
+    activeMs: number;
+    wordsWritten: number;
+    wpm: number;
+    noteHint: string | null;
+  } | null>(null);
+  const wpmTrackerRef = useRef<{
+    fileId: string;
+    fileName: string;
+    startedAt: string | null;
+    baselineWords: number;
+    currentWords: number;
+    currentChars: number;
+    activeMs: number;
+    lastTypingAt: number | null;
+    status: 'waiting' | 'typing' | 'idle' | 'paused';
+    manualPaused: boolean;
+    noteHint: string | null;
+    noteHintTimer: number | null;
+  } | null>(null);
   const [saveLabel, setSaveLabel] = useState('Saved locally');
   const [editorSizeMode, setEditorSizeMode] = useState<EditorSizeMode>(() => loadEditorSizeMode());
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
@@ -174,10 +227,22 @@ export default function App() {
 
   const driveConfigured = isDriveConfigured();
   const [driveSignedIn, setDriveSignedIn] = useState(false);
-  const [driveBusy, setDriveBusy] = useState(false);
-  const [driveStatus, setDriveStatus] = useState(
-    driveConfigured ? 'Not connected to Google Drive' : 'Local only (Drive not configured here)'
+  const [driveNeedsResume, setDriveNeedsResume] = useState(() =>
+    driveConfigured ? isDriveSessionRemembered() : false
   );
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveStatus, setDriveStatus] = useState(() => {
+    if (!driveConfigured) return 'Local only (Drive not configured here)';
+    if (isDriveSessionRemembered()) {
+      const last = getLastDriveSyncTime();
+      if (last) {
+        const label = new Date(last).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+        return `Reconnecting to Drive (last sync ${label})...`;
+      }
+      return 'Reconnecting to Google Drive...';
+    }
+    return 'Not connected to Google Drive';
+  });
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const driveTimeoutRef = useRef<number | null>(null);
@@ -214,6 +279,7 @@ export default function App() {
   const activeMarkovLists = activeProject?.markovLists ?? [];
   const activeSavedIdeas = activeProject?.savedIdeas ?? [];
   const activeWorldEntries = activeProject?.worldEntries ?? [];
+  const activeWritingSessions = activeProject?.writingSessions ?? [];
 
   const activeTimeline = useMemo(
     () => activeTimelines.find((t) => t.id === activeTimelineId) ?? activeTimelines[0] ?? null,
@@ -286,6 +352,72 @@ export default function App() {
       return a.name.localeCompare(b.name);
     });
   }, [activeWorldEntries, searchQuery]);
+
+  const overallWritingStats = useMemo(() => {
+    const totalSec = activeWritingSessions.reduce((acc, s) => acc + Math.max(0, s.durationSec), 0);
+    const totalWords = activeWritingSessions.reduce((acc, s) => acc + s.wordsWritten, 0);
+    const avgWpm =
+      totalSec > 0 ? Math.max(0, Number(((totalWords / totalSec) * 60).toFixed(1))) : 0;
+    const bestWpm = activeWritingSessions.reduce((best, s) => Math.max(best, s.wpm), 0);
+    return {totalSec, totalWords, avgWpm, bestWpm, count: activeWritingSessions.length};
+  }, [activeWritingSessions]);
+
+  const syncWpmUi = () => {
+    const t = wpmTrackerRef.current;
+    if (!t) {
+      setWpmSession(null);
+      return;
+    }
+    const wordsWritten = t.currentWords - t.baselineWords;
+    const wpm =
+      t.activeMs >= WPM_MIN_ACTIVE_MS_FOR_DISPLAY
+        ? Math.max(0, Number((wordsWritten / (t.activeMs / 60000)).toFixed(1)))
+        : 0;
+    setWpmSession({
+      fileId: t.fileId,
+      fileName: t.fileName,
+      status: t.status,
+      activeMs: t.activeMs,
+      wordsWritten,
+      wpm,
+      noteHint: t.noteHint,
+    });
+  };
+
+  const wpmLiveSummary = useMemo(() => {
+    if (!wpmSession) return null;
+    return {
+      fileName: wpmSession.fileName,
+      elapsedSec: wpmSession.activeMs / 1000,
+      wordsWritten: wpmSession.wordsWritten,
+      wpm: wpmSession.wpm,
+      paused: wpmSession.status === 'paused' || wpmSession.status === 'idle',
+      status: wpmSession.status,
+    };
+  }, [wpmSession]);
+
+  // Auto-pause WPM timer when the user stops typing for > WPM_IDLE_PAUSE_MS (without counting the idle tail)
+  useEffect(() => {
+    if (!wpmSession || wpmSession.status !== 'typing') return;
+    const timer = window.setInterval(() => {
+      const t = wpmTrackerRef.current;
+      if (!t || t.status !== 'typing' || t.lastTypingAt === null) return;
+      if (performance.now() - t.lastTypingAt >= WPM_IDLE_PAUSE_MS) {
+        t.status = 'idle';
+        syncWpmUi();
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [wpmSession?.status]);
+
+  // Reset active WPM tracker when switching books so sessions never save to the wrong project
+  useEffect(() => {
+    if (wpmTrackerRef.current?.noteHintTimer) {
+      window.clearTimeout(wpmTrackerRef.current.noteHintTimer);
+    }
+    wpmTrackerRef.current = null;
+    setWpmSession(null);
+  }, [activeProject?.id]);
 
   const existingCategories = useMemo(
     () => Array.from(new Set(state.projects.map((p) => p.category).filter(Boolean))),
@@ -389,6 +521,48 @@ export default function App() {
     }
   }, [state, driveSignedIn]);
 
+  // Restore remembered Google Drive connection silently on page reload
+  useEffect(() => {
+    if (!driveConfigured || !isDriveSessionRemembered()) return;
+    let cancelled = false;
+
+    const restore = async () => {
+      setDriveBusy(true);
+      const ok = await trySilentDriveReconnect();
+      if (cancelled) return;
+      if (ok) {
+        setDriveSignedIn(true);
+        setDriveNeedsResume(false);
+        driveReadyRef.current = true;
+        const last = getLastDriveSyncTime();
+        if (last) {
+          const time = new Date(last).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+          setDriveStatus(`Connected to Drive (last sync ${time})`);
+        } else {
+          setDriveStatus('Connected to Google Drive');
+        }
+        setSaveLabel('Saved to Drive');
+      } else {
+        setDriveSignedIn(false);
+        setDriveNeedsResume(true);
+        driveReadyRef.current = false;
+        const last = getLastDriveSyncTime();
+        if (last) {
+          const time = new Date(last).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+          setDriveStatus(`Drive paused · Last sync ${time}`);
+        } else {
+          setDriveStatus('Drive paused · Click Resume to sync');
+        }
+      }
+      setDriveBusy(false);
+    };
+
+    restore();
+    return () => {
+      cancelled = true;
+    };
+  }, [driveConfigured]);
+
   // Debounced sync to Drive only after initial Drive sync decision is complete
   useEffect(() => {
     if (!driveSignedIn || !driveReadyRef.current) return;
@@ -408,12 +582,13 @@ export default function App() {
         setSaveLabel('Saved to Drive');
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Drive sync failed.';
-        setDriveStatus('Drive sync error');
+        setDriveStatus('Drive sync paused');
         setSaveLabel('Saved locally');
         setNotice({text: message, tone: 'error'});
         if (message.includes('session expired')) {
           driveReadyRef.current = false;
           setDriveSignedIn(false);
+          setDriveNeedsResume(isDriveSessionRemembered());
         }
       }
     }, 2000);
@@ -941,6 +1116,205 @@ export default function App() {
     updateActiveProject((proj) => ({...proj, updatedAt: now, worldEntries: next}));
   };
 
+  const setWpmHint = (hint: string | null) => {
+    const t = wpmTrackerRef.current;
+    if (!t) return;
+    if (t.noteHintTimer) {
+      window.clearTimeout(t.noteHintTimer);
+      t.noteHintTimer = null;
+    }
+    t.noteHint = hint;
+    if (hint) {
+      t.noteHintTimer = window.setTimeout(() => {
+        if (wpmTrackerRef.current === t) {
+          t.noteHint = null;
+          t.noteHintTimer = null;
+          syncWpmUi();
+        }
+      }, 2200);
+    }
+  };
+
+  const handleStartWpm = () => {
+    if (!activeFile) {
+      setNotice({text: 'Open a note first to track your writing speed.', tone: 'error'});
+      return;
+    }
+    const plain = editorActionsRef.current?.getPlainText() || stripHtml(activeFile.content);
+    const words = countPlainTextWords(plain);
+    if (wpmTrackerRef.current?.noteHintTimer) {
+      window.clearTimeout(wpmTrackerRef.current.noteHintTimer);
+    }
+    wpmTrackerRef.current = {
+      fileId: activeFile.id,
+      fileName: activeFile.name || 'Untitled Note',
+      startedAt: null,
+      baselineWords: words,
+      currentWords: words,
+      currentChars: plain.length,
+      activeMs: 0,
+      lastTypingAt: null,
+      status: 'waiting',
+      manualPaused: false,
+      noteHint: null,
+      noteHintTimer: null,
+    };
+    syncWpmUi();
+  };
+
+  const handleTypingActivity = (event: TypingActivityEvent) => {
+    const t = wpmTrackerRef.current;
+    if (!t || t.fileId !== event.noteId) return;
+
+    const words = countPlainTextWords(event.text);
+    const chars = event.text.length;
+    const wordDelta = words - t.currentWords;
+    const charDelta = chars - t.currentChars;
+    t.currentWords = words;
+    t.currentChars = chars;
+
+    // Never count edits made while manually paused
+    if (t.manualPaused) {
+      t.baselineWords += wordDelta;
+      syncWpmUi();
+      return;
+    }
+
+    // Never count paste, cut, or undo/redo toward active typing speed
+    if (event.kind === 'paste' || event.kind === 'cut' || event.kind === 'undo') {
+      t.baselineWords += wordDelta;
+      if (event.kind === 'paste' && Math.abs(wordDelta) > 0) {
+        setWpmHint('Paste ignored');
+      }
+      syncWpmUi();
+      return;
+    }
+
+    // Guard against non-paste bulk inserts/deletes (drag-drop text, find & replace, deleting a whole paragraph)
+    if (Math.abs(charDelta) > 25 || Math.abs(wordDelta) > 4) {
+      t.baselineWords += wordDelta;
+      if (charDelta > 25) {
+        setWpmHint('Bulk edit ignored');
+      }
+      syncWpmUi();
+      return;
+    }
+
+    // Ignore events that didn't change the text
+    if (charDelta === 0 && wordDelta === 0) return;
+
+    if (t.startedAt === null) {
+      t.startedAt = new Date().toISOString();
+      t.lastTypingAt = event.timestamp;
+      t.status = 'typing';
+      setWpmHint(null);
+    } else {
+      if (t.lastTypingAt !== null) {
+        const gap = event.timestamp - t.lastTypingAt;
+        if (gap > 0 && gap <= WPM_IDLE_PAUSE_MS) {
+          t.activeMs += gap;
+        }
+      }
+      t.lastTypingAt = event.timestamp;
+      t.status = 'typing';
+    }
+    syncWpmUi();
+  };
+
+  const handleTogglePauseWpm = () => {
+    const t = wpmTrackerRef.current;
+    if (!t) return;
+    if (!t.manualPaused) {
+      t.manualPaused = true;
+      t.status = 'paused';
+      t.lastTypingAt = null;
+    } else {
+      t.manualPaused = false;
+      t.status = t.startedAt ? 'idle' : 'waiting';
+      t.lastTypingAt = null;
+    }
+    syncWpmUi();
+  };
+
+  const handleStopWpm = () => {
+    const t = wpmTrackerRef.current;
+    if (!t) return;
+    if (t.noteHintTimer) {
+      window.clearTimeout(t.noteHintTimer);
+    }
+    const activeMs = t.activeMs;
+    const wordsWritten = t.currentWords - t.baselineWords;
+    if (!t.startedAt || activeMs < WPM_MIN_SAVE_ACTIVE_MS) {
+      wpmTrackerRef.current = null;
+      setWpmSession(null);
+      setNotice({text: 'No typing detected — session discarded.', tone: 'info'});
+      return;
+    }
+    const durationSec = Number((activeMs / 1000).toFixed(1));
+    const wpm = Math.max(0, Number((wordsWritten / (activeMs / 60000)).toFixed(1)));
+    const currentFile = activeProject ? findFileById(activeProject.nodes, t.fileId) : null;
+    const session: WritingSession = {
+      id: generateId('wpm'),
+      fileId: t.fileId,
+      fileName: currentFile?.name || t.fileName || 'Untitled Note',
+      startedAt: t.startedAt,
+      endedAt: new Date().toISOString(),
+      durationSec,
+      startWords: t.baselineWords,
+      endWords: t.currentWords,
+      wordsWritten,
+      wpm,
+    };
+    const now = new Date().toISOString();
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      writingSessions: [...(proj.writingSessions ?? []), session],
+    }));
+    wpmTrackerRef.current = null;
+    setWpmSession(null);
+    setNotice({
+      text: `Saved session: ${wordsWritten >= 0 ? '+' : ''}${wordsWritten} words at ${wpm.toFixed(1)} WPM (${formatDurationCompact(durationSec)} typing).`,
+      tone: 'info',
+    });
+  };
+
+  const handleDeleteWritingSession = (sessionId: string) => {
+    const now = new Date().toISOString();
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      writingSessions: (proj.writingSessions ?? []).filter((s) => s.id !== sessionId),
+    }));
+  };
+
+  const handleClearWritingSessions = () => {
+    setPendingConfirm({
+      title: 'Clear Writing History?',
+      description: 'This will remove all saved WPM sessions for this book. This cannot be undone.',
+      confirmLabel: 'Clear History',
+      destructive: true,
+      onConfirm: () => {
+        const now = new Date().toISOString();
+        updateActiveProject((proj) => ({
+          ...proj,
+          updatedAt: now,
+          writingSessions: [],
+        }));
+        setPendingConfirm(null);
+        setNotice({text: 'Writing session history cleared.', tone: 'info'});
+      },
+    });
+  };
+
+  const handleOpenNoteFromStats = (fileId: string) => {
+    if (!activeProject || !findFileById(activeProject.nodes, fileId)) {
+      setNotice({text: 'That note is no longer in this book.', tone: 'error'});
+      return;
+    }
+    handleSelectFile(fileId);
+  };
+
   const handleCreateCharacterFromSpark = (draft: {
     name: string;
     goals?: string;
@@ -976,6 +1350,83 @@ export default function App() {
   // --- Google Docs-style Inline Comment actions ---
   const activeFileComments: DocumentComment[] = activeFile?.comments ?? [];
   const openCommentCount = activeFileComments.filter((c) => !c.resolved).length;
+
+  // --- Note-to-Note Linking & Backlinks ---
+  const allBookNotes = useMemo(
+    () => (activeProject ? collectNotesWithPath(activeProject.nodes) : []),
+    [activeProject]
+  );
+
+  const noteRefById = useMemo(
+    () => new Map(allBookNotes.map((n) => [n.id, n])),
+    [allBookNotes]
+  );
+
+  const activeOutgoingNoteLinks = useMemo(() => {
+    if (!activeFile) return [];
+    const manualSet = new Set(activeFile.linkedNoteIds ?? []);
+    return getNoteOutgoingLinkIds(activeFile)
+      .map((id) => {
+        const ref = noteRefById.get(id);
+        return ref ? {ref, isManual: manualSet.has(id)} : null;
+      })
+      .filter((x): x is {ref: (typeof allBookNotes)[number]; isManual: boolean} => x !== null);
+  }, [activeFile, noteRefById]);
+
+  const activeBacklinks = useMemo(() => {
+    if (!activeFile) return [];
+    return allBookNotes.filter(
+      (n) => n.id !== activeFile.id && getNoteOutgoingLinkIds(n.node).includes(activeFile.id)
+    );
+  }, [activeFile, allBookNotes]);
+
+  const handleOpenLinkedNote = (targetNoteId: string) => {
+    const exists = noteRefById.get(targetNoteId);
+    if (!exists) {
+      setNotice({text: 'That linked note no longer exists in this book.', tone: 'error'});
+      return;
+    }
+    handleSelectFile(targetNoteId);
+  };
+
+  const handleInsertInlineNoteLink = (target: (typeof allBookNotes)[number]) => {
+    if (!activeFile) return;
+    editorActionsRef.current?.insertNoteLink(target.id, target.name);
+    setNotice({text: `Linked to "${target.name}".`, tone: 'info'});
+  };
+
+  const handleAddRelatedNoteLink = (target: (typeof allBookNotes)[number]) => {
+    if (!activeFile || target.id === activeFile.id) return;
+    const now = new Date().toISOString();
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      nodes: updateNodeById(proj.nodes, activeFile.id, (node) => {
+        if (node.type !== 'file') return node;
+        const existing = node.linkedNoteIds ?? [];
+        if (existing.includes(target.id)) return node;
+        return {...node, linkedNoteIds: [...existing, target.id], updatedAt: now};
+      }),
+    }));
+    setNotice({text: `Connected "${target.name}" to this note.`, tone: 'info'});
+  };
+
+  const handleRemoveRelatedNoteLink = (targetId: string) => {
+    if (!activeFile) return;
+    const now = new Date().toISOString();
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      nodes: updateNodeById(proj.nodes, activeFile.id, (node) => {
+        if (node.type !== 'file') return node;
+        return {
+          ...node,
+          linkedNoteIds: (node.linkedNoteIds ?? []).filter((id) => id !== targetId),
+          updatedAt: now,
+        };
+      }),
+    }));
+  };
 
   const updateActiveFileComments = (updater: (comments: DocumentComment[]) => DocumentComment[]) => {
     if (!activeFile) return;
@@ -1271,6 +1722,19 @@ export default function App() {
     }
   };
 
+  const handleGoogleSignOut = () => {
+    driveReadyRef.current = false;
+    skipNextDrivePushRef.current = false;
+    if (driveTimeoutRef.current !== null) {
+      window.clearTimeout(driveTimeoutRef.current);
+    }
+    disconnectGoogleDrive();
+    setDriveSignedIn(false);
+    setDriveNeedsResume(false);
+    setDriveStatus('Not connected to Google Drive');
+    setSaveLabel('Saved locally');
+  };
+
   const handleGoogleAuthClick = async () => {
     if (!driveConfigured) {
       setNotice({
@@ -1281,24 +1745,29 @@ export default function App() {
     }
 
     if (driveSignedIn) {
-      driveReadyRef.current = false;
-      skipNextDrivePushRef.current = false;
-      if (driveTimeoutRef.current !== null) {
-        window.clearTimeout(driveTimeoutRef.current);
-      }
-      disconnectGoogleDrive();
-      setDriveSignedIn(false);
-      setDriveStatus('Not connected to Google Drive');
-      setSaveLabel('Saved locally');
+      handleGoogleSignOut();
       return;
     }
 
+    const isResuming = driveNeedsResume;
     setDriveBusy(true);
-    setDriveStatus('Connecting to Google Drive...');
+    setDriveStatus(isResuming ? 'Resuming Google Drive...' : 'Connecting to Google Drive...');
     try {
-      await connectGoogleDrive();
+      await connectGoogleDrive({forceAccountPicker: !isResuming});
       driveReadyRef.current = false;
       setDriveSignedIn(true);
+      setDriveNeedsResume(false);
+
+      if (isResuming) {
+        driveReadyRef.current = true;
+        await pushStateToDrive(state);
+        const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+        setDriveStatus(`Synced to Drive (${time})`);
+        setSaveLabel('Saved to Drive');
+        setNotice({text: 'Google Drive sync resumed.', tone: 'info'});
+        return;
+      }
+
       const remote = await pullStateFromDrive();
       if (remote) {
         setPendingConfirm({
@@ -1310,6 +1779,7 @@ export default function App() {
           onConfirm: () => {
             skipNextDrivePushRef.current = true;
             driveReadyRef.current = true;
+            recordDriveSyncTime();
             setState(remote);
             const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
             setDriveStatus(`Synced from Drive (${time})`);
@@ -1342,7 +1812,11 @@ export default function App() {
       const message = err instanceof Error ? err.message : 'Google Drive sign-in failed.';
       driveReadyRef.current = false;
       setDriveSignedIn(false);
-      setDriveStatus('Not connected to Google Drive');
+      if (!isResuming) {
+        setDriveStatus('Not connected to Google Drive');
+      } else {
+        setDriveStatus('Drive paused · Click Resume to sync');
+      }
       setNotice({text: message, tone: 'error'});
     } finally {
       setDriveBusy(false);
@@ -1476,12 +1950,12 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* 7-Icon Section Switcher: Notes | Characters | Timelines | Mind Map | Maps | Generators | World DB */}
+                {/* 8-Icon Section Switcher: Notes | Characters | Timelines | Mind Map | Maps | Generators | World DB | Stats */}
                 <div className="shrink-0 px-3 pt-3">
                   <div
                     role="tablist"
                     aria-label="Workspace sections"
-                    className="grid grid-cols-7 gap-0.5 rounded-xl bg-zinc-900/[0.06] p-1 dark:bg-white/[0.07]"
+                    className="grid grid-cols-8 gap-0.5 rounded-xl bg-zinc-900/[0.06] p-1 dark:bg-white/[0.07]"
                   >
                     {(
                       [
@@ -1492,6 +1966,7 @@ export default function App() {
                         {id: 'maps', label: 'Maps', Icon: MapIcon},
                         {id: 'generators', label: 'Generators', Icon: Dices},
                         {id: 'codex', label: 'World DB', Icon: FlaskConical},
+                        {id: 'stats', label: 'Stats', Icon: Gauge},
                       ] as const
                     ).map(({id, label, Icon}) => {
                       const active = workspaceSection === id;
@@ -1541,7 +2016,9 @@ export default function App() {
                                   ? 'Search maps...'
                                   : workspaceSection === 'generators'
                                     ? 'Generators'
-                                    : 'Search world DB...'
+                                    : workspaceSection === 'stats'
+                                      ? 'Search sessions...'
+                                      : 'Search world DB...'
                       }
                       aria-label="Search workspace"
                       className="glass-input w-full py-1.5 pl-8 pr-7 text-xs text-zinc-900 placeholder:text-zinc-500 outline-none dark:text-zinc-100 dark:placeholder:text-zinc-400"
@@ -1843,6 +2320,10 @@ export default function App() {
                         {(
                           [
                             {id: 'markov', label: 'Names'},
+                            {id: 'places', label: 'Places'},
+                            {id: 'scenes', label: 'Scenes & Prompts'},
+                            {id: 'factions', label: 'Factions & Guilds'},
+                            {id: 'relics', label: 'Relics & Spells'},
                             {id: 'twists', label: 'Plot Twists'},
                             {id: 'sensory', label: 'Sensory'},
                             {id: 'characters', label: 'Character Sparks'},
@@ -1872,6 +2353,76 @@ export default function App() {
                       </ul>
                     </div>
                   </div>
+                ) : workspaceSection === 'stats' ? (
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2.5 py-3">
+                    <div className="mb-2 flex items-center justify-between px-2">
+                      <span className="text-xs font-medium text-zinc-600 dark:text-zinc-300/80">
+                        Writing Stats
+                        <span className="ml-1.5 tabular-nums text-zinc-500 dark:text-zinc-400">
+                          · {overallWritingStats.count}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="space-y-2 px-1">
+                      <div className="rounded-xl bg-zinc-900/[0.04] p-3 dark:bg-white/[0.05]">
+                        <div className="text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">
+                          Overall Avg WPM
+                        </div>
+                        <div
+                          className="mt-0.5 text-xl font-semibold tabular-nums text-[#0058B8] dark:text-[#5AC8FA]"
+                          style={{fontFamily: 'var(--font-display)'}}
+                        >
+                          {overallWritingStats.avgWpm.toFixed(1)}
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="rounded-xl bg-zinc-900/[0.04] p-2.5 dark:bg-white/[0.05]">
+                          <div className="text-[10px] text-zinc-500 dark:text-zinc-400">Words</div>
+                          <div className="mt-0.5 text-xs font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                            {overallWritingStats.totalWords.toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-zinc-900/[0.04] p-2.5 dark:bg-white/[0.05]">
+                          <div className="text-[10px] text-zinc-500 dark:text-zinc-400">Time</div>
+                          <div className="mt-0.5 text-xs font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                            {formatDurationCompact(overallWritingStats.totalSec)}
+                          </div>
+                        </div>
+                      </div>
+                      {wpmLiveSummary && (
+                        <div className="rounded-xl border border-[#007AFF]/25 bg-[#007AFF]/[0.07] p-2.5 text-[11px] dark:border-[#5AC8FA]/25 dark:bg-[#0A84FF]/[0.12]">
+                          <div className="flex items-center gap-1.5 font-medium text-zinc-900 dark:text-zinc-50">
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                wpmLiveSummary.status === 'typing'
+                                  ? 'animate-pulse bg-emerald-500'
+                                  : wpmLiveSummary.status === 'waiting'
+                                    ? 'bg-sky-500'
+                                    : 'bg-amber-500'
+                              }`}
+                            />
+                            <span className="truncate">
+                              {wpmLiveSummary.status === 'waiting'
+                                ? 'Ready to type'
+                                : wpmLiveSummary.status === 'idle'
+                                  ? 'Idle'
+                                  : wpmLiveSummary.paused
+                                    ? 'Paused'
+                                    : 'Typing'}{' '}
+                              · {formatClockTimer(wpmLiveSummary.elapsedSec)}
+                            </span>
+                          </div>
+                          <div className="mt-1 tabular-nums text-zinc-600 dark:text-zinc-300/80">
+                            {wpmLiveSummary.wordsWritten >= 0 ? '+' : ''}
+                            {wpmLiveSummary.wordsWritten} w ·{' '}
+                            {wpmLiveSummary.elapsedSec >= 2
+                              ? `${wpmLiveSummary.wpm.toFixed(1)} WPM`
+                              : '— WPM'}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 ) : (
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2.5 py-3">
                     <div className="mb-1.5 flex items-center justify-between px-2">
@@ -1885,7 +2436,7 @@ export default function App() {
                     <div className="min-h-0 flex-1 overflow-y-auto px-0.5">
                       {filteredSidebarWorldEntries.length === 0 ? (
                         <div className="px-3 py-8 text-center text-xs leading-relaxed text-zinc-600/85 dark:text-zinc-300/75">
-                          No entries yet. Add species, materials, or spells from the stage.
+                          No entries yet. Add species, materials, spells, or places from the stage.
                         </div>
                       ) : (
                         <ul className="space-y-0.5">
@@ -1945,8 +2496,21 @@ export default function App() {
                         ? 'Connecting...'
                         : driveSignedIn
                           ? 'Sign out'
-                          : 'Sign in with Google'}
+                          : driveNeedsResume
+                            ? 'Resume Drive'
+                            : 'Sign in with Google'}
                     </button>
+                    {driveNeedsResume && !driveSignedIn && !driveBusy && (
+                      <button
+                        type="button"
+                        onClick={handleGoogleSignOut}
+                        title="Sign out of Google Drive"
+                        aria-label="Sign out of Google Drive"
+                        className="glass-btn h-8 w-8 p-0 text-zinc-600 dark:text-zinc-300"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     {driveSignedIn && (
                       <button
                         type="button"
@@ -2023,6 +2587,118 @@ export default function App() {
                       style={{fontFamily: 'var(--font-display)'}}
                     />
                     <div className="ml-3 flex shrink-0 items-center gap-2">
+                      {wpmSession && wpmLiveSummary ? (
+                        <div
+                          title={
+                            wpmSession.status === 'waiting'
+                              ? 'Timer will start automatically on your first keystroke'
+                              : wpmSession.status === 'idle'
+                                ? 'Auto-paused while idle (resumes when you type)'
+                                : wpmSession.status === 'paused'
+                                  ? 'Manually paused'
+                                  : 'Measuring active typing speed only'
+                          }
+                          className="flex items-center gap-1.5 rounded-full border border-[#007AFF]/35 bg-[#007AFF]/[0.08] py-0.5 pl-2.5 pr-1 text-[11px] font-medium text-zinc-900 dark:border-[#5AC8FA]/35 dark:bg-[#0A84FF]/[0.15] dark:text-zinc-50"
+                        >
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-full ${
+                              wpmSession.status === 'typing'
+                                ? 'animate-pulse bg-emerald-500'
+                                : wpmSession.status === 'waiting'
+                                  ? 'bg-sky-500'
+                                  : 'bg-amber-500'
+                            }`}
+                          />
+                          {wpmSession.status === 'waiting' ? (
+                            <span className="text-zinc-600 dark:text-zinc-300">
+                              Start typing…
+                            </span>
+                          ) : (
+                            <>
+                              <span className="tabular-nums">
+                                {formatClockTimer(wpmSession.activeMs / 1000)}
+                              </span>
+                              {wpmSession.status === 'idle' && (
+                                <span className="text-[10px] font-normal text-amber-700 dark:text-amber-300">
+                                  Idle
+                                </span>
+                              )}
+                              {wpmSession.noteHint && (
+                                <span className="hidden text-[10px] font-normal text-zinc-500 sm:inline dark:text-zinc-300/80">
+                                  {wpmSession.noteHint}
+                                </span>
+                              )}
+                              <span className="hidden tabular-nums text-zinc-500 sm:inline dark:text-zinc-300/80">
+                                {wpmLiveSummary.wordsWritten >= 0 ? '+' : ''}
+                                {wpmLiveSummary.wordsWritten}w
+                              </span>
+                              <span className="tabular-nums font-semibold text-[#0058B8] dark:text-[#5AC8FA]">
+                                {wpmSession.activeMs >= WPM_MIN_ACTIVE_MS_FOR_DISPLAY
+                                  ? `${wpmLiveSummary.wpm.toFixed(0)} WPM`
+                                  : '— WPM'}
+                              </span>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={handleTogglePauseWpm}
+                            title={
+                              wpmSession.status === 'paused'
+                                ? 'Resume WPM tracker'
+                                : 'Pause WPM tracker'
+                            }
+                            aria-label={
+                              wpmSession.status === 'paused'
+                                ? 'Resume WPM tracker'
+                                : 'Pause WPM tracker'
+                            }
+                            className="flex h-5 w-5 items-center justify-center rounded-full text-zinc-700 transition hover:bg-zinc-900/10 dark:text-zinc-200 dark:hover:bg-white/15"
+                          >
+                            {wpmSession.status === 'paused' ? (
+                              <Play className="h-3 w-3" />
+                            ) : (
+                              <Pause className="h-3 w-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleStopWpm}
+                            title="Stop & save WPM session"
+                            aria-label="Stop and save WPM session"
+                            className="flex h-5 w-5 items-center justify-center rounded-full text-rose-600 transition hover:bg-rose-500/15 dark:text-rose-400"
+                          >
+                            <Square className="h-2.5 w-2.5 fill-current" />
+                          </button>
+                        </div>
+                      ) : (
+                        activeFile && (
+                          <button
+                            type="button"
+                            onClick={handleStartWpm}
+                            title="Track words per minute for this note"
+                            aria-label="Start WPM tracker"
+                            className="glass-btn px-2.5 py-1 text-[11px] font-medium"
+                          >
+                            <Gauge className="h-3 w-3" />
+                            <span className="hidden sm:inline">WPM</span>
+                          </button>
+                        )
+                      )}
+                      {activeFile && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            editorActionsRef.current?.captureNoteLinkSelection();
+                            setLinkNoteModalOpen(true);
+                          }}
+                          title="Link this note to another note"
+                          aria-label="Link note"
+                          className="glass-btn px-2.5 py-1 text-[11px] font-medium"
+                        >
+                          <Link2 className="h-3 w-3" />
+                          <span className="hidden sm:inline">Link Note</span>
+                        </button>
+                      )}
                       {activeFile && (
                         <button
                           type="button"
@@ -2137,6 +2813,18 @@ export default function App() {
                       {saveLabel}
                     </span>
                   </>
+                ) : workspaceSection === 'stats' ? (
+                  <>
+                    <h2
+                      className="min-w-0 flex-1 truncate text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50"
+                      style={{fontFamily: 'var(--font-display)'}}
+                    >
+                      Writing Stats
+                    </h2>
+                    <span className="ml-3 hidden whitespace-nowrap text-xs text-zinc-600/90 sm:inline dark:text-zinc-300/80">
+                      {saveLabel}
+                    </span>
+                  </>
                 ) : (
                   <>
                     <h2
@@ -2160,17 +2848,87 @@ export default function App() {
                 {workspaceSection === 'notes' ? (
                   activeFile ? (
                     <div className="flex min-h-0 flex-1 overflow-hidden">
-                      <RichTextEditor
-                        noteId={activeFile.id}
-                        initialContent={activeFile.content}
-                        theme={state.theme}
-                        sizeMode={editorSizeMode}
-                        activeCommentId={activeCommentId}
-                        actionsRef={editorActionsRef}
-                        onSelectComment={handleSelectComment}
-                        onChange={handleContentChange}
-                        onSaveNow={handleSaveNow}
-                      />
+                      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                        <RichTextEditor
+                          noteId={activeFile.id}
+                          initialContent={activeFile.content}
+                          theme={state.theme}
+                          sizeMode={editorSizeMode}
+                          activeCommentId={activeCommentId}
+                          actionsRef={editorActionsRef}
+                          onSelectComment={handleSelectComment}
+                          onOpenNoteLink={handleOpenLinkedNote}
+                          onTypingActivity={handleTypingActivity}
+                          onChange={handleContentChange}
+                          onSaveNow={handleSaveNow}
+                        />
+                        {(activeOutgoingNoteLinks.length > 0 || activeBacklinks.length > 0) && (
+                          <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-zinc-900/10 bg-white/45 px-4 py-2 text-[11px] backdrop-blur-md dark:border-white/10 dark:bg-zinc-950/35">
+                            {activeOutgoingNoteLinks.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                                  Links
+                                </span>
+                                {activeOutgoingNoteLinks.map(({ref, isManual}) => (
+                                  <span
+                                    key={`out-${ref.id}`}
+                                    className="inline-flex items-center gap-1 rounded-full border border-[#007AFF]/25 bg-[#007AFF]/10 pl-2 pr-1 py-0.5 text-[11px] font-medium text-[#0058B8] dark:border-[#5AC8FA]/30 dark:bg-[#5AC8FA]/14 dark:text-[#7DD3FC]"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenLinkedNote(ref.id)}
+                                      className="inline-flex items-center gap-1 hover:underline"
+                                      title={ref.folderPath ? `${ref.folderPath} / ${ref.name}` : ref.name}
+                                    >
+                                      <FileText className="h-3 w-3 shrink-0" />
+                                      <span className="max-w-[160px] truncate">{ref.name}</span>
+                                    </button>
+                                    {isManual ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveRelatedNoteLink(ref.id)}
+                                        aria-label={`Unlink ${ref.name}`}
+                                        className="rounded-full p-0.5 hover:bg-black/10 dark:hover:bg-white/15"
+                                      >
+                                        <X className="h-2.5 w-2.5" />
+                                      </button>
+                                    ) : (
+                                      <span className="w-1" />
+                                    )}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {activeBacklinks.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                                  Linked from
+                                </span>
+                                {activeBacklinks.map((ref) => (
+                                  <button
+                                    key={`in-${ref.id}`}
+                                    type="button"
+                                    onClick={() => handleOpenLinkedNote(ref.id)}
+                                    title={ref.folderPath ? `${ref.folderPath} / ${ref.name}` : ref.name}
+                                    className="inline-flex items-center gap-1 rounded-full border border-zinc-900/12 bg-white/70 px-2 py-0.5 text-[11px] font-medium text-zinc-700 transition-colors hover:border-[#007AFF]/40 hover:text-[#0058B8] dark:border-white/14 dark:bg-white/[0.08] dark:text-zinc-200 dark:hover:border-[#5AC8FA]/40 dark:hover:text-[#7DD3FC]"
+                                  >
+                                    <FileText className="h-3 w-3 shrink-0 opacity-70" />
+                                    <span className="max-w-[160px] truncate">{ref.name}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setLinkNoteModalOpen(true)}
+                              className="ml-auto inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-zinc-500 transition-colors hover:bg-zinc-900/[0.06] hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+                            >
+                              <Plus className="h-3 w-3" />
+                              Link
+                            </button>
+                          </div>
+                        )}
+                      </div>
                       {commentsOpen && (
                         <CommentsPanel
                           comments={activeFileComments}
@@ -2285,6 +3043,16 @@ export default function App() {
                     onCreateCharacterFromSpark={handleCreateCharacterFromSpark}
                     onNotice={(text, tone = 'info') => setNotice({text, tone})}
                   />
+                ) : workspaceSection === 'stats' ? (
+                  <WritingStatsWorkspace
+                    sessions={activeWritingSessions}
+                    searchQuery={searchQuery}
+                    activeSessionSummary={wpmLiveSummary}
+                    onOpenNote={handleOpenNoteFromStats}
+                    onDeleteSession={handleDeleteWritingSession}
+                    onClearSessions={handleClearWritingSessions}
+                    onStartTracking={() => setWorkspaceSection('notes')}
+                  />
                 ) : (
                   <WorldCodexWorkspace
                     entries={activeWorldEntries}
@@ -2350,6 +3118,19 @@ export default function App() {
         onClose={() => setWallpaperModalOpen(false)}
         onError={(text) => setNotice({text, tone: 'error'})}
       />
+
+      {/* Link Note to Another Note Modal */}
+      {activeFile && (
+        <LinkNoteModal
+          open={linkNoteModalOpen}
+          notes={allBookNotes}
+          activeNoteId={activeFile.id}
+          existingLinkedIds={activeOutgoingNoteLinks.map((x) => x.ref.id)}
+          onInsertInline={handleInsertInlineNoteLink}
+          onAddRelated={handleAddRelatedNoteLink}
+          onClose={() => setLinkNoteModalOpen(false)}
+        />
+      )}
 
       {/* Floating Glass Toast */}
       {notice && (

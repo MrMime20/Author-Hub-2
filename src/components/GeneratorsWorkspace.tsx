@@ -7,28 +7,47 @@ import {
   Dices,
   Eye,
   Flame,
+  MapPin,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
+  Shield,
   Sparkles,
   Trash2,
   UserPlus,
+  Wand2,
   X,
 } from 'lucide-react';
 import type {MarkovList, MarkovListCategory} from '../types.ts';
 import {
   CHARACTER_SPARKS,
+  FACTION_GENERATOR,
   generateMarkovNames,
   MARKOV_PRESET_LISTS,
+  PLACE_GENERATOR,
   PLOT_TWISTS,
+  RELIC_GENERATOR,
+  SCENE_PROMPTS,
   SENSORY_BANK,
   WORLD_SPARKS,
   type PlotTwistItem,
+  type ScenePromptItem,
   type SensoryEnv,
 } from '../utils/generatorsData.ts';
 import {generateId} from '../utils/storage.ts';
 
-export type GeneratorTab = 'markov' | 'twists' | 'sensory' | 'characters' | 'world' | 'saved';
+export type GeneratorTab =
+  | 'markov'
+  | 'places'
+  | 'scenes'
+  | 'factions'
+  | 'relics'
+  | 'twists'
+  | 'sensory'
+  | 'characters'
+  | 'world'
+  | 'saved';
 
 interface GeneratorsWorkspaceProps {
   activeTab?: GeneratorTab;
@@ -57,9 +76,29 @@ const TWIST_CATEGORIES: ('All' | PlotTwistItem['category'])[] = [
 ];
 
 const SENSORY_ENVS = Object.keys(SENSORY_BANK) as SensoryEnv[];
+const SCENE_TONES: ('All' | ScenePromptItem['tone'])[] = [
+  'All',
+  'Tension',
+  'Drama',
+  'Banter',
+  'Mystery',
+  'Action',
+];
 
 function pickRandom<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function rollPresetName(listId: string, fallback: string): string {
+  const list = MARKOV_PRESET_LISTS.find((l) => l.id === listId);
+  if (!list) return fallback;
+  const out = generateMarkovNames(list.entries, {
+    order: 2,
+    count: 1,
+    minLength: 5,
+    maxLength: 13,
+  });
+  return out[0] ?? pickRandom(list.entries);
 }
 
 export function GeneratorsWorkspace({
@@ -130,6 +169,42 @@ export function GeneratorsWorkspace({
     rumor: pickRandom(WORLD_SPARKS.rumors),
     law: pickRandom(WORLD_SPARKS.laws),
     omen: pickRandom(WORLD_SPARKS.omens),
+  }));
+
+  // --- Place Builder State ---
+  const [placeSpark, setPlaceSpark] = useState(() => ({
+    name: rollPresetName('preset-cities', 'Saltport'),
+    type: pickRandom(PLACE_GENERATOR.types),
+    atmosphere: pickRandom(PLACE_GENERATOR.atmospheres),
+    feature: pickRandom(PLACE_GENERATOR.features),
+    tension: pickRandom(PLACE_GENERATOR.tensions),
+    economy: pickRandom(PLACE_GENERATOR.economies),
+    hook: pickRandom(PLACE_GENERATOR.hooks),
+  }));
+
+  // --- Scene Prompt State ---
+  const [sceneTone, setSceneTone] = useState<'All' | ScenePromptItem['tone']>('All');
+  const [scenePrompt, setScenePrompt] = useState<ScenePromptItem>(() => pickRandom(SCENE_PROMPTS));
+
+  // --- Faction Builder State ---
+  const [factionSpark, setFactionSpark] = useState(() => ({
+    name: rollPresetName('preset-factions', 'Bellwardens'),
+    archetype: pickRandom(FACTION_GENERATOR.archetypes),
+    publicGoal: pickRandom(FACTION_GENERATOR.publicGoals),
+    secretAgenda: pickRandom(FACTION_GENERATOR.secretAgendas),
+    emblem: pickRandom(FACTION_GENERATOR.emblems),
+    rift: pickRandom(FACTION_GENERATOR.rifts),
+    weakness: pickRandom(FACTION_GENERATOR.weaknesses),
+  }));
+
+  // --- Relic / Spell Creator State ---
+  const [relicSpark, setRelicSpark] = useState(() => ({
+    form: pickRandom(RELIC_GENERATOR.forms),
+    effect: pickRandom(RELIC_GENERATOR.effects),
+    trigger: pickRandom(RELIC_GENERATOR.triggers),
+    drawback: pickRandom(RELIC_GENERATOR.drawbacks),
+    tell: pickRandom(RELIC_GENERATOR.tells),
+    origin: pickRandom(RELIC_GENERATOR.origins),
   }));
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -233,6 +308,10 @@ export function GeneratorsWorkspace({
           {(
             [
               {id: 'markov', label: 'Names'},
+              {id: 'places', label: 'Places'},
+              {id: 'scenes', label: 'Scenes'},
+              {id: 'factions', label: 'Factions'},
+              {id: 'relics', label: 'Relics'},
               {id: 'twists', label: 'Plot Twists'},
               {id: 'sensory', label: 'Sensory'},
               {id: 'characters', label: 'Characters'},
@@ -474,6 +553,467 @@ export function GeneratorsWorkspace({
               <p className="text-[11.5px] text-zinc-500 dark:text-zinc-400">
                 Trained on {selectedList?.entries.length ?? 0} seed words from <strong>{selectedList?.name}</strong>. Add your own list to match your world’s exact language and rhythm.
               </p>
+            </div>
+          )}
+
+          {/* ===== PLACE BUILDER ===== */}
+          {tab === 'places' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <MapPin className="h-4 w-4 text-[#007AFF] dark:text-[#5AC8FA]" />
+                  <h3
+                    className="text-xl font-semibold text-zinc-900 dark:text-zinc-50"
+                    style={{fontFamily: 'var(--font-display)'}}
+                  >
+                    {placeSpark.name}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPlaceSpark((p) => ({
+                        ...p,
+                        name: rollPresetName(
+                          Math.random() > 0.5 ? 'preset-cities' : 'preset-isles',
+                          'Saltport'
+                        ),
+                      }))
+                    }
+                    title="Reroll place name"
+                    aria-label="Reroll place name"
+                    className="glass-icon-btn h-7 w-7"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const summary = `${placeSpark.name} — ${placeSpark.type}. Atmosphere: ${placeSpark.atmosphere}. Feature: ${placeSpark.feature}. Tension: ${placeSpark.tension}. Economy: ${placeSpark.economy}. Hook: ${placeSpark.hook}`;
+                      handleCopy(summary, 'place-all');
+                    }}
+                    className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+                  >
+                    {copiedKey === 'place-all' ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                    Copy All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      toggleSaveIdea(
+                        `${placeSpark.name}: ${placeSpark.type} · ${placeSpark.feature} (${placeSpark.tension})`
+                      )
+                    }
+                    className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+                  >
+                    <Bookmark className="h-3.5 w-3.5" />
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPlaceSpark({
+                        name: rollPresetName(
+                          Math.random() > 0.5 ? 'preset-cities' : 'preset-isles',
+                          'Saltport'
+                        ),
+                        type: pickRandom(PLACE_GENERATOR.types),
+                        atmosphere: pickRandom(PLACE_GENERATOR.atmospheres),
+                        feature: pickRandom(PLACE_GENERATOR.features),
+                        tension: pickRandom(PLACE_GENERATOR.tensions),
+                        economy: pickRandom(PLACE_GENERATOR.economies),
+                        hook: pickRandom(PLACE_GENERATOR.hooks),
+                      })
+                    }
+                    className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
+                  >
+                    <Dices className="h-3.5 w-3.5" />
+                    Roll Place
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(
+                  [
+                    {key: 'type', label: 'Location Type', pool: PLACE_GENERATOR.types},
+                    {key: 'atmosphere', label: 'Atmosphere', pool: PLACE_GENERATOR.atmospheres},
+                    {key: 'feature', label: 'Signature Feature', pool: PLACE_GENERATOR.features},
+                    {key: 'tension', label: 'Local Tension', pool: PLACE_GENERATOR.tensions},
+                    {key: 'economy', label: 'Trade & Craft', pool: PLACE_GENERATOR.economies},
+                    {key: 'hook', label: 'Story Hook', pool: PLACE_GENERATOR.hooks},
+                  ] as const
+                ).map((item) => (
+                  <div
+                    key={item.key}
+                    className="rounded-2xl border border-white/55 bg-white/64 p-4 dark:border-white/14 dark:bg-zinc-900/58"
+                  >
+                    <div className="mb-1 flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                        {item.label}
+                      </span>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPlaceSpark((prev) => ({...prev, [item.key]: pickRandom([...item.pool])}))
+                          }
+                          title={`Reroll ${item.label}`}
+                          aria-label={`Reroll ${item.label}`}
+                          className="glass-icon-btn h-6 w-6"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleSaveIdea(`${placeSpark.name} (${item.label}): ${placeSpark[item.key]}`)}
+                          aria-label={`Save ${item.label}`}
+                          className="glass-icon-btn h-6 w-6"
+                        >
+                          <Bookmark className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-50">
+                      {placeSpark[item.key]}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ===== SCENE & DIALOGUE PROMPTS ===== */}
+          {tab === 'scenes' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {SCENE_TONES.map((tone) => (
+                    <button
+                      key={tone}
+                      type="button"
+                      onClick={() => {
+                        setSceneTone(tone);
+                        const pool =
+                          tone === 'All'
+                            ? SCENE_PROMPTS
+                            : SCENE_PROMPTS.filter((s) => s.tone === tone);
+                        setScenePrompt(pickRandom(pool));
+                      }}
+                      className={`rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors ${
+                        sceneTone === tone
+                          ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
+                          : 'bg-zinc-900/[0.06] text-zinc-600 hover:bg-zinc-900/[0.1] dark:bg-white/[0.08] dark:text-zinc-300'
+                      }`}
+                    >
+                      {tone}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const text = `[${scenePrompt.tone}] ${scenePrompt.situation} Conflict: ${scenePrompt.conflict} Subtext: ${scenePrompt.subtext} Beat: ${scenePrompt.beat} Complication: ${scenePrompt.complication}`;
+                      handleCopy(text, 'scene-all');
+                    }}
+                    className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+                  >
+                    {copiedKey === 'scene-all' ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                    Copy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      toggleSaveIdea(
+                        `Scene (${scenePrompt.tone}): ${scenePrompt.situation} — ${scenePrompt.complication}`
+                      )
+                    }
+                    className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+                  >
+                    <Bookmark className="h-3.5 w-3.5" />
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pool =
+                        sceneTone === 'All'
+                          ? SCENE_PROMPTS
+                          : SCENE_PROMPTS.filter((s) => s.tone === sceneTone);
+                      setScenePrompt(pickRandom(pool));
+                    }}
+                    className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
+                  >
+                    <Dices className="h-3.5 w-3.5" />
+                    Roll Scene
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-3xl border border-white/60 bg-white/70 p-5 shadow-sm dark:border-white/15 dark:bg-zinc-900/66">
+                <span className="text-xs font-semibold text-[#007AFF] dark:text-[#5AC8FA]">
+                  {scenePrompt.tone}
+                </span>
+                <p
+                  className="mt-1.5 text-lg font-medium leading-relaxed text-zinc-900 dark:text-zinc-50"
+                  style={{fontFamily: 'var(--font-display)'}}
+                >
+                  {scenePrompt.situation}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(
+                  [
+                    {label: 'Core Conflict', value: scenePrompt.conflict},
+                    {label: 'Subtext / Hidden Agenda', value: scenePrompt.subtext},
+                    {label: 'Physical Beat', value: scenePrompt.beat},
+                    {label: 'Complication / Turn', value: scenePrompt.complication},
+                  ] as const
+                ).map((item) => (
+                  <div
+                    key={item.label}
+                    className="rounded-2xl border border-white/55 bg-white/64 p-4 dark:border-white/14 dark:bg-zinc-900/58"
+                  >
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                      {item.label}
+                    </span>
+                    <p className="mt-1 text-sm leading-relaxed text-zinc-900 dark:text-zinc-50">
+                      {item.value}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ===== FACTIONS & GUILDS ===== */}
+          {tab === 'factions' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Shield className="h-4 w-4 text-[#007AFF] dark:text-[#5AC8FA]" />
+                  <h3
+                    className="text-xl font-semibold text-zinc-900 dark:text-zinc-50"
+                    style={{fontFamily: 'var(--font-display)'}}
+                  >
+                    {factionSpark.name}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFactionSpark((f) => ({
+                        ...f,
+                        name: rollPresetName(
+                          Math.random() > 0.35 ? 'preset-factions' : 'preset-houses',
+                          'Bellwardens'
+                        ),
+                      }))
+                    }
+                    title="Reroll faction name"
+                    aria-label="Reroll faction name"
+                    className="glass-icon-btn h-7 w-7"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const summary = `${factionSpark.name} — ${factionSpark.archetype}. Public Goal: ${factionSpark.publicGoal}. Secret Agenda: ${factionSpark.secretAgenda}. Emblem: ${factionSpark.emblem}. Internal Rift: ${factionSpark.rift}. Weakness: ${factionSpark.weakness}`;
+                      handleCopy(summary, 'faction-all');
+                    }}
+                    className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+                  >
+                    {copiedKey === 'faction-all' ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                    Copy All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      toggleSaveIdea(
+                        `${factionSpark.name}: ${factionSpark.archetype} · Secret: ${factionSpark.secretAgenda}`
+                      )
+                    }
+                    className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+                  >
+                    <Bookmark className="h-3.5 w-3.5" />
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFactionSpark({
+                        name: rollPresetName(
+                          Math.random() > 0.35 ? 'preset-factions' : 'preset-houses',
+                          'Bellwardens'
+                        ),
+                        archetype: pickRandom(FACTION_GENERATOR.archetypes),
+                        publicGoal: pickRandom(FACTION_GENERATOR.publicGoals),
+                        secretAgenda: pickRandom(FACTION_GENERATOR.secretAgendas),
+                        emblem: pickRandom(FACTION_GENERATOR.emblems),
+                        rift: pickRandom(FACTION_GENERATOR.rifts),
+                        weakness: pickRandom(FACTION_GENERATOR.weaknesses),
+                      })
+                    }
+                    className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
+                  >
+                    <Dices className="h-3.5 w-3.5" />
+                    Roll Faction
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(
+                  [
+                    {key: 'archetype', label: 'Archetype', pool: FACTION_GENERATOR.archetypes},
+                    {key: 'publicGoal', label: 'Public Goal', pool: FACTION_GENERATOR.publicGoals},
+                    {key: 'secretAgenda', label: 'Secret Agenda', pool: FACTION_GENERATOR.secretAgendas},
+                    {key: 'emblem', label: 'Emblem / Tell', pool: FACTION_GENERATOR.emblems},
+                    {key: 'rift', label: 'Internal Rift', pool: FACTION_GENERATOR.rifts},
+                    {key: 'weakness', label: 'Weakness / Leverage', pool: FACTION_GENERATOR.weaknesses},
+                  ] as const
+                ).map((item) => (
+                  <div
+                    key={item.key}
+                    className="rounded-2xl border border-white/55 bg-white/64 p-4 dark:border-white/14 dark:bg-zinc-900/58"
+                  >
+                    <div className="mb-1 flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                        {item.label}
+                      </span>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFactionSpark((prev) => ({...prev, [item.key]: pickRandom([...item.pool])}))
+                          }
+                          aria-label={`Reroll ${item.label}`}
+                          className="glass-icon-btn h-6 w-6"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleSaveIdea(`${factionSpark.name} (${item.label}): ${factionSpark[item.key]}`)}
+                          aria-label={`Save ${item.label}`}
+                          className="glass-icon-btn h-6 w-6"
+                        >
+                          <Bookmark className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-50">
+                      {factionSpark[item.key]}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ===== RELICS, ITEMS & SPELLS ===== */}
+          {tab === 'relics' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300/80">
+                  <Wand2 className="h-3.5 w-3.5 text-[#007AFF] dark:text-[#5AC8FA]" />
+                  Balanced magic items, relics, and spell concepts with built-in costs.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const summary = `Form: ${relicSpark.form}. Effect: ${relicSpark.effect}. Trigger: ${relicSpark.trigger}. Cost/Drawback: ${relicSpark.drawback}. Tell: ${relicSpark.tell}. Origin: ${relicSpark.origin}`;
+                      handleCopy(summary, 'relic-all');
+                    }}
+                    className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+                  >
+                    {copiedKey === 'relic-all' ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                    Copy All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      toggleSaveIdea(
+                        `Relic: ${relicSpark.form} — ${relicSpark.effect} (Cost: ${relicSpark.drawback})`
+                      )
+                    }
+                    className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+                  >
+                    <Bookmark className="h-3.5 w-3.5" />
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRelicSpark({
+                        form: pickRandom(RELIC_GENERATOR.forms),
+                        effect: pickRandom(RELIC_GENERATOR.effects),
+                        trigger: pickRandom(RELIC_GENERATOR.triggers),
+                        drawback: pickRandom(RELIC_GENERATOR.drawbacks),
+                        tell: pickRandom(RELIC_GENERATOR.tells),
+                        origin: pickRandom(RELIC_GENERATOR.origins),
+                      })
+                    }
+                    className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
+                  >
+                    <Dices className="h-3.5 w-3.5" />
+                    Roll Relic
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(
+                  [
+                    {key: 'form', label: 'Vessel / Form', pool: RELIC_GENERATOR.forms},
+                    {key: 'effect', label: 'Core Effect', pool: RELIC_GENERATOR.effects},
+                    {key: 'trigger', label: 'Trigger / Method', pool: RELIC_GENERATOR.triggers},
+                    {key: 'drawback', label: 'Cost / Drawback', pool: RELIC_GENERATOR.drawbacks},
+                    {key: 'tell', label: 'Visual Tell / Sign', pool: RELIC_GENERATOR.tells},
+                    {key: 'origin', label: 'Origin / Rumor', pool: RELIC_GENERATOR.origins},
+                  ] as const
+                ).map((item) => (
+                  <div
+                    key={item.key}
+                    className="rounded-2xl border border-white/55 bg-white/64 p-4 dark:border-white/14 dark:bg-zinc-900/58"
+                  >
+                    <div className="mb-1 flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                        {item.label}
+                      </span>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRelicSpark((prev) => ({...prev, [item.key]: pickRandom([...item.pool])}))
+                          }
+                          aria-label={`Reroll ${item.label}`}
+                          className="glass-icon-btn h-6 w-6"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleSaveIdea(`Relic (${item.label}): ${relicSpark[item.key]}`)}
+                          aria-label={`Save ${item.label}`}
+                          className="glass-icon-btn h-6 w-6"
+                        >
+                          <Bookmark className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-50">
+                      {relicSpark[item.key]}
+                    </p>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

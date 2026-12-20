@@ -318,12 +318,20 @@ function validateNode(raw: unknown): CodexNode | null {
           .map(validateDocumentComment)
           .filter((c): c is NonNullable<ReturnType<typeof validateDocumentComment>> => c !== null)
       : [];
+    const linkedNoteIds = Array.isArray(candidate.linkedNoteIds)
+      ? Array.from(
+          new Set(
+            candidate.linkedNoteIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+          )
+        )
+      : undefined;
     return {
       id: candidate.id,
       name: safeName,
       type: 'file',
       content: typeof candidate.content === 'string' ? sanitizeHtml(candidate.content) : '',
       comments,
+      ...(linkedNoteIds && linkedNoteIds.length > 0 ? {linkedNoteIds} : {}),
       updatedAt:
         typeof candidate.updatedAt === 'string' ? candidate.updatedAt : new Date().toISOString(),
     };
@@ -699,22 +707,47 @@ function validateStoryMap(raw: unknown) {
             points: Array.isArray(p.points)
               ? p.points
                   .filter((pt): pt is Record<string, unknown> => Boolean(pt && typeof pt === 'object'))
-                  .map((pt) => ({
-                    x: clampPct(pt.x),
-                    y: clampPct(pt.y),
-                    year:
-                      typeof pt.year === 'number' && Number.isFinite(pt.year)
-                        ? Math.round(pt.year)
-                        : undefined,
-                    label:
-                      typeof pt.label === 'string' && pt.label.trim()
-                        ? pt.label.trim().slice(0, 60)
-                        : undefined,
-                  }))
+                  .map((pt) => {
+                    const offsetRaw =
+                      typeof pt.yearOffset === 'number' && Number.isFinite(pt.yearOffset)
+                        ? Math.max(0, Math.min(0.9999, pt.yearOffset))
+                        : undefined;
+                    return {
+                      x: clampPct(pt.x),
+                      y: clampPct(pt.y),
+                      year:
+                        typeof pt.year === 'number' && Number.isFinite(pt.year)
+                          ? Math.round(pt.year)
+                          : undefined,
+                      ...(offsetRaw !== undefined && offsetRaw > 0 ? {yearOffset: Number(offsetRaw.toFixed(4))} : {}),
+                      label:
+                        typeof pt.label === 'string' && pt.label.trim()
+                          ? pt.label.trim().slice(0, 60)
+                          : undefined,
+                    };
+                  })
               : [],
           };
         })
     : [];
+  const subYearFormat: import('../types.ts').StoryMap['subYearFormat'] =
+    m.subYearFormat === 'percent' ||
+    m.subYearFormat === 'custom' ||
+    m.subYearFormat === 'months' ||
+    m.subYearFormat === 'quarters'
+      ? m.subYearFormat
+      : undefined;
+  const subYearDivisions =
+    typeof m.subYearDivisions === 'number' && Number.isFinite(m.subYearDivisions)
+      ? Math.max(2, Math.min(36, Math.round(m.subYearDivisions)))
+      : undefined;
+  const subYearLabels = Array.isArray(m.subYearLabels)
+    ? m.subYearLabels
+        .filter((s): s is string => typeof s === 'string')
+        .map((s) => s.trim().slice(0, 28))
+        .filter(Boolean)
+        .slice(0, 36)
+    : undefined;
   return {
     id: m.id,
     name: m.name.trim().slice(0, 100) || 'Untitled Map',
@@ -724,6 +757,9 @@ function validateStoryMap(raw: unknown) {
       typeof m.eraBeforeLabel === 'string' ? m.eraBeforeLabel.trim().slice(0, 24) : '',
     eraAfterLabel:
       typeof m.eraAfterLabel === 'string' ? m.eraAfterLabel.trim().slice(0, 24) : '',
+    ...(subYearFormat ? {subYearFormat} : {}),
+    ...(subYearDivisions ? {subYearDivisions} : {}),
+    ...(subYearLabels && subYearLabels.length > 0 ? {subYearLabels} : {}),
     locations,
     tokens,
     paths,
@@ -756,7 +792,7 @@ function validateMarkovList(raw: unknown) {
   };
 }
 
-const ALLOWED_WORLD_KINDS = new Set(['species', 'material', 'spell']);
+const ALLOWED_WORLD_KINDS = new Set(['species', 'material', 'spell', 'place']);
 
 function validateWorldEntry(raw: unknown) {
   if (!raw || typeof raw !== 'object') return null;
@@ -795,6 +831,31 @@ function validateWorldEntry(raw: unknown) {
     imageUrl: sanitizeCoverUrl(w.imageUrl),
     createdAt: typeof w.createdAt === 'string' ? w.createdAt : now,
     updatedAt: typeof w.updatedAt === 'string' ? w.updatedAt : now,
+  };
+}
+
+function validateWritingSession(raw: unknown): import('../types.ts').WritingSession | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const s = raw as Record<string, unknown>;
+  if (typeof s.id !== 'string' || typeof s.fileId !== 'string') return null;
+  const now = new Date().toISOString();
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  const durationSec = Math.max(0.1, Number(num(s.durationSec).toFixed(1)));
+  const startWords = Math.max(0, Math.round(num(s.startWords)));
+  const endWords = Math.max(0, Math.round(num(s.endWords)));
+  const wordsWritten = Math.round(num(s.wordsWritten));
+  const wpm = Math.max(0, Number(num(s.wpm).toFixed(1)));
+  return {
+    id: s.id,
+    fileId: s.fileId,
+    fileName: typeof s.fileName === 'string' && s.fileName.trim() ? s.fileName.trim().slice(0, 120) : 'Untitled Note',
+    startedAt: typeof s.startedAt === 'string' ? s.startedAt : now,
+    endedAt: typeof s.endedAt === 'string' ? s.endedAt : now,
+    durationSec,
+    startWords,
+    endWords,
+    wordsWritten,
+    wpm,
   };
 }
 
@@ -855,6 +916,11 @@ function validateProject(raw: unknown): Project | null {
         .map(validateWorldEntry)
         .filter((we): we is NonNullable<ReturnType<typeof validateWorldEntry>> => we !== null)
     : [];
+  const writingSessions = Array.isArray(candidate.writingSessions)
+    ? candidate.writingSessions
+        .map(validateWritingSession)
+        .filter((ws): ws is NonNullable<ReturnType<typeof validateWritingSession>> => ws !== null)
+    : [];
   const status =
     typeof candidate.status === 'string' && ALLOWED_STATUSES.has(candidate.status as ProjectStatus)
       ? (candidate.status as ProjectStatus)
@@ -883,6 +949,7 @@ function validateProject(raw: unknown): Project | null {
     markovLists,
     savedIdeas,
     worldEntries,
+    writingSessions,
     createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : now,
     updatedAt: typeof candidate.updatedAt === 'string' ? candidate.updatedAt : now,
   };

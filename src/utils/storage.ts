@@ -11,6 +11,7 @@ import type {
   StoryMap,
   Timeline,
   WorldEntry,
+  WritingSession,
 } from '../types.ts';
 import {COVER_PRESETS} from './coverPresets.ts';
 import {sanitizeCoverUrl, sanitizeHtml} from './sanitize.ts';
@@ -113,6 +114,9 @@ function sanitizeProject(raw: Partial<Project>, index: number): Project {
     markovLists: Array.isArray(raw.markovLists) ? (raw.markovLists as MarkovList[]) : [],
     savedIdeas: Array.isArray(raw.savedIdeas) ? (raw.savedIdeas as string[]) : [],
     worldEntries: Array.isArray(raw.worldEntries) ? (raw.worldEntries as WorldEntry[]) : [],
+    writingSessions: Array.isArray(raw.writingSessions)
+      ? (raw.writingSessions as WritingSession[])
+      : [],
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : now,
   };
@@ -471,8 +475,18 @@ export function moveNodeToRootEnd(nodes: CodexNode[], dragId: string): CodexNode
 }
 
 export function stripHtml(html: string): string {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const spaced = html.replace(
+    /<\/(p|div|h[1-6]|li|blockquote|tr|td|th|pre|section|article)>|<br\s*\/?>/gi,
+    ' '
+  );
+  const doc = new DOMParser().parseFromString(spaced, 'text/html');
   return doc.body.textContent ?? '';
+}
+
+export function countPlainTextWords(text: string): number {
+  if (!text) return 0;
+  const matches = text.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu);
+  return matches ? matches.length : 0;
 }
 
 export function filterNodes(nodes: CodexNode[], query: string): CodexNode[] {
@@ -499,7 +513,7 @@ export function countWordStats(html: string): {words: number; chars: number} {
   const text = stripHtml(html).replace(/\s+/g, ' ').trim();
   if (!text) return {words: 0, chars: 0};
   return {
-    words: text.split(' ').length,
+    words: countPlainTextWords(text),
     chars: text.length,
   };
 }
@@ -545,3 +559,54 @@ export function formatRelativeDate(iso: string): string {
   if (days < 7) return `${days}d ago`;
   return date.toLocaleDateString([], {month: 'short', day: 'numeric'});
 }
+
+export interface FlatNoteRef {
+  id: string;
+  name: string;
+  folderPath: string;
+  node: FileNode;
+}
+
+export function collectNotesWithPath(nodes: CodexNode[], parentPath = ''): FlatNoteRef[] {
+  const out: FlatNoteRef[] = [];
+  for (const node of nodes) {
+    if (node.type === 'file') {
+      out.push({id: node.id, name: node.name, folderPath: parentPath, node});
+    } else {
+      const nextPath = parentPath ? `${parentPath} / ${node.name}` : node.name;
+      out.push(...collectNotesWithPath(node.children, nextPath));
+    }
+  }
+  return out;
+}
+
+/** Extract all note IDs referenced inline via data-note-link or #lore-note:<id> anchors. */
+export function extractInlineNoteLinkIds(html: string): string[] {
+  if (!html || !html.includes('lore-note')) return [];
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const ids = new Set<string>();
+  doc.querySelectorAll('a[data-note-link], a[href^="#lore-note:"]').forEach((el) => {
+    const attrId = el.getAttribute('data-note-link');
+    if (attrId) {
+      ids.add(attrId);
+      return;
+    }
+    const href = el.getAttribute('href') ?? '';
+    if (href.startsWith('#lore-note:')) {
+      const parsed = href.slice('#lore-note:'.length).trim();
+      if (parsed) ids.add(parsed);
+    }
+  });
+  return Array.from(ids);
+}
+
+/** All outgoing note IDs from a note (union of inline links and manual related links). */
+export function getNoteOutgoingLinkIds(note: FileNode): string[] {
+  const ids = new Set<string>(extractInlineNoteLinkIds(note.content));
+  for (const id of note.linkedNoteIds ?? []) {
+    if (id) ids.add(id);
+  }
+  ids.delete(note.id);
+  return Array.from(ids);
+}
+

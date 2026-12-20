@@ -34,6 +34,13 @@ interface TimelineWorkspaceProps {
   onNotice: (text: string, tone?: 'info' | 'error') => void;
 }
 
+interface RowMetrics {
+  id: string;
+  top: number;
+  height: number;
+  step: number;
+}
+
 interface DragState {
   eventId: string;
   pointerX: number;
@@ -42,8 +49,10 @@ interface DragState {
   offsetY: number;
   width: number;
   height: number;
-  targetIndex: number;
+  destIndex: number;
   originIndex: number;
+  rowMetrics: RowMetrics[];
+  dragStep: number;
 }
 
 export function TimelineWorkspace({
@@ -85,6 +94,7 @@ export function TimelineWorkspace({
     height: number;
     originIndex: number;
   } | null>(null);
+  const startScrollTopRef = useRef(0);
   const suppressClickRef = useRef(false);
   const autoScrollRafRef = useRef<number | null>(null);
 
@@ -157,21 +167,44 @@ export function TimelineWorkspace({
   const hasFilter = query.trim().length > 0 || characterFilter !== 'All';
   const dragDisabled = hasFilter;
 
-  const computeTargetIndex = useCallback(
-    (clientY: number) => {
-      let insertIdx = allEvents.length;
-      for (let i = 0; i < allEvents.length; i++) {
-        const el = rowRefs.current.get(allEvents[i].id);
-        if (!el) continue;
-        const rect = el.getBoundingClientRect();
-        if (clientY < rect.top + rect.height / 2) {
+  const snapshotRowMetrics = useCallback((): RowMetrics[] => {
+    const raw = allEvents.map((ev) => {
+      const el = rowRefs.current.get(ev.id);
+      const rect = el?.getBoundingClientRect();
+      return {
+        id: ev.id,
+        top: rect?.top ?? 0,
+        height: rect?.height ?? 88,
+      };
+    });
+    return raw.map((item, i) => ({
+      ...item,
+      step:
+        i < raw.length - 1
+          ? Math.max(40, raw[i + 1].top - item.top)
+          : item.height + 24,
+    }));
+  }, [allEvents]);
+
+  const computeDestIndexFromSnapshot = useCallback(
+    (clientY: number, metrics: RowMetrics[], originIndex: number): number => {
+      const scrollDelta = (scrollRef.current?.scrollTop ?? 0) - startScrollTopRef.current;
+      const y = clientY + scrollDelta;
+      // Count how many other items have their center above the cursor
+      let dest = originIndex;
+      if (metrics.length === 0) return originIndex;
+
+      let insertIdx = metrics.length;
+      for (let i = 0; i < metrics.length; i++) {
+        if (y < metrics[i].top + metrics[i].height * 0.5) {
           insertIdx = i;
           break;
         }
       }
-      return insertIdx;
+      dest = insertIdx > originIndex ? insertIdx - 1 : insertIdx;
+      return Math.max(0, Math.min(metrics.length - 1, dest));
     },
-    [allEvents]
+    []
   );
 
   const stopAutoScroll = useCallback(() => {
@@ -182,27 +215,27 @@ export function TimelineWorkspace({
   }, []);
 
   const commitReorder = useCallback(
-    (eventId: string, insertIndex: number) => {
+    (eventId: string, destIndex: number) => {
       const originIndex = allEvents.findIndex((e) => e.id === eventId);
-      if (originIndex === -1) return;
-      let dest = insertIndex;
-      if (dest > originIndex) dest -= 1;
-      if (dest === originIndex) return;
+      if (originIndex === -1 || destIndex === originIndex) return;
       const next = [...allEvents];
       const [moved] = next.splice(originIndex, 1);
-      next.splice(dest, 0, moved);
+      next.splice(destIndex, 0, moved);
       updateTimeline((tl) => ({...tl, events: next}));
     },
     [allEvents, updateTimeline]
   );
 
-  // Global pointer drag-and-drop listeners (silky-smooth, instant feedback, zero HTML5 ghosts)
+  // Global pointer drag-and-drop listeners (silky-smooth GPU live shifting, zero jitter)
   useEffect(() => {
     const handlePointerMove = (e: PointerEvent) => {
       const pending = pendingDragRef.current;
       if (pending && !dragRef.current) {
         const dist = Math.hypot(e.clientX - pending.startX, e.clientY - pending.startY);
         if (dist < 2) return;
+        const metrics = snapshotRowMetrics();
+        const dragStep = metrics[pending.originIndex]?.step ?? pending.height + 24;
+        startScrollTopRef.current = scrollRef.current?.scrollTop ?? 0;
         const initial: DragState = {
           eventId: pending.eventId,
           pointerX: e.clientX,
@@ -211,8 +244,10 @@ export function TimelineWorkspace({
           offsetY: pending.offsetY,
           width: pending.width,
           height: pending.height,
-          targetIndex: computeTargetIndex(e.clientY),
+          destIndex: computeDestIndexFromSnapshot(e.clientY, metrics, pending.originIndex),
           originIndex: pending.originIndex,
+          rowMetrics: metrics,
+          dragStep,
         };
         dragRef.current = initial;
         setDragState(initial);
@@ -224,12 +259,16 @@ export function TimelineWorkspace({
       const active = dragRef.current;
       if (!active) return;
 
-      const targetIndex = computeTargetIndex(e.clientY);
+      const destIndex = computeDestIndexFromSnapshot(
+        e.clientY,
+        active.rowMetrics,
+        active.originIndex
+      );
       const updated: DragState = {
         ...active,
         pointerX: e.clientX,
         pointerY: e.clientY,
-        targetIndex,
+        destIndex,
       };
       dragRef.current = updated;
       setDragState(updated);
@@ -250,9 +289,13 @@ export function TimelineWorkspace({
           const step = () => {
             container.scrollTop += delta;
             if (dragRef.current) {
-              const nextIdx = computeTargetIndex(dragRef.current.pointerY);
-              if (nextIdx !== dragRef.current.targetIndex) {
-                const nextState = {...dragRef.current, targetIndex: nextIdx};
+              const nextIdx = computeDestIndexFromSnapshot(
+                dragRef.current.pointerY,
+                dragRef.current.rowMetrics,
+                dragRef.current.originIndex
+              );
+              if (nextIdx !== dragRef.current.destIndex) {
+                const nextState = {...dragRef.current, destIndex: nextIdx};
                 dragRef.current = nextState;
                 setDragState(nextState);
               }
@@ -273,7 +316,7 @@ export function TimelineWorkspace({
       setDragState(null);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
-      commitReorder(active.eventId, active.targetIndex);
+      commitReorder(active.eventId, active.destIndex);
       window.setTimeout(() => {
         suppressClickRef.current = false;
       }, 60);
@@ -290,7 +333,7 @@ export function TimelineWorkspace({
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
     };
-  }, [computeTargetIndex, commitReorder, stopAutoScroll]);
+  }, [snapshotRowMetrics, computeDestIndexFromSnapshot, commitReorder, stopAutoScroll]);
 
   const startEventPointerDrag = (
     e: React.PointerEvent,
@@ -617,15 +660,32 @@ export function TimelineWorkspace({
               {/* Event Rows */}
               {visibleEvents.map((ev, idx) => {
                 const isDraggingThis = dragState?.eventId === ev.id;
-                const showDropBefore =
-                  dragState !== null &&
-                  dragState.targetIndex === idx &&
-                  dragState.originIndex !== idx &&
-                  dragState.originIndex !== idx - 1;
                 const isHighlighted = highlightedEventId === ev.id;
                 const linkedChars = ev.characterIds
                   .map((cid) => characterMap.get(cid))
                   .filter((c): c is CharacterProfile => Boolean(c));
+
+                // Live GPU shift transform so sibling cards smoothly glide to fill the vacated space
+                // and open up the destination slot AS you drag.
+                let shiftY = 0;
+                if (dragState) {
+                  const {originIndex, destIndex, dragStep, rowMetrics} = dragState;
+                  if (isDraggingThis) {
+                    if (destIndex > originIndex) {
+                      for (let i = originIndex + 1; i <= destIndex; i++) {
+                        shiftY += rowMetrics[i]?.step ?? dragStep;
+                      }
+                    } else if (destIndex < originIndex) {
+                      for (let i = destIndex; i < originIndex; i++) {
+                        shiftY -= rowMetrics[i]?.step ?? dragStep;
+                      }
+                    }
+                  } else if (destIndex > originIndex && idx > originIndex && idx <= destIndex) {
+                    shiftY = -dragStep;
+                  } else if (destIndex < originIndex && idx >= destIndex && idx < originIndex) {
+                    shiftY = dragStep;
+                  }
+                }
 
                 return (
                   <div
@@ -634,25 +694,24 @@ export function TimelineWorkspace({
                       if (el) rowRefs.current.set(ev.id, el);
                       else rowRefs.current.delete(ev.id);
                     }}
-                    className="relative"
+                    className="relative will-change-transform"
+                    style={
+                      dragState
+                        ? {
+                            transform: `translate3d(0, ${shiftY}px, 0)`,
+                            transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+                            zIndex: isDraggingThis ? 0 : 1,
+                          }
+                        : undefined
+                    }
                   >
-                    {/* Crisp animated drop line before this row */}
-                    <div
-                      className={`pointer-events-none relative h-0 transition-all duration-150 ${
-                        showDropBefore ? 'my-3 opacity-100' : 'my-0 opacity-0'
-                      }`}
-                    >
-                      {showDropBefore && (
-                        <div className="absolute left-[11px] right-0 top-0 flex items-center sm:left-[131px]">
-                          <span className="h-3.5 w-3.5 shrink-0 rounded-full bg-[#007AFF] shadow-[0_0_0_4px_rgba(0,122,255,0.22)] dark:bg-[#5AC8FA]" />
-                          <span className="h-[2.5px] flex-1 rounded-full bg-gradient-to-r from-[#007AFF] to-[#007AFF]/20 dark:from-[#5AC8FA]" />
-                        </div>
-                      )}
-                    </div>
-
                     {/* Inline insert button between events (visible on hover) */}
-                    {idx > 0 && !dragState && !hasFilter && (
-                      <div className="group/insert relative flex h-6 items-center">
+                    {idx > 0 && !hasFilter && (
+                      <div
+                        className={`group/insert relative flex h-6 items-center ${
+                          dragState ? 'pointer-events-none opacity-0' : ''
+                        }`}
+                      >
                         <button
                           type="button"
                           onClick={() =>
@@ -675,7 +734,7 @@ export function TimelineWorkspace({
                     {/* Timeline row: [Date]  ●  [Event Card] */}
                     <div
                       className={`grid grid-cols-[38px_minmax(0,1fr)] items-start gap-x-4 sm:grid-cols-[118px_40px_minmax(0,1fr)] sm:gap-x-3 ${
-                        idx > 0 && (hasFilter || dragState) ? 'mt-4' : ''
+                        idx > 0 && hasFilter ? 'mt-4' : ''
                       }`}
                     >
                       {/* Left date column (desktop) */}
@@ -797,17 +856,7 @@ export function TimelineWorkspace({
                 );
               })}
 
-              {/* Drop line at very bottom */}
-              {dragState !== null &&
-                dragState.targetIndex === allEvents.length &&
-                dragState.originIndex !== allEvents.length - 1 && (
-                  <div className="relative my-3 h-0">
-                    <div className="absolute left-[11px] right-0 top-0 flex items-center sm:left-[131px]">
-                      <span className="h-3.5 w-3.5 shrink-0 rounded-full bg-[#007AFF] shadow-[0_0_0_4px_rgba(0,122,255,0.22)] dark:bg-[#5AC8FA]" />
-                      <span className="h-[2.5px] flex-1 rounded-full bg-gradient-to-r from-[#007AFF] to-[#007AFF]/20 dark:from-[#5AC8FA]" />
-                    </div>
-                  </div>
-                )}
+              {/* Drop slot placeholder is now animated directly on the live-shifted list */}
 
               {/* End-of-timeline quick add button */}
               {!hasFilter && (

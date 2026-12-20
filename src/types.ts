@@ -11,7 +11,8 @@ export type WorkspaceSection =
   | 'mindmaps'
   | 'maps'
   | 'generators'
-  | 'codex';
+  | 'codex'
+  | 'stats';
 
 export type CharacterRole =
   | 'Protagonist'
@@ -137,6 +138,7 @@ export interface MindMapNode {
   categoryId: string;
   x: number;
   y: number;
+  pinned?: boolean;
   linkedCharacterId?: string;
   linkedEventId?: string;
   linkedTimelineId?: string;
@@ -186,6 +188,8 @@ export interface MapJourneyPoint {
   y: number; // percentage 0..100
   /** Optional world year (signed integer, e.g. -400 to 300) */
   year?: number;
+  /** Optional position inside that year [0..0.999] (0 = start of year, 0.5 = mid-year, 0.997 = year end) */
+  yearOffset?: number;
   /** Optional milestone stop label */
   label?: string;
 }
@@ -217,6 +221,12 @@ export interface StoryMap {
   /** Custom era labels for negative/positive years (e.g. "Before" / "After", "FA" / "SA") */
   eraBeforeLabel?: string;
   eraAfterLabel?: string;
+  /** Display style for intra-year timestamps on the journey scrubber */
+  subYearFormat?: 'percent' | 'custom' | 'months' | 'quarters';
+  /** Number of equal parts/months in a year when using custom calendar format (e.g. 4, 8, 12) */
+  subYearDivisions?: number;
+  /** Optional custom names for each part/month of the year */
+  subYearLabels?: string[];
   locations: MapLocationPin[];
   tokens: MapCharacterToken[];
   paths: MapJourneyPath[];
@@ -233,7 +243,23 @@ export interface MarkovList {
   entries: string[];
 }
 
-export type WorldEntryKind = 'species' | 'material' | 'spell';
+export type WorldEntryKind = 'species' | 'material' | 'spell' | 'place';
+
+export interface WritingSession {
+  id: string;
+  fileId: string;
+  fileName: string;
+  startedAt: string;
+  endedAt: string;
+  /** Active (non-paused) writing time in seconds */
+  durationSec: number;
+  startWords: number;
+  endWords: number;
+  /** Net words written during active time */
+  wordsWritten: number;
+  /** Net words per minute over active time */
+  wpm: number;
+}
 
 export interface WorldEntry {
   id: string;
@@ -261,6 +287,7 @@ export interface FileNode {
   type: 'file';
   content: string;
   comments?: DocumentComment[];
+  linkedNoteIds?: string[];
   updatedAt?: string;
 }
 
@@ -295,6 +322,7 @@ export interface Project {
   markovLists?: MarkovList[];
   savedIdeas?: string[];
   worldEntries?: WorldEntry[];
+  writingSessions?: WritingSession[];
   createdAt: string;
   updatedAt: string;
 }

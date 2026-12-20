@@ -4,11 +4,32 @@ export interface WallpaperPreset {
   url: string;
 }
 
+function bgMeshSvg(base: string, c1: string, c2: string, c3: string, accent?: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900">
+    <defs>
+      <radialGradient id="a" cx="18%" cy="22%" r="60%"><stop offset="0%" stop-color="${c1}" stop-opacity="0.9"/><stop offset="100%" stop-color="${c1}" stop-opacity="0"/></radialGradient>
+      <radialGradient id="b" cx="82%" cy="28%" r="58%"><stop offset="0%" stop-color="${c2}" stop-opacity="0.85"/><stop offset="100%" stop-color="${c2}" stop-opacity="0"/></radialGradient>
+      <radialGradient id="c" cx="54%" cy="88%" r="64%"><stop offset="0%" stop-color="${c3}" stop-opacity="0.82"/><stop offset="100%" stop-color="${c3}" stop-opacity="0"/></radialGradient>
+    </defs>
+    <rect width="1600" height="900" fill="${base}"/>
+    <rect width="1600" height="900" fill="url(#a)"/>
+    <rect width="1600" height="900" fill="url(#b)"/>
+    <rect width="1600" height="900" fill="url(#c)"/>
+    ${accent ?? ''}
+  </svg>`;
+  return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
+}
+
 export const LIGHT_WALLPAPER_PRESETS: WallpaperPreset[] = [
   {
     id: 'daylight-waves',
     label: 'Daylight Waves',
     url: '/src/assets/images/author_hub_daylight_waves_1797776130499.jpg',
+  },
+  {
+    id: 'morning-haze',
+    label: 'Morning Haze',
+    url: '/src/assets/images/author_hub_light_wallpaper_1797773193368.jpg',
   },
   {
     id: 'rose-dawn',
@@ -25,6 +46,16 @@ export const LIGHT_WALLPAPER_PRESETS: WallpaperPreset[] = [
     label: 'Alpine Lagoon',
     url: '/src/assets/images/bg_light_alpine_mist_1797777369059.jpg',
   },
+  {
+    id: 'parchment-glow',
+    label: 'Parchment Glow',
+    url: bgMeshSvg('#f4ede1', '#fde4b8', '#f2d5c4', '#dce6d5'),
+  },
+  {
+    id: 'seafoam-cloud',
+    label: 'Seafoam Cloud',
+    url: bgMeshSvg('#e8f1f5', '#b9e3ec', '#d7e3fc', '#c7f0e1'),
+  },
 ];
 
 export const DARK_WALLPAPER_PRESETS: WallpaperPreset[] = [
@@ -32,6 +63,11 @@ export const DARK_WALLPAPER_PRESETS: WallpaperPreset[] = [
     id: 'midnight-silk',
     label: 'Midnight Silk',
     url: '/src/assets/images/author_hub_dark_mesh_1797773204191.jpg',
+  },
+  {
+    id: 'twilight-grove',
+    label: 'Twilight Grove',
+    url: '/src/assets/images/bg_dark_mystic_forest_1797793538517.jpg',
   },
   {
     id: 'aurora-borealis',
@@ -47,6 +83,22 @@ export const DARK_WALLPAPER_PRESETS: WallpaperPreset[] = [
     id: 'deep-ocean',
     label: 'Deep Ocean',
     url: '/src/assets/images/bg_dark_deep_ocean_1797777369052.jpg',
+  },
+  {
+    id: 'obsidian-gold',
+    label: 'Obsidian Gold',
+    url: bgMeshSvg('#0b0c10', '#402c1a', '#1e2f46', '#2e1f3a'),
+  },
+  {
+    id: 'starfield-dusk',
+    label: 'Starfield Dusk',
+    url: bgMeshSvg(
+      '#060a18',
+      '#1e3a8a',
+      '#581c87',
+      '#0f766e',
+      `<g fill="#f8fafc" opacity="0.55"><circle cx="240" cy="180" r="1.8"/><circle cx="480" cy="110" r="1.2"/><circle cx="760" cy="240" r="1.6"/><circle cx="1120" cy="140" r="2"/><circle cx="1380" cy="310" r="1.3"/><circle cx="310" cy="610" r="1.5"/><circle cx="940" cy="700" r="1.7"/><circle cx="1290" cy="620" r="1.2"/></g>`
+    ),
   },
 ];
 

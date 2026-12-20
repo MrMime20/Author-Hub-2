@@ -7,12 +7,35 @@ export interface CoverPreset {
   accentColor: string;
 }
 
+function coverSvg(bg1: string, bg2: string, orb: string, art: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 480">
+    <defs>
+      <linearGradient id="cb" x1="0" y1="0" x2="0.8" y2="1">
+        <stop offset="0%" stop-color="${bg1}"/>
+        <stop offset="100%" stop-color="${bg2}"/>
+      </linearGradient>
+    </defs>
+    <rect width="360" height="480" fill="url(#cb)"/>
+    <circle cx="180" cy="182" r="98" fill="${orb}" fill-opacity="0.22"/>
+    <circle cx="180" cy="182" r="64" fill="${orb}" fill-opacity="0.78"/>
+    ${art}
+    <rect x="22" y="22" width="316" height="436" fill="none" stroke="rgba(255,255,255,0.28)" stroke-width="1.5" rx="8"/>
+  </svg>`;
+  return `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(svg)}`;
+}
+
 export const COVER_PRESETS: CoverPreset[] = [
   {
     id: 'citadel-dawn',
     label: 'Coastal Citadel',
     url: '/src/assets/images/cover_citadel_dawn_1797774738746.jpg',
     accentColor: '#3b6ea5',
+  },
+  {
+    id: 'gilded-archive',
+    label: 'Gilded Archive',
+    url: '/src/assets/images/cover_sunken_archive_1797793538921.jpg',
+    accentColor: '#2d3b7d',
   },
   {
     id: 'star-atlas',
@@ -25,6 +48,48 @@ export const COVER_PRESETS: CoverPreset[] = [
     label: 'Pressed Ferns',
     url: '/src/assets/images/cover_botanical_tome_1797774741704.jpg',
     accentColor: '#2e6a50',
+  },
+  {
+    id: 'sky-citadel-cover',
+    label: 'Cloud Spire',
+    url: '/src/assets/images/preset_place_sky_citadel_1797793540270.jpg',
+    accentColor: '#3b6ea5',
+  },
+  {
+    id: 'crimson-horizon',
+    label: 'Crimson Dunes',
+    url: coverSvg(
+      '#581c36',
+      '#1e0b16',
+      '#f59e0b',
+      `<path d="M0 330 Q 110 260 220 320 T 360 295 L360 480 L0 480 Z" fill="#9d174d" fill-opacity="0.72"/>
+       <path d="M0 385 Q 150 320 360 390 L360 480 L0 480 Z" fill="#2e0f1f"/>`
+    ),
+    accentColor: '#a6533e',
+  },
+  {
+    id: 'frost-spire',
+    label: 'Frost Spire',
+    url: coverSvg(
+      '#1e3a5f',
+      '#0b1526',
+      '#bae6fd',
+      `<path d="M0 340 L90 215 L165 315 L220 190 L315 320 L360 265 L360 480 L0 480 Z" fill="#334f75"/>
+       <path d="M0 390 L135 280 L235 375 L360 315 L360 480 L0 480 Z" fill="#0f1e38"/>`
+    ),
+    accentColor: '#3b6ea5',
+  },
+  {
+    id: 'amber-arch',
+    label: 'Amber Arch',
+    url: coverSvg(
+      '#4a2e16',
+      '#1a1008',
+      '#fcd34d',
+      `<path d="M0 480 L0 265 Q 180 120 360 265 L360 480 Z" fill="none" stroke="#fde68a" stroke-opacity="0.35" stroke-width="6"/>
+       <path d="M0 365 Q 180 310 360 365 L360 480 L0 480 Z" fill="#2b190a"/>`
+    ),
+    accentColor: '#8c6a32',
   },
 ];
 

@@ -204,7 +204,7 @@ export function ProjectModal({
               <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300/80">
                 Cover art
               </span>
-              <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+              <div className="mt-1.5 grid grid-cols-4 gap-1.5">
                 {COVER_PRESETS.map((preset) => {
                   const selected = coverUrl === preset.url;
                   return (
@@ -217,7 +217,7 @@ export function ProjectModal({
                       }}
                       title={preset.label}
                       aria-label={`Use ${preset.label} cover`}
-                      className={`group relative aspect-[3/4] overflow-hidden rounded-lg border transition-transform duration-150 hover:scale-[1.03] ${
+                      className={`group relative aspect-[3/4] overflow-hidden rounded-lg border transition-transform duration-150 hover:scale-[1.05] ${
                         selected
                           ? 'border-[#007AFF] ring-2 ring-[#007AFF]/40'
                           : 'border-white/40 dark:border-white/15'

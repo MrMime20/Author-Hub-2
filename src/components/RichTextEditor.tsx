@@ -151,11 +151,21 @@ const TINYMCE_TOOLBAR = [
   'searchreplace | visualblocks visualchars | code preview fullscreen help',
 ].join(' | ');
 
+export interface TypingActivityEvent {
+  noteId: string;
+  kind: 'type' | 'paste' | 'cut' | 'undo';
+  text: string;
+  timestamp: number;
+}
+
 export interface RichTextEditorActions {
   captureSelectionQuote: () => string | null;
   wrapSelectionWithComment: (commentId: string) => void;
   scrollToComment: (commentId: string) => void;
   unwrapComment: (commentId: string) => void;
+  captureNoteLinkSelection: () => void;
+  insertNoteLink: (targetNoteId: string, label: string) => void;
+  getPlainText: () => string;
 }
 
 interface RichTextEditorProps {
@@ -166,6 +176,8 @@ interface RichTextEditorProps {
   activeCommentId?: string | null;
   actionsRef?: React.MutableRefObject<RichTextEditorActions | null>;
   onSelectComment?: (commentId: string) => void;
+  onOpenNoteLink?: (targetNoteId: string) => void;
+  onTypingActivity?: (event: TypingActivityEvent) => void;
   onChange: (noteId: string, html: string) => void;
   onSaveNow: (noteId: string, html: string) => void;
 }
@@ -178,6 +190,8 @@ export function RichTextEditor({
   activeCommentId = null,
   actionsRef,
   onSelectComment,
+  onOpenNoteLink,
+  onTypingActivity,
   onChange,
   onSaveNow,
 }: RichTextEditorProps) {
@@ -185,15 +199,20 @@ export function RichTextEditor({
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<TinyMCEEditor | null>(null);
   const savedRangeRef = useRef<Range | null>(null);
+  const savedLinkRangeRef = useRef<Range | null>(null);
   const noteIdRef = useRef(noteId);
   const initialContentRef = useRef(initialContent);
   const onChangeRef = useRef(onChange);
   const onSaveNowRef = useRef(onSaveNow);
   const onSelectCommentRef = useRef(onSelectComment);
+  const onOpenNoteLinkRef = useRef(onOpenNoteLink);
+  const onTypingActivityRef = useRef(onTypingActivity);
 
   onChangeRef.current = onChange;
   onSaveNowRef.current = onSaveNow;
   onSelectCommentRef.current = onSelectComment;
+  onOpenNoteLinkRef.current = onOpenNoteLink;
+  onTypingActivityRef.current = onTypingActivity;
   initialContentRef.current = initialContent;
 
   // Register imperative helpers for inline commenting
@@ -271,6 +290,60 @@ export function RichTextEditor({
         const clean = sanitizeHtml(editor.getContent());
         onChangeRef.current(noteIdRef.current, clean);
       },
+      captureNoteLinkSelection: () => {
+        const editor = editorRef.current;
+        if (!editor) {
+          savedLinkRangeRef.current = null;
+          return;
+        }
+        try {
+          savedLinkRangeRef.current = editor.selection.getRng().cloneRange();
+        } catch {
+          savedLinkRangeRef.current = null;
+        }
+      },
+      insertNoteLink: (targetNoteId: string, label: string) => {
+        const editor = editorRef.current;
+        if (!editor) return;
+        editor.focus();
+        const doc = editor.getDoc();
+        const sel = editor.selection;
+        const rng = savedLinkRangeRef.current ?? sel.getRng();
+        savedLinkRangeRef.current = null;
+        const selectedText = rng.toString().trim();
+        const display = selectedText || label || 'Untitled Note';
+        editor.undoManager.transact(() => {
+          const anchor = doc.createElement('a');
+          anchor.setAttribute('href', `#lore-note:${targetNoteId}`);
+          anchor.setAttribute('data-note-link', targetNoteId);
+          anchor.setAttribute('class', 'lore-note-link');
+          anchor.setAttribute('title', `Open note: ${label}`);
+          anchor.textContent = display;
+          if (!rng.collapsed) {
+            rng.deleteContents();
+            rng.insertNode(anchor);
+            const afterRng = doc.createRange();
+            afterRng.setStartAfter(anchor);
+            afterRng.collapse(true);
+            sel.setRng(afterRng);
+          } else {
+            rng.insertNode(anchor);
+            const space = doc.createTextNode('\u00A0');
+            anchor.parentNode?.insertBefore(space, anchor.nextSibling);
+            const afterRng = doc.createRange();
+            afterRng.setStartAfter(space);
+            afterRng.collapse(true);
+            sel.setRng(afterRng);
+          }
+        });
+        const clean = sanitizeHtml(editor.getContent());
+        onChangeRef.current(noteIdRef.current, clean);
+      },
+      getPlainText: () => {
+        const editor = editorRef.current;
+        if (!editor) return '';
+        return editor.getContent({format: 'text'}) ?? '';
+      },
     };
     return () => {
       actionsRef.current = null;
@@ -316,8 +389,8 @@ export function RichTextEditor({
       : [...BASE_TINYMCE_PLUGINS, 'autoresize'].join(' ');
 
     const commentStyles = isDark
-      ? `mark[data-comment-id] { background-color: rgba(251, 191, 36, 0.24); color: inherit; border-bottom: 1.5px solid rgba(251, 191, 36, 0.72); border-radius: 3px; padding: 0 1px; cursor: pointer; } mark[data-comment-id][data-comment-active="true"] { background-color: rgba(251, 191, 36, 0.44); border-bottom-color: #fbbf24; }`
-      : `mark[data-comment-id] { background-color: rgba(251, 191, 36, 0.28); color: inherit; border-bottom: 1.5px solid rgba(217, 119, 6, 0.72); border-radius: 3px; padding: 0 1px; cursor: pointer; } mark[data-comment-id][data-comment-active="true"] { background-color: rgba(251, 191, 36, 0.56); border-bottom-color: #d97706; }`;
+      ? `mark[data-comment-id] { background-color: rgba(251, 191, 36, 0.24); color: inherit; border-bottom: 1.5px solid rgba(251, 191, 36, 0.72); border-radius: 3px; padding: 0 1px; cursor: pointer; } mark[data-comment-id][data-comment-active="true"] { background-color: rgba(251, 191, 36, 0.44); border-bottom-color: #fbbf24; } a.lore-note-link, a[data-note-link] { color: #7dd3fc !important; background-color: rgba(56, 189, 248, 0.14); border-bottom: 1px dashed rgba(125, 211, 252, 0.75); border-radius: 5px; padding: 1px 5px; text-decoration: none !important; cursor: pointer; font-weight: 500; } a.lore-note-link:hover, a[data-note-link]:hover { background-color: rgba(56, 189, 248, 0.26); }`
+      : `mark[data-comment-id] { background-color: rgba(251, 191, 36, 0.28); color: inherit; border-bottom: 1.5px solid rgba(217, 119, 6, 0.72); border-radius: 3px; padding: 0 1px; cursor: pointer; } mark[data-comment-id][data-comment-active="true"] { background-color: rgba(251, 191, 36, 0.56); border-bottom-color: #d97706; } a.lore-note-link, a[data-note-link] { color: #0058b8 !important; background-color: rgba(0, 122, 255, 0.1); border-bottom: 1px dashed rgba(0, 113, 227, 0.65); border-radius: 5px; padding: 1px 5px; text-decoration: none !important; cursor: pointer; font-weight: 500; } a.lore-note-link:hover, a[data-note-link]:hover { background-color: rgba(0, 122, 255, 0.2); }`;
 
     tinymce
       .init({
@@ -382,6 +455,22 @@ export function RichTextEditor({
 
           editor.on('click', (e: MouseEvent) => {
             const target = e.target as HTMLElement | null;
+            const noteLink = target?.closest?.(
+              'a[data-note-link], a[href^="#lore-note:"]'
+            ) as HTMLAnchorElement | null;
+            if (noteLink) {
+              const targetId =
+                noteLink.getAttribute('data-note-link') ||
+                (noteLink.getAttribute('href')?.startsWith('#lore-note:')
+                  ? noteLink.getAttribute('href')!.slice('#lore-note:'.length).trim()
+                  : '');
+              if (targetId && onOpenNoteLinkRef.current) {
+                e.preventDefault();
+                e.stopPropagation();
+                onOpenNoteLinkRef.current(targetId);
+                return;
+              }
+            }
             const mark = target?.closest?.('mark[data-comment-id]') as HTMLElement | null;
             const cid = mark?.getAttribute('data-comment-id');
             if (cid && onSelectCommentRef.current) {
@@ -395,7 +484,50 @@ export function RichTextEditor({
             onChangeRef.current(noteIdRef.current, clean);
           };
 
-          editor.on('input change undo redo SetAttrib', emit);
+          let recentSpecial: {kind: 'paste' | 'cut' | 'undo'; at: number} | null = null;
+          const emitActivity = (kind: TypingActivityEvent['kind']) => {
+            if (cancelled || !onTypingActivityRef.current) return;
+            const text = editor.getContent({format: 'text'}) ?? '';
+            onTypingActivityRef.current({
+              noteId: noteIdRef.current,
+              kind,
+              text,
+              timestamp: performance.now(),
+            });
+          };
+
+          editor.on('paste', () => {
+            recentSpecial = {kind: 'paste', at: performance.now()};
+            window.setTimeout(() => {
+              if (!cancelled) emitActivity('paste');
+            }, 0);
+          });
+
+          editor.on('cut', () => {
+            recentSpecial = {kind: 'cut', at: performance.now()};
+            window.setTimeout(() => {
+              if (!cancelled) emitActivity('cut');
+            }, 0);
+          });
+
+          editor.on('Undo Redo', () => {
+            recentSpecial = {kind: 'undo', at: performance.now()};
+            emitActivity('undo');
+          });
+
+          editor.on('input', () => {
+            emit();
+            const now = performance.now();
+            if (recentSpecial && now - recentSpecial.at < 250) {
+              const specialKind = recentSpecial.kind;
+              recentSpecial = null;
+              emitActivity(specialKind);
+            } else {
+              emitActivity('type');
+            }
+          });
+
+          editor.on('change undo redo SetAttrib', emit);
           editor.on('keyup', emit);
         },
       })
@@ -436,6 +568,7 @@ export function RichTextEditor({
     if (noteIdRef.current === noteId) return;
     noteIdRef.current = noteId;
     savedRangeRef.current = null;
+    savedLinkRangeRef.current = null;
     const editor = editorRef.current;
     if (!editor) return;
     const clean = sanitizeHtml(initialContent);

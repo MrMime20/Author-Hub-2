@@ -4,6 +4,7 @@ import {
   Gem,
   ImagePlus,
   Leaf,
+  MapPin,
   Pin,
   Plus,
   Search,
@@ -15,6 +16,7 @@ import type {WorldEntry, WorldEntryKind} from '../types.ts';
 import {createSampleWorldEntries} from '../utils/generatorsData.ts';
 import {generateId} from '../utils/storage.ts';
 import {resizeWallpaperToDataUrl} from '../utils/wallpapers.ts';
+import {PresetImagePicker} from './PresetImagePicker.tsx';
 
 interface WorldCodexWorkspaceProps {
   entries: WorldEntry[];
@@ -44,6 +46,12 @@ const KIND_META: Record<
     color: '#7c4a9c',
     subtypes: ['Evocation', 'Ward', 'Divination', 'Ritual', 'Healing', 'Illusion', 'Utility'],
   },
+  place: {
+    label: 'Places',
+    shortLabel: 'Places',
+    color: '#b8761b',
+    subtypes: ['City', 'Town', 'Harbor', 'Fortress', 'Ruins', 'Region', 'Landmark', 'Wilderness'],
+  },
 };
 
 const RARITIES = ['Common', 'Uncommon', 'Rare', 'Very Rare', 'Legendary'];
@@ -57,6 +65,7 @@ export function WorldCodexWorkspace({
   const [filterKind, setFilterKind] = useState<'all' | WorldEntryKind>('all');
   const [query, setQuery] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
+  const [presetPickerOpen, setPresetPickerOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<{
     kind: WorldEntryKind;
@@ -226,6 +235,7 @@ export function WorldCodexWorkspace({
   const KindIcon = ({kind, className}: {kind: WorldEntryKind; className?: string}) => {
     if (kind === 'species') return <Leaf className={className} />;
     if (kind === 'material') return <Gem className={className} />;
+    if (kind === 'place') return <MapPin className={className} />;
     return <Sparkles className={className} />;
   };
 
@@ -241,6 +251,7 @@ export function WorldCodexWorkspace({
                 {id: 'species', label: 'Species & Flora'},
                 {id: 'material', label: 'Materials'},
                 {id: 'spell', label: 'Spell Book'},
+                {id: 'place', label: 'Places'},
               ] as const
             ).map((tab) => (
               <button
@@ -295,7 +306,7 @@ export function WorldCodexWorkspace({
               {entries.length === 0 ? 'Build your world database' : 'No matching entries'}
             </h3>
             <p className="mt-1.5 max-w-sm text-sm text-zinc-600 dark:text-zinc-300/80">
-              Track species, flora, rare materials, artifacts, and spells in one searchable codex.
+              Track species, flora, rare materials, artifacts, spells, and places in one searchable codex.
             </p>
             <div className="mt-5 flex flex-wrap justify-center gap-2.5">
               {entries.length === 0 && (
@@ -303,7 +314,7 @@ export function WorldCodexWorkspace({
                   type="button"
                   onClick={() => {
                     onChangeEntries(createSampleWorldEntries());
-                    onNotice('Loaded 6 sample species, materials, and spells.');
+                    onNotice('Loaded sample species, materials, spells, and places.');
                   }}
                   className="glass-btn px-4 py-2 text-xs font-medium"
                 >
@@ -425,8 +436,8 @@ export function WorldCodexWorkspace({
             </div>
 
             {/* Kind Switcher */}
-            <div className="grid grid-cols-3 gap-1 rounded-xl bg-zinc-900/[0.06] p-1 dark:bg-white/[0.08]">
-              {(['species', 'material', 'spell'] as const).map((k) => (
+            <div className="grid grid-cols-4 gap-1 rounded-xl bg-zinc-900/[0.06] p-1 dark:bg-white/[0.08]">
+              {(['species', 'material', 'spell', 'place'] as const).map((k) => (
                 <button
                   key={k}
                   type="button"
@@ -449,7 +460,7 @@ export function WorldCodexWorkspace({
               ))}
             </div>
 
-            <div className="grid grid-cols-[1fr_auto] gap-2">
+            <div className="grid grid-cols-[1fr_auto_auto] gap-2">
               <input
                 type="text"
                 autoFocus
@@ -460,12 +471,21 @@ export function WorldCodexWorkspace({
               />
               <button
                 type="button"
+                onClick={() => setPresetPickerOpen(true)}
+                className="glass-btn px-3 py-2 text-xs"
+                title="Choose preset artwork"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Presets
+              </button>
+              <button
+                type="button"
                 onClick={() => fileInputRef.current?.click()}
                 className="glass-btn px-3 py-2 text-xs"
                 title="Upload image"
               >
                 <ImagePlus className="h-3.5 w-3.5" />
-                {draft.imageUrl ? 'Change' : 'Image'}
+                {draft.imageUrl ? 'Change' : 'Upload'}
               </button>
             </div>
 
@@ -537,7 +557,9 @@ export function WorldCodexWorkspace({
                   ? 'Habitat / Region'
                   : draft.kind === 'material'
                     ? 'Where found / Source'
-                    : 'Tradition / Origin'
+                    : draft.kind === 'place'
+                      ? 'Region / Continent / Kingdom'
+                      : 'Tradition / Origin'
               }
               className="glass-input w-full px-3 py-1.5 text-xs outline-none"
             />
@@ -557,7 +579,9 @@ export function WorldCodexWorkspace({
               placeholder={
                 draft.kind === 'spell'
                   ? 'Effects & capabilities...'
-                  : 'Traits, uses, or properties...'
+                  : draft.kind === 'place'
+                    ? 'Climate, architecture, landmarks, culture...'
+                    : 'Traits, uses, or properties...'
               }
               className="glass-input w-full resize-none rounded-2xl px-3 py-2 text-xs outline-none"
             />
@@ -569,7 +593,9 @@ export function WorldCodexWorkspace({
               placeholder={
                 draft.kind === 'spell'
                   ? 'Cost, components, or drawbacks...'
-                  : 'Risks, weaknesses, or drawbacks...'
+                  : draft.kind === 'place'
+                    ? 'Hazards, tensions, or hidden secrets...'
+                    : 'Risks, weaknesses, or drawbacks...'
               }
               className="glass-input w-full resize-none rounded-2xl px-3 py-2 text-xs outline-none"
             />
@@ -611,6 +637,23 @@ export function WorldCodexWorkspace({
           </form>
         </div>
       )}
+
+      <PresetImagePicker
+        open={presetPickerOpen}
+        defaultCategory={
+          draft.kind === 'species' ? 'fauna' : draft.kind === 'place' ? 'places' : 'things'
+        }
+        selectedUrl={draft.imageUrl}
+        title="Choose Codex Artwork"
+        onSelect={(preset) =>
+          setDraft((d) => ({
+            ...d,
+            imageUrl: preset.url,
+            color: preset.accentColor,
+          }))
+        }
+        onClose={() => setPresetPickerOpen(false)}
+      />
     </div>
   );
 }

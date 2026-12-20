@@ -6,15 +6,23 @@ const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const GIS_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
+const DRIVE_SESSION_PREF_KEY = 'lorecodex_drive_session_pref';
+
+interface DriveSessionPref {
+  connected: boolean;
+  lastSyncedAt?: string;
+}
 
 interface TokenResponse {
   access_token?: string;
+  expires_in?: number | string;
   error?: string;
   error_description?: string;
 }
 
 interface TokenClient {
   callback: (resp: TokenResponse) => void;
+  error_callback?: (err: {type?: string; message?: string}) => void;
   requestAccessToken: (opts?: {prompt?: string}) => void;
 }
 
@@ -25,6 +33,7 @@ interface GoogleIdentityGlobal {
         client_id: string;
         scope: string;
         callback: (resp: TokenResponse) => void;
+        error_callback?: (err: {type?: string; message?: string}) => void;
       }) => TokenClient;
       revoke: (token: string, done?: () => void) => void;
     };
@@ -37,14 +46,55 @@ declare global {
   }
 }
 
-// Held strictly in memory — never persisted to localStorage or sessionStorage.
+// Held strictly in memory — raw OAuth access tokens are NEVER stored in localStorage/sessionStorage.
 let accessToken: string | null = null;
+let tokenExpiresAt = 0;
 let cachedFileId: string | null = null;
 let tokenClient: TokenClient | null = null;
 let gisLoadPromise: Promise<void> | null = null;
+let pendingTokenPromise: Promise<void> | null = null;
 
 const DEFAULT_GOOGLE_CLIENT_ID =
   '691677483653-t1kf084r0eefjr4l894l11422p5rfvvl.apps.googleusercontent.com';
+
+function readSessionPref(): DriveSessionPref {
+  try {
+    const raw = localStorage.getItem(DRIVE_SESSION_PREF_KEY);
+    if (!raw) return {connected: false};
+    const parsed = JSON.parse(raw) as Partial<DriveSessionPref>;
+    return {
+      connected: Boolean(parsed.connected),
+      lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : undefined,
+    };
+  } catch {
+    return {connected: false};
+  }
+}
+
+function writeSessionPref(pref: DriveSessionPref): void {
+  try {
+    if (!pref.connected) {
+      localStorage.removeItem(DRIVE_SESSION_PREF_KEY);
+    } else {
+      localStorage.setItem(DRIVE_SESSION_PREF_KEY, JSON.stringify(pref));
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
+export function isDriveSessionRemembered(): boolean {
+  return readSessionPref().connected;
+}
+
+export function getLastDriveSyncTime(): string | undefined {
+  return readSessionPref().lastSyncedAt;
+}
+
+export function recordDriveSyncTime(isoTime = new Date().toISOString()): void {
+  const current = readSessionPref();
+  writeSessionPref({...current, connected: true, lastSyncedAt: isoTime});
+}
 
 export function getGoogleClientId(): string {
   const raw = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) ?? '';
@@ -60,7 +110,7 @@ export function isDriveConfigured(): boolean {
 }
 
 export function isDriveConnected(): boolean {
-  return accessToken !== null;
+  return accessToken !== null && Date.now() < tokenExpiresAt;
 }
 
 function loadGisScript(): Promise<void> {
@@ -109,30 +159,96 @@ async function ensureTokenClient(): Promise<TokenClient> {
       client_id: clientId,
       scope: DRIVE_SCOPE,
       callback: () => {},
+      error_callback: () => {},
     });
   }
   return tokenClient;
 }
 
-export async function connectGoogleDrive(): Promise<void> {
-  const client = await ensureTokenClient();
-  await new Promise<void>((resolve, reject) => {
-    client.callback = (resp: TokenResponse) => {
-      if (resp.error || !resp.access_token) {
-        reject(new Error(resp.error_description || resp.error || 'Google sign-in was cancelled.'));
-        return;
+function requestToken(prompt: '' | 'none' | 'consent' | 'select_account', timeoutMs?: number): Promise<void> {
+  if (pendingTokenPromise) return pendingTokenPromise;
+
+  pendingTokenPromise = (async () => {
+    const client = await ensureTokenClient();
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timer: number | null = null;
+
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) window.clearTimeout(timer);
+        if (err) reject(err);
+        else resolve();
+      };
+
+      if (timeoutMs) {
+        timer = window.setTimeout(() => {
+          finish(new Error('Silent Google session restore timed out.'));
+        }, timeoutMs);
       }
-      accessToken = resp.access_token;
-      resolve();
-    };
-    client.requestAccessToken({prompt: 'consent'});
+
+      client.callback = (resp: TokenResponse) => {
+        if (resp.error || !resp.access_token) {
+          finish(new Error(resp.error_description || resp.error || 'Google sign-in was cancelled.'));
+          return;
+        }
+        accessToken = resp.access_token;
+        const expiresInSec = Number(resp.expires_in) || 3500;
+        tokenExpiresAt = Date.now() + expiresInSec * 1000;
+        finish();
+      };
+
+      client.error_callback = (err) => {
+        finish(new Error(err?.message || err?.type || 'Google sign-in popup was closed.'));
+      };
+
+      client.requestAccessToken({prompt});
+    });
+  })().finally(() => {
+    pendingTokenPromise = null;
   });
+
+  return pendingTokenPromise;
+}
+
+/**
+ * Interactive sign-in (or one-tap resume without re-asking for consent when previously granted).
+ */
+export async function connectGoogleDrive(options?: {forceAccountPicker?: boolean}): Promise<void> {
+  const prompt = options?.forceAccountPicker ? 'select_account' : '';
+  await requestToken(prompt);
+  const current = readSessionPref();
+  writeSessionPref({...current, connected: true});
+}
+
+/**
+ * Silently restores an in-memory Google Drive access token on page reload using the browser's
+ * existing Google session cookie. Never stores the raw access token in web storage.
+ */
+export async function trySilentDriveReconnect(): Promise<boolean> {
+  if (!isDriveConfigured() || !isDriveSessionRemembered()) {
+    return false;
+  }
+  if (isDriveConnected()) {
+    return true;
+  }
+  try {
+    await requestToken('none', 6500);
+    return accessToken !== null;
+  } catch {
+    // Keep the remembered connection flag intact so the user sees a one-click Resume button
+    // instead of appearing completely signed out after a reload.
+    return false;
+  }
 }
 
 export function disconnectGoogleDrive(): void {
   const tokenToRevoke = accessToken;
   accessToken = null;
+  tokenExpiresAt = 0;
   cachedFileId = null;
+  writeSessionPref({connected: false});
   if (tokenToRevoke && window.google?.accounts?.oauth2) {
     try {
       window.google.accounts.oauth2.revoke(tokenToRevoke);
@@ -142,17 +258,38 @@ export function disconnectGoogleDrive(): void {
   }
 }
 
-async function authorizedFetch(url: string, init: RequestInit = {}): Promise<Response> {
+async function authorizedFetch(
+  url: string,
+  init: RequestInit = {},
+  allowSilentRefresh = true
+): Promise<Response> {
+  // Proactively refresh shortly before token expiry so long writing sessions never drop out.
+  if (allowSilentRefresh && (!accessToken || Date.now() >= tokenExpiresAt - 60_000)) {
+    const refreshed = await trySilentDriveReconnect();
+    if (!refreshed && !accessToken) {
+      throw new Error('Your Google session expired. Click Resume Drive to continue syncing.');
+    }
+  }
+
   if (!accessToken) {
     throw new Error('Not signed in to Google Drive.');
   }
+
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${accessToken}`);
   const res = await fetch(url, {...init, headers});
+
   if (res.status === 401) {
     accessToken = null;
+    tokenExpiresAt = 0;
+    if (allowSilentRefresh) {
+      const refreshed = await trySilentDriveReconnect();
+      if (refreshed) {
+        return authorizedFetch(url, init, false);
+      }
+    }
     cachedFileId = null;
-    throw new Error('Your Google session expired. Please sign in again.');
+    throw new Error('Your Google session expired. Click Resume Drive to continue syncing.');
   }
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
@@ -224,5 +361,6 @@ export async function pushStateToDrive(state: CodexState): Promise<string> {
   if (typeof data.id === 'string') {
     cachedFileId = data.id;
   }
+  recordDriveSyncTime();
   return cachedFileId ?? '';
 }

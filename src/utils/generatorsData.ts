@@ -1,5 +1,32 @@
 import type {MarkovList, WorldEntry} from '../types.ts';
+import {
+  buildExpandedCharacterSparks,
+  buildExpandedFactionGenerator,
+  buildExpandedPlaceGenerator,
+  buildExpandedPlotTwists,
+  buildExpandedRelicGenerator,
+  buildExpandedScenePrompts,
+  buildExpandedSensoryBank,
+  buildExpandedWorldSparks,
+} from './expandedGeneratorBanks.ts';
 import {generateId} from './storage.ts';
+
+function mergeStringPools<T extends Record<string, string[]>>(base: T, extra: T): T {
+  const out = {} as T;
+  for (const key of Object.keys(base) as Array<keyof T>) {
+    out[key] = [...base[key], ...(extra[key] ?? [])] as T[keyof T];
+  }
+  return out;
+}
+
+const _EXPANDED_TWISTS = buildExpandedPlotTwists(504);
+const _EXPANDED_SENSORY = buildExpandedSensoryBank(64);
+const _EXPANDED_CHAR_SPARKS = buildExpandedCharacterSparks();
+const _EXPANDED_WORLD_SPARKS = buildExpandedWorldSparks();
+const _EXPANDED_PLACES = buildExpandedPlaceGenerator();
+const _EXPANDED_SCENES = buildExpandedScenePrompts(500);
+const _EXPANDED_FACTIONS = buildExpandedFactionGenerator();
+const _EXPANDED_RELICS = buildExpandedRelicGenerator();
 
 export const MARKOV_PRESET_LISTS: MarkovList[] = [
   {
@@ -1946,6 +1973,7 @@ export const PLOT_TWISTS: PlotTwistItem[] = [
   {category: 'Ending', text: 'The villain’s final journal entry turns out to be a recipe left for the people who rebuilt the tavern.'},
   {category: 'Ending', text: 'Nobody wins the throne—instead, the harbor guild leases the palace as a public library.'},
   {category: 'Ending', text: 'The heroes walk off the map entirely, leaving their names as a footnote in the next harbor’s almanac.'},
+  ..._EXPANDED_TWISTS,
 ];
 
 // Combinatorial clause pools (126 * 12 * 12 * 12 * 12 = 2,612,736+ combinations)
@@ -2126,6 +2154,10 @@ export const SENSORY_BANK: Record<SensoryEnv, SensoryBundle[]> = {
   ],
 };
 
+for (const env of Object.keys(SENSORY_BANK) as SensoryEnv[]) {
+  SENSORY_BANK[env] = [...SENSORY_BANK[env], ...(_EXPANDED_SENSORY[env] ?? [])];
+}
+
 // Combinatorial clause pools per sense (8 * 6^5 = 62,208+ base combos; with secondary modifiers -> 1,000,000+)
 const SENSE_MODIFIERS: Record<keyof SensoryBundle, string[]> = {
   sight: [
@@ -2169,16 +2201,6 @@ const SENSE_MODIFIERS: Record<keyof SensoryBundle, string[]> = {
     'catching on every seam',
   ],
 };
-
-function mulberry32(seed: number): () => number {
-  let t = seed >>> 0;
-  return () => {
-    t += 0x6d2b79f5;
-    let r = Math.imul(t ^ (t >>> 15), 1 | t);
-    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
-    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 export function generateSensoryBundle(env: SensoryEnv, seed: number): SensoryBundle {
   const rng = mulberry32(seed);
@@ -2243,39 +2265,11 @@ export interface ScenePromptItem {
   complication: string;
 }
 
-export interface WorldEntry {
-  id: string;
-  kind: WorldEntryKind;
-  name: string;
-  subtype: string;
-  rarity: WorldRarity;
-  origin: string;
-  summary: string;
-  properties: string;
-  costOrDrawback: string;
-  notes: string;
-  tags: string[];
-  color: string;
-  pinned: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
 // ---------------------------------------------------------------------------
-// 1. Seeded PRNG & Virtual 1,000,000-Element Proxy Helper
+// 1. Virtual 1,000,000-Element Proxy Helper (reuses mulberry32 above)
 // ---------------------------------------------------------------------------
 
-function mulberry32(seed: number): () => number {
-  let t = seed >>> 0;
-  return () => {
-    t += 0x6d2b79f5;
-    let r = Math.imul(t ^ (t >>> 15), 1 | t);
-    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
-    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function makeMillionProxy<T extends object>(
+function makeMillionProxy<T>(
   base: T[],
   synth: (index: number, seed: number) => T,
   targetLength = 1_000_000
@@ -2307,7 +2301,7 @@ const SPARK_TAGS = [
 // 2. CHARACTER_SPARKS (Expanded + 1M Virtual Views)
 // ---------------------------------------------------------------------------
 
-export const CHARACTER_SPARKS = {
+export const CHARACTER_SPARKS = mergeStringPools({
   goals: [
     'Clear the name of a disgraced parent without exposing the real culprit',
     'Smuggle a fragile artifact across three borders before the eclipse',
@@ -2364,7 +2358,7 @@ export const CHARACTER_SPARKS = {
     'Counts exits and stair treads aloud before ordering a drink',
     'Ties a fresh knot in their sash after every lie told in court',
   ],
-};
+}, _EXPANDED_CHAR_SPARKS);
 
 export const MILLION_CHARACTER_SPARKS = {
   goals: makeMillionProxy(CHARACTER_SPARKS.goals, (i, seed) => {
@@ -2393,7 +2387,7 @@ export const MILLION_CHARACTER_SPARKS = {
 // 3. WORLD_SPARKS (Expanded + 1M Virtual Views)
 // ---------------------------------------------------------------------------
 
-export const WORLD_SPARKS = {
+export const WORLD_SPARKS = mergeStringPools({
   customs: [
     'Guests must break a loaf with their left hand before naming their host.',
     'Debtors wear woven blue cord until a neighbor ties it loose in public.',
@@ -2444,7 +2438,7 @@ export const WORLD_SPARKS = {
     'Harbor gulls roosting inland on chimneys hours before a calm front breaks.',
     'Candle tallow hardening into crisp fern shapes on windless sills.',
   ],
-};
+}, _EXPANDED_WORLD_SPARKS);
 
 export const MILLION_WORLD_SPARKS = {
   customs: makeMillionProxy(WORLD_SPARKS.customs, (i, seed) => {
@@ -2473,7 +2467,7 @@ export const MILLION_WORLD_SPARKS = {
 // 4. PLACE_GENERATOR (Expanded + 1M Virtual Views)
 // ---------------------------------------------------------------------------
 
-export const PLACE_GENERATOR = {
+export const PLACE_GENERATOR = mergeStringPools({
   types: [
     'Cliffside harbor town built in stacked terraces',
     'Bridge-city spanning a wide misty canyon',
@@ -2546,7 +2540,7 @@ export const PLACE_GENERATOR = {
     'Local bells are ringing an hour early, and shutters are slamming shut up the hill.',
     'A festival auction is selling off a locked trunk pulled fresh from the river silt.',
   ],
-};
+}, _EXPANDED_PLACES);
 
 export const MILLION_PLACE_GENERATOR = {
   types: makeMillionProxy(PLACE_GENERATOR.types, (i, seed) => `${PLACE_GENERATOR.types[i % PLACE_GENERATOR.types.length]} (#${seed % 9973})`),
@@ -2642,6 +2636,7 @@ export const SCENE_PROMPTS: ScenePromptItem[] = [
     beat: 'Wedging a snapped hilt into the hinge seam as boots hammer closer.',
     complication: 'Smoke begins pouring upward from the cellar beneath their feet.',
   },
+  ..._EXPANDED_SCENES,
 ];
 
 export const MILLION_SCENE_PROMPTS: ScenePromptItem[] = makeMillionProxy(
@@ -2661,7 +2656,7 @@ export const MILLION_SCENE_PROMPTS: ScenePromptItem[] = makeMillionProxy(
 // 6. FACTION_GENERATOR & RELIC_GENERATOR (Expanded + 1M Virtual Views)
 // ---------------------------------------------------------------------------
 
-export const FACTION_GENERATOR = {
+export const FACTION_GENERATOR = mergeStringPools({
   archetypes: [
     'Archival guild controlling maps, deeds, and verified history',
     'Coastal smuggling ring disguised as a lighthouse repair charity',
@@ -2720,7 +2715,7 @@ export const FACTION_GENERATOR = {
     'All revenue funnels through one heavily taxed mountain customs house',
     'Bound by a strict code that enemies can easily exploit against them',
   ],
-};
+}, _EXPANDED_FACTIONS);
 
 export const MILLION_FACTION_GENERATOR = {
   archetypes: makeMillionProxy(FACTION_GENERATOR.archetypes, (i, seed) => `${FACTION_GENERATOR.archetypes[i % FACTION_GENERATOR.archetypes.length]} (${SPARK_TAGS[seed % SPARK_TAGS.length]})`),
@@ -2731,7 +2726,7 @@ export const MILLION_FACTION_GENERATOR = {
   weaknesses: makeMillionProxy(FACTION_GENERATOR.weaknesses, (i, seed) => `${FACTION_GENERATOR.weaknesses[i % FACTION_GENERATOR.weaknesses.length]} — ${SPARK_TAGS[seed % SPARK_TAGS.length]}`),
 };
 
-export const RELIC_GENERATOR = {
+export const RELIC_GENERATOR = mergeStringPools({
   forms: [
     'Tarnished brass pocket astrolabe with one crooked ring',
     'Bone-handled letter opener etched with hairline waves',
@@ -2792,7 +2787,7 @@ export const RELIC_GENERATOR = {
     'Won in a midnight dice game against a courier wearing no insignia',
     'Found sealed inside a brick wall during tavern chimney repairs',
   ],
-};
+}, _EXPANDED_RELICS);
 
 export const MILLION_RELIC_GENERATOR = {
   forms: makeMillionProxy(RELIC_GENERATOR.forms, (i, seed) => `${RELIC_GENERATOR.forms[i % RELIC_GENERATOR.forms.length]} (${SPARK_TAGS[seed % SPARK_TAGS.length]})`),
@@ -2806,8 +2801,6 @@ export const MILLION_RELIC_GENERATOR = {
 // ---------------------------------------------------------------------------
 // 7. WORLD ENTRIES (Curated Sample + 1M Virtual Array)
 // ---------------------------------------------------------------------------
-
-declare function generateId(prefix: string): string;
 
 const ENTRY_PREFIXES = ['Brine', 'Cinder', 'Hollow', 'Amber', 'Rime', 'Gale', 'Loom', 'Sable'];
 const ENTRY_NOUNS = ['fern', 'bell', 'glass', 'lantern', 'ward', 'reed', 'cairn', 'tide'];

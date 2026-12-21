@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Compass,
   Copy,
+  FileText,
   GitBranch,
   LayoutGrid,
   Link2,
@@ -12,12 +13,20 @@ import {
   Pin,
   Plus,
   Search,
+  Share2,
   Tags,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
-import type {CharacterProfile, CustomMetadataCategory, Timeline} from '../types.ts';
+import type {
+  CharacterProfile,
+  CustomMetadataCategory,
+  MindMap,
+  StoryMap,
+  Timeline,
+} from '../types.ts';
+import {stripHtml, type FlatNoteRef} from '../utils/storage.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
 
 type SortOption = 'updated' | 'name' | 'role';
@@ -28,6 +37,9 @@ interface CharacterDirectoryProps {
   characters: CharacterProfile[];
   customCategories: CustomMetadataCategory[];
   timelines: Timeline[];
+  notes?: FlatNoteRef[];
+  maps?: StoryMap[];
+  mindMaps?: MindMap[];
   selectedCharacterId: string | null;
   onSelectCharacter: (id: string | null) => void;
   onCreateCharacter: () => void;
@@ -37,6 +49,9 @@ interface CharacterDirectoryProps {
   onDeleteCharacter: (character: CharacterProfile) => void;
   onOpenCustomMetadata: () => void;
   onOpenTimelineEvent: (timelineId: string, eventId: string) => void;
+  onOpenNote?: (fileId: string) => void;
+  onOpenMap?: (mapId: string) => void;
+  onOpenMindMap?: (mindMapId: string) => void;
 }
 
 const ROLE_ORDER: Record<string, number> = {
@@ -54,6 +69,9 @@ export function CharacterDirectory({
   characters,
   customCategories,
   timelines,
+  notes = [],
+  maps = [],
+  mindMaps = [],
   selectedCharacterId,
   onSelectCharacter,
   onCreateCharacter,
@@ -63,6 +81,9 @@ export function CharacterDirectory({
   onDeleteCharacter,
   onOpenCustomMetadata,
   onOpenTimelineEvent,
+  onOpenNote,
+  onOpenMap,
+  onOpenMindMap,
 }: CharacterDirectoryProps) {
   const [query, setQuery] = useState('');
   const [selectedRole, setSelectedRole] = useState<string>('All');
@@ -185,6 +206,83 @@ export function CharacterDirectory({
     }
     return matches;
   }, [selectedCharacter, timelines]);
+
+  // Note mentions across chapters matching character name or alias on word boundaries
+  const noteAppearances = useMemo(() => {
+    if (!selectedCharacter || notes.length === 0) return [];
+    const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rawTerms = [selectedCharacter.name, selectedCharacter.alias ?? '']
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2);
+    if (rawTerms.length === 0) return [];
+    const uniqueTerms = Array.from(new Set(rawTerms.map((t) => t.toLowerCase())));
+    const regexes = uniqueTerms.map((term) => new RegExp(`\\b${escapeRegExp(term)}\\b`, 'gi'));
+
+    const matches: Array<{
+      fileId: string;
+      name: string;
+      folderPath: string;
+      mentions: number;
+    }> = [];
+
+    for (const ref of notes) {
+      const plain = stripHtml(ref.node.content || '');
+      if (!plain) continue;
+      let mentions = 0;
+      for (const rx of regexes) {
+        rx.lastIndex = 0;
+        const found = plain.match(rx);
+        if (found) mentions += found.length;
+      }
+      if (mentions > 0) {
+        matches.push({
+          fileId: ref.id,
+          name: ref.name,
+          folderPath: ref.folderPath,
+          mentions,
+        });
+      }
+    }
+    return matches.sort((a, b) => b.mentions - a.mentions);
+  }, [selectedCharacter, notes]);
+
+  // Story map appearances (tokens & journey paths)
+  const mapAppearances = useMemo(() => {
+    if (!selectedCharacter || maps.length === 0) return [];
+    const cid = selectedCharacter.id;
+    const matches: Array<{mapId: string; mapName: string; detail: string}> = [];
+    for (const mp of maps) {
+      const hasToken = (mp.tokens ?? []).some((t) => t.characterId === cid);
+      const pathNames = (mp.paths ?? [])
+        .filter((p) => (p.travelerIds ?? []).includes(cid) || p.characterId === cid)
+        .map((p) => p.name);
+      if (hasToken || pathNames.length > 0) {
+        const parts: string[] = [];
+        if (hasToken) parts.push('Map token');
+        if (pathNames.length > 0) parts.push(pathNames.join(', '));
+        matches.push({mapId: mp.id, mapName: mp.name, detail: parts.join(' · ')});
+      }
+    }
+    return matches;
+  }, [selectedCharacter, maps]);
+
+  // Mind map appearances (linked character nodes)
+  const mindMapAppearances = useMemo(() => {
+    if (!selectedCharacter || mindMaps.length === 0) return [];
+    const cid = selectedCharacter.id;
+    const matches: Array<{mindMapId: string; name: string; nodeLabel: string}> = [];
+    for (const mm of mindMaps) {
+      const matchedNodes = (mm.nodes ?? []).filter((n) => n.linkedCharacterId === cid);
+      if (matchedNodes.length > 0) {
+        matches.push({
+          mindMapId: mm.id,
+          name: mm.name,
+          nodeLabel: matchedNodes.map((n) => n.label).join(', '),
+        });
+      }
+    }
+    return matches;
+  }, [selectedCharacter, mindMaps]);
 
   // --- Selected Character Profile View ---
   if (selectedCharacter) {
@@ -540,17 +638,135 @@ export function CharacterDirectory({
                   )}
                 </div>
 
-                {/* Maps slot */}
-                <div className="flex items-start gap-2.5 rounded-xl bg-zinc-900/[0.035] px-3.5 py-3 dark:bg-white/[0.04]">
-                  <Compass className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                  <div>
-                    <div className="text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                {/* Live Story Maps */}
+                <div className="rounded-xl bg-zinc-900/[0.035] px-3.5 py-3 dark:bg-white/[0.04]">
+                  <div className="flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                    <Compass className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <span>
                       Maps
-                    </div>
-                    <p className="mt-1 text-[11.5px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-                      Linked map locations will appear here once maps are added.
-                    </p>
+                      {mapAppearances.length > 0 && (
+                        <span className="ml-1.5 tabular-nums text-zinc-500 dark:text-zinc-400">
+                          · {mapAppearances.length}
+                        </span>
+                      )}
+                    </span>
                   </div>
+                  {mapAppearances.length > 0 ? (
+                    <ul className="mt-2.5 space-y-1.5">
+                      {mapAppearances.map((item) => (
+                        <li key={item.mapId}>
+                          <button
+                            type="button"
+                            onClick={() => onOpenMap?.(item.mapId)}
+                            className="group flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-white/65 dark:hover:bg-white/[0.08]"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                                {item.mapName}
+                              </div>
+                              <div className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                                {item.detail}
+                              </div>
+                            </div>
+                            <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-zinc-700 dark:group-hover:text-zinc-200" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1 text-[11.5px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                      Place {selectedCharacter.name} as a token or journey traveler in Maps to track them here.
+                    </p>
+                  )}
+                </div>
+
+                {/* Live Note Mentions */}
+                <div className="rounded-xl bg-zinc-900/[0.035] px-3.5 py-3 dark:bg-white/[0.04]">
+                  <div className="flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-indigo-500 dark:text-indigo-400" />
+                    <span>
+                      Note mentions
+                      {noteAppearances.length > 0 && (
+                        <span className="ml-1.5 tabular-nums text-zinc-500 dark:text-zinc-400">
+                          · {noteAppearances.length}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  {noteAppearances.length > 0 ? (
+                    <ul className="mt-2.5 space-y-1.5">
+                      {noteAppearances.map((item) => (
+                        <li key={item.fileId}>
+                          <button
+                            type="button"
+                            onClick={() => onOpenNote?.(item.fileId)}
+                            className="group flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-white/65 dark:hover:bg-white/[0.08]"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                                {item.name}
+                              </div>
+                              <div className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                                {[
+                                  item.folderPath,
+                                  `${item.mentions} ${item.mentions === 1 ? 'mention' : 'mentions'}`,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            </div>
+                            <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-zinc-700 dark:group-hover:text-zinc-200" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1 text-[11.5px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                      Chapters that mention “{selectedCharacter.name}” will appear here automatically.
+                    </p>
+                  )}
+                </div>
+
+                {/* Live Mind Maps */}
+                <div className="rounded-xl bg-zinc-900/[0.035] px-3.5 py-3 dark:bg-white/[0.04]">
+                  <div className="flex items-center gap-2 text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                    <Share2 className="h-3.5 w-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                    <span>
+                      Mind maps
+                      {mindMapAppearances.length > 0 && (
+                        <span className="ml-1.5 tabular-nums text-zinc-500 dark:text-zinc-400">
+                          · {mindMapAppearances.length}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  {mindMapAppearances.length > 0 ? (
+                    <ul className="mt-2.5 space-y-1.5">
+                      {mindMapAppearances.map((item) => (
+                        <li key={item.mindMapId}>
+                          <button
+                            type="button"
+                            onClick={() => onOpenMindMap?.(item.mindMapId)}
+                            className="group flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-white/65 dark:hover:bg-white/[0.08]"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                                {item.name}
+                              </div>
+                              <div className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                                {item.nodeLabel}
+                              </div>
+                            </div>
+                            <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-zinc-400 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-zinc-700 dark:group-hover:text-zinc-200" />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1 text-[11.5px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                      Import {selectedCharacter.name} into a Mind Map to track their relationships here.
+                    </p>
+                  )}
                 </div>
               </div>
             </section>

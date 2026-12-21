@@ -117,6 +117,14 @@ function sanitizeProject(raw: Partial<Project>, index: number): Project {
     writingSessions: Array.isArray(raw.writingSessions)
       ? (raw.writingSessions as WritingSession[])
       : [],
+    ...(typeof raw.wordGoal === 'number' && Number.isFinite(raw.wordGoal) && raw.wordGoal > 0
+      ? {wordGoal: Math.round(raw.wordGoal)}
+      : {}),
+    ...(typeof raw.dailyWordGoal === 'number' &&
+    Number.isFinite(raw.dailyWordGoal) &&
+    raw.dailyWordGoal > 0
+      ? {dailyWordGoal: Math.round(raw.dailyWordGoal)}
+      : {}),
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : now,
   };

@@ -325,6 +325,34 @@ function validateNode(raw: unknown): CodexNode | null {
           )
         )
       : undefined;
+    const linkedWorldEntryIds = Array.isArray(candidate.linkedWorldEntryIds)
+      ? Array.from(
+          new Set(
+            candidate.linkedWorldEntryIds.filter(
+              (id): id is string => typeof id === 'string' && id.length > 0
+            )
+          )
+        )
+      : undefined;
+    const snapshots = Array.isArray(candidate.snapshots)
+      ? candidate.snapshots
+          .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+          .filter((s) => typeof s.id === 'string' && typeof s.content === 'string')
+          .slice(-30)
+          .map((s) => ({
+            id: s.id as string,
+            label:
+              typeof s.label === 'string' && s.label.trim()
+                ? s.label.trim().slice(0, 80)
+                : 'Snapshot',
+            content: sanitizeHtml(s.content as string),
+            words:
+              typeof s.words === 'number' && Number.isFinite(s.words)
+                ? Math.max(0, Math.round(s.words))
+                : 0,
+            createdAt: typeof s.createdAt === 'string' ? s.createdAt : new Date().toISOString(),
+          }))
+      : undefined;
     return {
       id: candidate.id,
       name: safeName,
@@ -332,6 +360,8 @@ function validateNode(raw: unknown): CodexNode | null {
       content: typeof candidate.content === 'string' ? sanitizeHtml(candidate.content) : '',
       comments,
       ...(linkedNoteIds && linkedNoteIds.length > 0 ? {linkedNoteIds} : {}),
+      ...(linkedWorldEntryIds && linkedWorldEntryIds.length > 0 ? {linkedWorldEntryIds} : {}),
+      ...(snapshots && snapshots.length > 0 ? {snapshots} : {}),
       updatedAt:
         typeof candidate.updatedAt === 'string' ? candidate.updatedAt : new Date().toISOString(),
     };
@@ -600,9 +630,12 @@ function validateMindMap(raw: unknown) {
           categoryId: typeof n.categoryId === 'string' ? n.categoryId : categories[0]?.id ?? 'cat-idea',
           x: typeof n.x === 'number' && Number.isFinite(n.x) ? n.x : 400,
           y: typeof n.y === 'number' && Number.isFinite(n.y) ? n.y : 260,
+          pinned: Boolean(n.pinned),
           linkedCharacterId: typeof n.linkedCharacterId === 'string' ? n.linkedCharacterId : undefined,
           linkedEventId: typeof n.linkedEventId === 'string' ? n.linkedEventId : undefined,
           linkedTimelineId: typeof n.linkedTimelineId === 'string' ? n.linkedTimelineId : undefined,
+          linkedWorldEntryId:
+            typeof n.linkedWorldEntryId === 'string' ? n.linkedWorldEntryId : undefined,
         }))
     : [];
   const edges = Array.isArray(m.edges)
@@ -657,6 +690,10 @@ function validateStoryMap(raw: unknown) {
           x: clampPct(l.x),
           y: clampPct(l.y),
           color: sanitizeColor(l.color),
+          linkedWorldEntryId:
+            typeof l.linkedWorldEntryId === 'string' && l.linkedWorldEntryId
+              ? l.linkedWorldEntryId
+              : undefined,
         }))
     : [];
   const tokens = Array.isArray(m.tokens)
@@ -950,6 +987,16 @@ function validateProject(raw: unknown): Project | null {
     savedIdeas,
     worldEntries,
     writingSessions,
+    ...(typeof candidate.wordGoal === 'number' &&
+    Number.isFinite(candidate.wordGoal) &&
+    candidate.wordGoal > 0
+      ? {wordGoal: Math.round(candidate.wordGoal)}
+      : {}),
+    ...(typeof candidate.dailyWordGoal === 'number' &&
+    Number.isFinite(candidate.dailyWordGoal) &&
+    candidate.dailyWordGoal > 0
+      ? {dailyWordGoal: Math.round(candidate.dailyWordGoal)}
+      : {}),
     createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : now,
     updatedAt: typeof candidate.updatedAt === 'string' ? candidate.updatedAt : now,
   };

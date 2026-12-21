@@ -33,6 +33,7 @@ import type {
   MapJourneyPoint,
   MapLocationPin,
   StoryMap,
+  WorldEntry,
 } from '../types.ts';
 import {MAP_PRESETS, type MapPreset} from '../utils/imagePresets.ts';
 import {generateId} from '../utils/storage.ts';
@@ -43,10 +44,12 @@ interface MapLibraryWorkspaceProps {
   maps: StoryMap[];
   activeMapId: string | null;
   characters: CharacterProfile[];
+  worldEntries?: WorldEntry[];
   onSelectMap: (id: string | null) => void;
   onChangeMaps: (next: StoryMap[]) => void;
   onDeleteMap: (map: StoryMap) => void;
   onOpenCharacter: (characterId: string) => void;
+  onOpenWorldEntry?: (entryId: string) => void;
   onAddEventToTimeline: (event: {
     title: string;
     dateLabel?: string;
@@ -926,10 +929,12 @@ export function MapLibraryWorkspace({
   maps,
   activeMapId,
   characters,
+  worldEntries = [],
   onSelectMap,
   onChangeMaps,
   onDeleteMap,
   onOpenCharacter,
+  onOpenWorldEntry,
   onAddEventToTimeline,
   onNotice,
 }: MapLibraryWorkspaceProps) {
@@ -2696,6 +2701,52 @@ export function MapLibraryWorkspace({
                 placeholder="Notes..."
                 className="glass-input w-full resize-none px-2.5 py-1.5 text-xs outline-none"
               />
+              {worldEntries.length > 0 && (
+                <div className="space-y-1">
+                  <label className="block text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">
+                    Linked World DB Entry
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={selectedLoc.linkedWorldEntryId ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value || undefined;
+                        updateMap((m) => ({
+                          ...m,
+                          locations: m.locations.map((l) =>
+                            l.id === selectedLoc.id ? {...l, linkedWorldEntryId: val} : l
+                          ),
+                        }));
+                      }}
+                      className="glass-input min-w-0 flex-1 px-2 py-1 text-[11px] outline-none"
+                    >
+                      <option value="">None</option>
+                      {[...worldEntries]
+                        .sort((a, b) => {
+                          if (a.kind === 'place' && b.kind !== 'place') return -1;
+                          if (b.kind === 'place' && a.kind !== 'place') return 1;
+                          return a.name.localeCompare(b.name);
+                        })
+                        .map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name} ({w.kind})
+                          </option>
+                        ))}
+                    </select>
+                    {selectedLoc.linkedWorldEntryId && onOpenWorldEntry && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenWorldEntry(selectedLoc.linkedWorldEntryId!)}
+                        title="Open in World DB"
+                        aria-label="Open linked World DB entry"
+                        className="glass-icon-btn h-7 w-7 shrink-0"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
               <div className="flex gap-1.5 pt-1">
                 <button
                   type="button"

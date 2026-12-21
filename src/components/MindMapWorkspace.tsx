@@ -2,7 +2,9 @@ import {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowRight,
   Crosshair,
+  Download,
   ExternalLink,
+  FlaskConical,
   GitBranch,
   GripVertical,
   Link2,
@@ -13,9 +15,11 @@ import {
   Pin,
   PinOff,
   Plus,
+  Redo2,
   Share2,
   Sparkles,
   Trash2,
+  Undo2,
   Users,
   X,
 } from 'lucide-react';
@@ -27,6 +31,7 @@ import type {
   MindMapEdgeStyle,
   MindMapNode,
   Timeline,
+  WorldEntry,
 } from '../types.ts';
 import {generateId} from '../utils/storage.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
@@ -36,12 +41,14 @@ interface MindMapWorkspaceProps {
   activeMindMapId: string | null;
   characters: CharacterProfile[];
   timelines: Timeline[];
+  worldEntries?: WorldEntry[];
   onSelectMindMap: (id: string) => void;
   onChangeMindMaps: (next: MindMap[]) => void;
   onCreateMindMap: (name: string) => void;
   onDeleteMindMap: (map: MindMap) => void;
   onOpenCharacter: (characterId: string) => void;
   onOpenTimelineEvent: (timelineId: string, eventId: string) => void;
+  onOpenWorldEntry?: (entryId: string) => void;
   onNotice: (text: string, tone?: 'info' | 'error') => void;
 }
 
@@ -1104,28 +1111,43 @@ const MindMapNodeCard = memo(function MindMapNodeCard({
   );
 });
 
+interface MindMapSnapshot {
+  nodes: MindMapNode[];
+  edges: MindMapEdge[];
+}
+
+const MAX_UNDO_HISTORY = 40;
+
 export function MindMapWorkspace({
   mindMaps,
   activeMindMapId,
   characters,
   timelines,
+  worldEntries = [],
   onSelectMindMap,
   onChangeMindMaps,
   onCreateMindMap,
   onDeleteMindMap,
   onOpenCharacter,
   onOpenTimelineEvent,
+  onOpenWorldEntry,
   onNotice,
 }: MindMapWorkspaceProps) {
   const [pan, setPan] = useState({x: 0, y: 0});
   const [zoom, setZoom] = useState(1);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedNodeIds, setSelectedNodeIds] = useState<string[]>([]);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [connectingFromId, setConnectingFromId] = useState<string | null>(null);
   const [cursorWorld, setCursorWorld] = useState<{x: number; y: number} | null>(null);
 
+  const [history, setHistory] = useState<{past: MindMapSnapshot[]; future: MindMapSnapshot[]}>({
+    past: [],
+    future: [],
+  });
+
   const [addMenuOpen, setAddMenuOpen] = useState(false);
-  const [addTab, setAddTab] = useState<'custom' | 'characters' | 'events'>('custom');
+  const [addTab, setAddTab] = useState<'custom' | 'characters' | 'events' | 'world'>('custom');
   const [newNodeLabel, setNewNodeLabel] = useState('');
   const [newNodeCategoryId, setNewNodeCategoryId] = useState('');
 
@@ -1140,7 +1162,7 @@ export function MindMapWorkspace({
 
   const [edgeStyleDefault, setEdgeStyleDefault] = useState<MindMapEdgeStyle>('solid');
   const [posOverrides, setPosOverrides] = useState<Record<string, Point2D> | null>(null);
-  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [draggingNodeIds, setDraggingNodeIds] = useState<string[]>([]);
   const [isArranging, setIsArranging] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
@@ -1154,14 +1176,13 @@ export function MindMapWorkspace({
     lastY: number;
   } | null>(null);
   const nodeDragRef = useRef<{
-    nodeId: string;
+    anchorId: string;
+    nodeIds: string[];
     startClientX: number;
     startClientY: number;
-    origX: number;
-    origY: number;
+    origPositions: Record<string, Point2D>;
     moved: boolean;
-    lastX: number;
-    lastY: number;
+    lastPositions: Record<string, Point2D>;
   } | null>(null);
   const suppressClickRef = useRef(false);
   const animRafRef = useRef<number | null>(null);
@@ -1173,6 +1194,8 @@ export function MindMapWorkspace({
   const panRef = useRef(pan);
   zoomRef.current = zoom;
   panRef.current = pan;
+  const selectedNodeIdsRef = useRef(selectedNodeIds);
+  selectedNodeIdsRef.current = selectedNodeIds;
 
   const activeMap = useMemo(
     () => mindMaps.find((m) => m.id === activeMindMapId) ?? mindMaps[0] ?? null,
@@ -1199,12 +1222,14 @@ export function MindMapWorkspace({
 
   useEffect(() => {
     setSelectedNodeId(null);
+    setSelectedNodeIds([]);
     setSelectedEdgeId(null);
     setConnectingFromId(null);
     setAddMenuOpen(false);
     setPosOverrides(null);
-    setDraggingNodeId(null);
+    setDraggingNodeIds([]);
     setIsArranging(false);
+    setHistory({past: [], future: []});
     if (animRafRef.current !== null) {
       cancelAnimationFrame(animRafRef.current);
       animRafRef.current = null;
@@ -1245,9 +1270,26 @@ export function MindMapWorkspace({
     }
   }, [activeMap, newNodeCategoryId]);
 
+  const selectSingleNode = useCallback((id: string | null) => {
+    setSelectedNodeId(id);
+    setSelectedNodeIds(id ? [id] : []);
+  }, []);
+
+  const cloneSnapshot = (map: MindMap): MindMapSnapshot => ({
+    nodes: structuredClone(map.nodes),
+    edges: structuredClone(map.edges),
+  });
+
   const updateMap = useCallback(
-    (updater: (m: MindMap) => MindMap) => {
+    (updater: (m: MindMap) => MindMap, recordHistory = false) => {
       if (!activeMap) return;
+      if (recordHistory) {
+        const snap = cloneSnapshot(activeMap);
+        setHistory((prev) => ({
+          past: [...prev.past.slice(-(MAX_UNDO_HISTORY - 1)), snap],
+          future: [],
+        }));
+      }
       const now = new Date().toISOString();
       onChangeMindMaps(
         mindMaps.map((m) => (m.id === activeMap.id ? {...updater(m), updatedAt: now} : m))
@@ -1256,6 +1298,81 @@ export function MindMapWorkspace({
     [activeMap, mindMaps, onChangeMindMaps]
   );
 
+  const handleUndo = useCallback(() => {
+    if (!activeMap || history.past.length === 0) return;
+    const prevSnap = history.past[history.past.length - 1];
+    const currentSnap = cloneSnapshot(activeMap);
+    setHistory((h) => ({
+      past: h.past.slice(0, -1),
+      future: [currentSnap, ...h.future.slice(0, MAX_UNDO_HISTORY - 1)],
+    }));
+    const now = new Date().toISOString();
+    onChangeMindMaps(
+      mindMaps.map((m) =>
+        m.id === activeMap.id
+          ? {...m, nodes: prevSnap.nodes, edges: prevSnap.edges, updatedAt: now}
+          : m
+      )
+    );
+    setSelectedNodeId(null);
+    setSelectedNodeIds([]);
+    setSelectedEdgeId(null);
+  }, [activeMap, history.past, mindMaps, onChangeMindMaps]);
+
+  const handleRedo = useCallback(() => {
+    if (!activeMap || history.future.length === 0) return;
+    const nextSnap = history.future[0];
+    const currentSnap = cloneSnapshot(activeMap);
+    setHistory((h) => ({
+      past: [...h.past.slice(-(MAX_UNDO_HISTORY - 1)), currentSnap],
+      future: h.future.slice(1),
+    }));
+    const now = new Date().toISOString();
+    onChangeMindMaps(
+      mindMaps.map((m) =>
+        m.id === activeMap.id
+          ? {...m, nodes: nextSnap.nodes, edges: nextSnap.edges, updatedAt: now}
+          : m
+      )
+    );
+    setSelectedNodeId(null);
+    setSelectedNodeIds([]);
+    setSelectedEdgeId(null);
+  }, [activeMap, history.future, mindMaps, onChangeMindMaps]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (history.past.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        if (history.future.length > 0) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo, history.past.length, history.future.length]);
+
+  const activeMapRef = useRef(activeMap);
+  activeMapRef.current = activeMap;
   const updateMapRef = useRef(updateMap);
   updateMapRef.current = updateMap;
 
@@ -1281,20 +1398,32 @@ export function MindMapWorkspace({
         if (!d.moved) {
           d.moved = true;
           suppressClickRef.current = true;
-          setDraggingNodeId(d.nodeId);
-          setSelectedNodeId(d.nodeId);
+          setDraggingNodeIds(d.nodeIds);
+          if (d.nodeIds.length === 1) {
+            setSelectedNodeId(d.anchorId);
+            setSelectedNodeIds([d.anchorId]);
+          } else {
+            setSelectedNodeId(null);
+            setSelectedNodeIds(d.nodeIds);
+          }
           setSelectedEdgeId(null);
           document.body.style.userSelect = 'none';
           document.body.style.cursor = 'grabbing';
         }
-        d.lastX = Math.round(d.origX + rawDx / zoomRef.current);
-        d.lastY = Math.round(d.origY + rawDy / zoomRef.current);
+        const worldDx = Math.round(rawDx / zoomRef.current);
+        const worldDy = Math.round(rawDy / zoomRef.current);
+        const nextPos: Record<string, Point2D> = {};
+        for (const id of d.nodeIds) {
+          const orig = d.origPositions[id];
+          if (orig) nextPos[id] = {x: orig.x + worldDx, y: orig.y + worldDy};
+        }
+        d.lastPositions = nextPos;
         if (dragRafRef.current === null) {
           dragRafRef.current = requestAnimationFrame(() => {
             dragRafRef.current = null;
             const active = nodeDragRef.current;
             if (active && active.moved) {
-              setPosOverrides({[active.nodeId]: {x: active.lastX, y: active.lastY}});
+              setPosOverrides(active.lastPositions);
             }
           });
         }
@@ -1339,13 +1468,18 @@ export function MindMapWorkspace({
       }
       const drag = nodeDragRef.current;
       if (drag && drag.moved) {
-        const {nodeId, lastX, lastY} = drag;
-        updateMapRef.current((m) => ({
-          ...m,
-          nodes: m.nodes.map((n) => (n.id === nodeId ? {...n, x: lastX, y: lastY} : n)),
-        }));
+        const {lastPositions} = drag;
+        updateMapRef.current(
+          (m) => ({
+            ...m,
+            nodes: m.nodes.map((n) =>
+              lastPositions[n.id] ? {...n, x: lastPositions[n.id].x, y: lastPositions[n.id].y} : n
+            ),
+          }),
+          true
+        );
         setPosOverrides(null);
-        setDraggingNodeId(null);
+        setDraggingNodeIds([]);
         setTimeout(() => {
           suppressClickRef.current = false;
         }, 0);
@@ -1393,21 +1527,40 @@ export function MindMapWorkspace({
       setIsArranging(false);
       setPosOverrides(null);
     }
-    const currentPos = posOverridesRef.current?.[node.id] ?? {x: node.x, y: node.y};
+
+    const currentSel = selectedNodeIdsRef.current;
+    const isPartOfMulti = currentSel.length > 1 && currentSel.includes(node.id) && !e.shiftKey;
+    const dragIds = isPartOfMulti ? currentSel : [node.id];
+    const mapNodes = activeMapRef.current?.nodes ?? [];
+    const origPositions: Record<string, Point2D> = {};
+    for (const id of dragIds) {
+      const target = mapNodes.find((n) => n.id === id);
+      if (target) {
+        origPositions[id] = posOverridesRef.current?.[id] ?? {x: target.x, y: target.y};
+      }
+    }
+    if (!origPositions[node.id]) {
+      origPositions[node.id] = posOverridesRef.current?.[node.id] ?? {x: node.x, y: node.y};
+    }
+
     nodeDragRef.current = {
-      nodeId: node.id,
+      anchorId: node.id,
+      nodeIds: dragIds,
       startClientX: e.clientX,
       startClientY: e.clientY,
-      origX: currentPos.x,
-      origY: currentPos.y,
+      origPositions,
       moved: immediate,
-      lastX: currentPos.x,
-      lastY: currentPos.y,
+      lastPositions: {...origPositions},
     };
     if (immediate) {
       suppressClickRef.current = true;
-      setDraggingNodeId(node.id);
-      setSelectedNodeId(node.id);
+      setDraggingNodeIds(dragIds);
+      if (dragIds.length === 1) {
+        setSelectedNodeId(node.id);
+        setSelectedNodeIds([node.id]);
+      } else {
+        setSelectedNodeId(null);
+      }
       setSelectedEdgeId(null);
       document.body.style.userSelect = 'none';
       document.body.style.cursor = 'grabbing';
@@ -1530,6 +1683,7 @@ export function MindMapWorkspace({
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if ((e.target as HTMLElement).closest('[data-mm-interactive]')) return;
     setSelectedNodeId(null);
+    setSelectedNodeIds([]);
     setSelectedEdgeId(null);
     if (connectingFromId) {
       setConnectingFromId(null);
@@ -1623,9 +1777,9 @@ export function MindMapWorkspace({
       x: pos.x,
       y: pos.y,
     };
-    updateMap((m) => ({...m, nodes: [...m.nodes, node]}));
+    updateMap((m) => ({...m, nodes: [...m.nodes, node]}), true);
     setNewNodeLabel('');
-    setSelectedNodeId(node.id);
+    selectSingleNode(node.id);
     setAddMenuOpen(false);
     onNotice(`Added "${label}" to mind map.`);
   };
@@ -1634,7 +1788,7 @@ export function MindMapWorkspace({
     if (!activeMap) return;
     const existing = activeMap.nodes.find((n) => n.linkedCharacterId === char.id);
     if (existing) {
-      setSelectedNodeId(existing.id);
+      selectSingleNode(existing.id);
       setAddMenuOpen(false);
       onNotice(`"${char.name}" is already on this map.`);
       return;
@@ -1652,8 +1806,8 @@ export function MindMapWorkspace({
       y: pos.y,
       linkedCharacterId: char.id,
     };
-    updateMap((m) => ({...m, nodes: [...m.nodes, node]}));
-    setSelectedNodeId(node.id);
+    updateMap((m) => ({...m, nodes: [...m.nodes, node]}), true);
+    selectSingleNode(node.id);
     setAddMenuOpen(false);
     onNotice(`Added "${char.name}" to mind map.`);
   };
@@ -1662,7 +1816,7 @@ export function MindMapWorkspace({
     if (!activeMap) return;
     const existing = activeMap.nodes.find((n) => n.linkedEventId === ev.id);
     if (existing) {
-      setSelectedNodeId(existing.id);
+      selectSingleNode(existing.id);
       setAddMenuOpen(false);
       onNotice(`"${ev.title}" is already on this map.`);
       return;
@@ -1681,10 +1835,43 @@ export function MindMapWorkspace({
       linkedEventId: ev.id,
       linkedTimelineId: timelineId,
     };
-    updateMap((m) => ({...m, nodes: [...m.nodes, node]}));
-    setSelectedNodeId(node.id);
+    updateMap((m) => ({...m, nodes: [...m.nodes, node]}), true);
+    selectSingleNode(node.id);
     setAddMenuOpen(false);
     onNotice(`Added "${ev.title}" to mind map.`);
+  };
+
+  const handleImportWorldEntry = (entry: WorldEntry) => {
+    if (!activeMap) return;
+    const existing = activeMap.nodes.find((n) => n.linkedWorldEntryId === entry.id);
+    if (existing) {
+      selectSingleNode(existing.id);
+      setAddMenuOpen(false);
+      onNotice(`"${entry.name}" is already on this map.`);
+      return;
+    }
+    const matchingCat =
+      activeMap.categories.find(
+        (c) =>
+          c.name.toLowerCase() === entry.kind.toLowerCase() ||
+          (entry.kind === 'place' && c.name.toLowerCase().includes('place')) ||
+          c.name.toLowerCase().includes('lore') ||
+          c.name.toLowerCase().includes('world')
+      ) ?? activeMap.categories[0];
+    const pos = nextNodePosition();
+    const node: MindMapNode = {
+      id: generateId('mmn'),
+      label: entry.name,
+      notes: entry.summary || '',
+      categoryId: matchingCat?.id ?? 'cat-idea',
+      x: pos.x,
+      y: pos.y,
+      linkedWorldEntryId: entry.id,
+    };
+    updateMap((m) => ({...m, nodes: [...m.nodes, node]}), true);
+    selectSingleNode(node.id);
+    setAddMenuOpen(false);
+    onNotice(`Added "${entry.name}" to mind map.`);
   };
 
   const handleConnectClick = useCallback((e: React.MouseEvent, nodeId: string) => {
@@ -1694,6 +1881,7 @@ export function MindMapWorkspace({
     if (!fromId) {
       setConnectingFromId(nodeId);
       setSelectedNodeId(null);
+      setSelectedNodeIds([]);
       setSelectedEdgeId(null);
       return;
     }
@@ -1723,7 +1911,7 @@ export function MindMapWorkspace({
       color: fromCat?.color ?? '#0071e3',
       label: '',
     };
-    updateMapRef.current((m) => ({...m, edges: [...m.edges, edge]}));
+    updateMapRef.current((m) => ({...m, edges: [...m.edges, edge]}), true);
     setConnectingFromId(null);
     setCursorWorld(null);
     setSelectedEdgeId(edge.id);
@@ -1739,21 +1927,65 @@ export function MindMapWorkspace({
       handleConnectClick(e, nodeId);
       return;
     }
-    setSelectedNodeId(nodeId);
+    if (e.shiftKey) {
+      setSelectedNodeIds((prev) => {
+        const exists = prev.includes(nodeId);
+        const next = exists ? prev.filter((id) => id !== nodeId) : [...prev, nodeId];
+        setSelectedNodeId(next.length === 1 ? next[0] : null);
+        return next;
+      });
+      setSelectedEdgeId(null);
+      return;
+    }
+    selectSingleNode(nodeId);
     setSelectedEdgeId(null);
-  }, [handleConnectClick]);
+  }, [handleConnectClick, selectSingleNode]);
 
   const handleTogglePin = useCallback((e: React.MouseEvent, nodeId: string) => {
     e.stopPropagation();
-    updateMapRef.current((m) => ({
-      ...m,
-      nodes: m.nodes.map((n) => (n.id === nodeId ? {...n, pinned: !n.pinned} : n)),
-    }));
+    updateMapRef.current(
+      (m) => ({
+        ...m,
+        nodes: m.nodes.map((n) => (n.id === nodeId ? {...n, pinned: !n.pinned} : n)),
+      }),
+      true
+    );
   }, []);
+
+  const handlePinSelected = (pin: boolean) => {
+    if (selectedNodeIds.length === 0) return;
+    const idSet = new Set(selectedNodeIds);
+    updateMap(
+      (m) => ({
+        ...m,
+        nodes: m.nodes.map((n) => (idSet.has(n.id) ? {...n, pinned: pin} : n)),
+      }),
+      true
+    );
+    onNotice(`${pin ? 'Pinned' : 'Unpinned'} ${selectedNodeIds.length} nodes.`);
+  };
+
+  const handleDeleteSelected = () => {
+    if (selectedNodeIds.length === 0) return;
+    const idSet = new Set(selectedNodeIds);
+    const count = idSet.size;
+    updateMap(
+      (m) => ({
+        ...m,
+        nodes: m.nodes.filter((n) => !idSet.has(n.id)),
+        edges: m.edges.filter((ed) => !idSet.has(ed.fromId) && !idSet.has(ed.toId)),
+      }),
+      true
+    );
+    setSelectedNodeId(null);
+    setSelectedNodeIds([]);
+    onNotice(`Deleted ${count} ${count === 1 ? 'node' : 'nodes'}.`);
+  };
 
   const handleSelectEdge = useCallback((edgeId: string) => {
     setSelectedEdgeId(edgeId);
     setSelectedNodeId(null);
+    setSelectedNodeIds([]);
   }, []);
 
   const handleArrangeLoose = () => {
@@ -1820,12 +2052,15 @@ export function MindMapWorkspace({
         animRafRef.current = null;
         setIsArranging(false);
         setPosOverrides(null);
-        updateMapRef.current((m) => ({
-          ...m,
-          nodes: m.nodes.map((n) =>
-            n.pinned || !targets[n.id] ? n : {...n, x: targets[n.id].x, y: targets[n.id].y}
-          ),
-        }));
+        updateMapRef.current(
+          (m) => ({
+            ...m,
+            nodes: m.nodes.map((n) =>
+              n.pinned || !targets[n.id] ? n : {...n, x: targets[n.id].x, y: targets[n.id].y}
+            ),
+          }),
+          true
+        );
         const pinnedCount = activeMap.nodes.length - looseCount;
         onNotice(
           pinnedCount > 0
@@ -1838,17 +2073,207 @@ export function MindMapWorkspace({
     animRafRef.current = requestAnimationFrame(step);
   };
 
+  const handleExportPng = () => {
+    if (!activeMap || activeMap.nodes.length === 0) {
+      onNotice('Add at least one node before exporting.', 'error');
+      return;
+    }
+
+    const posMap = new Map<string, Point2D>();
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const n of activeMap.nodes) {
+      posMap.set(n.id, {x: n.x, y: n.y});
+      minX = Math.min(minX, n.x - NODE_HALF_W);
+      maxX = Math.max(maxX, n.x + NODE_HALF_W);
+      minY = Math.min(minY, n.y - NODE_HALF_H);
+      maxY = Math.max(maxY, n.y + NODE_HALF_H);
+    }
+
+    const pad = 72;
+    const worldW = Math.max(240, maxX - minX + pad * 2);
+    const worldH = Math.max(180, maxY - minY + pad * 2);
+    const maxDim = 4096;
+    const scale = Math.min(2, maxDim / Math.max(worldW, worldH));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(worldW * scale);
+    canvas.height = Math.round(worldH * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      onNotice('Could not create export canvas.', 'error');
+      return;
+    }
+
+    const dark = document.documentElement.classList.contains('dark');
+    ctx.scale(scale, scale);
+
+    // Background + subtle dot grid
+    ctx.fillStyle = dark ? '#0f1116' : '#f7f8fb';
+    ctx.fillRect(0, 0, worldW, worldH);
+    ctx.fillStyle = dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)';
+    const gridStep = 28;
+    for (let gx = gridStep / 2; gx < worldW; gx += gridStep) {
+      for (let gy = gridStep / 2; gy < worldH; gy += gridStep) {
+        ctx.beginPath();
+        ctx.arc(gx, gy, 1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Translate world coordinates into padded canvas space
+    ctx.save();
+    ctx.translate(-minX + pad, -minY + pad);
+
+    const curves = computeAllEdgeCurves(activeMap.nodes, activeMap.edges, posMap);
+
+    // Edges
+    for (const edge of activeMap.edges) {
+      const geom = curves.get(edge.id);
+      if (!geom) continue;
+      ctx.save();
+      ctx.strokeStyle = edge.color;
+      ctx.lineWidth = edge.style === 'bold' ? 4 : 2.25;
+      ctx.lineCap = 'round';
+      if (edge.style === 'dashed') ctx.setLineDash([8, 6]);
+      else if (edge.style === 'dotted') ctx.setLineDash([2, 6]);
+      const path = new Path2D(geom.d);
+      ctx.stroke(path);
+      ctx.setLineDash([]);
+
+      if (edge.style === 'arrow') {
+        const matchEnd = geom.d.match(/([-\d.]+)\s+([-\d.]+)$/);
+        const matchPrev = geom.d.match(/[MQ]\s+([-\d.]+)\s+([-\d.]+)/);
+        if (matchEnd && matchPrev) {
+          const ex = Number(matchEnd[1]);
+          const ey = Number(matchEnd[2]);
+          const px = Number(matchPrev[1]);
+          const py = Number(matchPrev[2]);
+          const angle = Math.atan2(ey - py, ex - px);
+          ctx.fillStyle = edge.color;
+          ctx.beginPath();
+          ctx.moveTo(ex, ey);
+          ctx.lineTo(ex - Math.cos(angle - 0.4) * 10, ey - Math.sin(angle - 0.4) * 10);
+          ctx.lineTo(ex - Math.cos(angle + 0.4) * 10, ey - Math.sin(angle + 0.4) * 10);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+
+      if (edge.label) {
+        ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const tw = ctx.measureText(edge.label).width;
+        const pw = Math.max(48, tw + 20);
+        const ph = 20;
+        const rx = geom.labelX - pw / 2;
+        const ry = geom.labelY - ph / 2;
+        ctx.fillStyle = dark ? 'rgba(24,24,30,0.92)' : 'rgba(24,24,30,0.88)';
+        ctx.strokeStyle = edge.color;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(rx, ry, pw, ph, 10);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#f8fafc';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(edge.label, geom.labelX, geom.labelY + 0.5);
+      }
+      ctx.restore();
+    }
+
+    // Nodes
+    const drawNodeW = NODE_HALF_W * 2;
+    const drawNodeH = NODE_HALF_H * 2;
+    for (const node of activeMap.nodes) {
+      const cat = categoryMap.get(node.categoryId);
+      const color = cat?.color ?? '#0071e3';
+      const nx = node.x - NODE_HALF_W;
+      const ny = node.y - NODE_HALF_H;
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(15, 23, 42, 0.22)';
+      ctx.shadowBlur = 16;
+      ctx.shadowOffsetY = 6;
+      ctx.fillStyle = dark ? '#18181b' : '#ffffff';
+      ctx.strokeStyle = node.pinned ? '#f59e0b' : `${color}cc`;
+      ctx.lineWidth = node.pinned ? 2 : 1.5;
+      ctx.beginPath();
+      ctx.roundRect(nx, ny, drawNodeW, drawNodeH, 16);
+      ctx.fill();
+      ctx.shadowColor = 'transparent';
+      ctx.stroke();
+
+      // Category dot
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(nx + 20, node.y, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Label
+      ctx.fillStyle = dark ? '#f4f4f5' : '#18181b';
+      ctx.font = '600 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const maxTextW = drawNodeW - 50;
+      let text = node.label;
+      if (ctx.measureText(text).width > maxTextW) {
+        while (text.length > 1 && ctx.measureText(`${text}…`).width > maxTextW) {
+          text = text.slice(0, -1);
+        }
+        text = `${text}…`;
+      }
+      ctx.fillText(text, nx + 34, node.y + 0.5);
+
+      if (node.pinned) {
+        ctx.fillStyle = '#f59e0b';
+        ctx.beginPath();
+        ctx.arc(nx + drawNodeW - 14, node.y, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    ctx.restore();
+
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        onNotice('Failed to export PNG image.', 'error');
+        return;
+      }
+      const slug =
+        activeMap.name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '') || 'mind-map';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${slug}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      onNotice(`Exported "${slug}.png".`);
+    }, 'image/png');
+  };
+
   const handleDeleteNode = (nodeId: string) => {
-    updateMap((m) => ({
-      ...m,
-      nodes: m.nodes.filter((n) => n.id !== nodeId),
-      edges: m.edges.filter((ed) => ed.fromId !== nodeId && ed.toId !== nodeId),
-    }));
+    updateMap(
+      (m) => ({
+        ...m,
+        nodes: m.nodes.filter((n) => n.id !== nodeId),
+        edges: m.edges.filter((ed) => ed.fromId !== nodeId && ed.toId !== nodeId),
+      }),
+      true
+    );
     setSelectedNodeId(null);
+    setSelectedNodeIds((prev) => prev.filter((id) => id !== nodeId));
   };
 
   const handleDeleteEdge = (edgeId: string) => {
-    updateMap((m) => ({...m, edges: m.edges.filter((ed) => ed.id !== edgeId)}));
+    updateMap((m) => ({...m, edges: m.edges.filter((ed) => ed.id !== edgeId)}), true);
     setSelectedEdgeId(null);
   };
 
@@ -1981,6 +2406,29 @@ export function MindMapWorkspace({
 
           {/* Actions */}
           <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-0.5 rounded-full bg-zinc-900/[0.06] p-0.5 dark:bg-white/[0.08]">
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={history.past.length === 0}
+                title="Undo (Cmd/Ctrl+Z)"
+                aria-label="Undo"
+                className="glass-icon-btn h-6 w-6 disabled:opacity-35"
+              >
+                <Undo2 className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={history.future.length === 0}
+                title="Redo (Cmd/Ctrl+Shift+Z)"
+                aria-label="Redo"
+                className="glass-icon-btn h-6 w-6 disabled:opacity-35"
+              >
+                <Redo2 className="h-3 w-3" />
+              </button>
+            </div>
+
             <select
               value={edgeStyleDefault}
               onChange={(e) => setEdgeStyleDefault(e.target.value as MindMapEdgeStyle)}
@@ -2041,19 +2489,20 @@ export function MindMapWorkspace({
                   data-mm-interactive
                   className="absolute right-0 top-10 z-30 w-72 rounded-2xl border border-white/60 bg-white/92 p-3 shadow-[0_24px_56px_-16px_rgba(15,23,42,0.35)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
                 >
-                  <div className="mb-2.5 grid grid-cols-3 gap-1 rounded-xl bg-zinc-900/[0.06] p-1 dark:bg-white/[0.08]">
+                  <div className="mb-2.5 grid grid-cols-4 gap-1 rounded-xl bg-zinc-900/[0.06] p-1 dark:bg-white/[0.08]">
                     {(
                       [
                         {id: 'custom', label: 'Custom'},
                         {id: 'characters', label: 'Cast'},
                         {id: 'events', label: 'Events'},
+                        {id: 'world', label: 'World'},
                       ] as const
                     ).map((tab) => (
                       <button
                         key={tab.id}
                         type="button"
                         onClick={() => setAddTab(tab.id)}
-                        className={`rounded-lg py-1 text-[11.5px] font-medium transition-colors ${
+                        className={`rounded-lg py-1 text-[11px] font-medium transition-colors ${
                           addTab === tab.id
                             ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
                             : 'text-zinc-600 dark:text-zinc-300'
@@ -2123,7 +2572,7 @@ export function MindMapWorkspace({
                         ))
                       )}
                     </div>
-                  ) : (
+                  ) : addTab === 'events' ? (
                     <div className="max-h-56 space-y-1 overflow-y-auto">
                       {allTimelineEvents.length === 0 ? (
                         <p className="py-4 text-center text-xs text-zinc-500">
@@ -2152,6 +2601,35 @@ export function MindMapWorkspace({
                         ))
                       )}
                     </div>
+                  ) : (
+                    <div className="max-h-56 space-y-1 overflow-y-auto">
+                      {worldEntries.length === 0 ? (
+                        <p className="py-4 text-center text-xs text-zinc-500">
+                          No World DB entries yet.
+                        </p>
+                      ) : (
+                        worldEntries.map((entry) => (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            onClick={() => handleImportWorldEntry(entry)}
+                            className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-xs text-zinc-800 hover:bg-zinc-900/[0.06] dark:text-zinc-100 dark:hover:bg-white/[0.1]"
+                          >
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{backgroundColor: entry.color || '#2e6a50'}}
+                            />
+                            <span className="min-w-0 flex-1 truncate">
+                              <span className="block truncate font-medium">{entry.name}</span>
+                              <span className="block truncate text-[10px] capitalize text-zinc-500">
+                                {entry.kind}
+                                {entry.subtype ? ` · ${entry.subtype}` : ''}
+                              </span>
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
                   )}
                 </div>
               )}
@@ -2167,6 +2645,18 @@ export function MindMapWorkspace({
             >
               <Maximize2 className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Fit</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportPng}
+              disabled={activeMap.nodes.length === 0}
+              title="Export mind map as PNG image"
+              aria-label="Export mind map as PNG"
+              className="glass-btn px-2.5 py-1.5 text-xs font-medium disabled:opacity-45"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">PNG</span>
             </button>
 
             <div className="hidden items-center gap-0.5 rounded-full bg-zinc-900/[0.06] p-0.5 md:flex dark:bg-white/[0.08]">
@@ -2358,9 +2848,9 @@ export function MindMapWorkspace({
                 x={pos.x}
                 y={pos.y}
                 color={color}
-                isSelected={selectedNodeId === node.id}
+                isSelected={selectedNodeIds.includes(node.id)}
                 isSource={connectingFromId === node.id}
-                isDragging={draggingNodeId === node.id}
+                isDragging={draggingNodeIds.includes(node.id)}
                 linkedChar={linkedChar}
                 onStartDrag={startNodeDrag}
                 onBodyClick={handleNodeBodyClick}
@@ -2467,6 +2957,58 @@ export function MindMapWorkspace({
                   Open Event
                   <ExternalLink className="h-3 w-3 opacity-60" />
                 </button>
+              )}
+
+              {worldEntries.length > 0 && (
+                <div className="space-y-1.5">
+                  <label className="block text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">
+                    Linked World DB Entry
+                  </label>
+                  <select
+                    value={selectedNode.linkedWorldEntryId ?? ''}
+                    onChange={(e) =>
+                      updateMap(
+                        (m) => ({
+                          ...m,
+                          nodes: m.nodes.map((n) =>
+                            n.id === selectedNode.id
+                              ? {...n, linkedWorldEntryId: e.target.value || undefined}
+                              : n
+                          ),
+                        }),
+                        true
+                      )
+                    }
+                    className="glass-input w-full cursor-pointer px-2.5 py-1.5 text-xs text-zinc-900 outline-none dark:text-zinc-100"
+                  >
+                    <option
+                      value=""
+                      className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                    >
+                      None
+                    </option>
+                    {worldEntries.map((entry) => (
+                      <option
+                        key={entry.id}
+                        value={entry.id}
+                        className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                      >
+                        {entry.name} ({entry.kind})
+                      </option>
+                    ))}
+                  </select>
+                  {selectedNode.linkedWorldEntryId && onOpenWorldEntry && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenWorldEntry(selectedNode.linkedWorldEntryId!)}
+                      className="glass-btn w-full py-1.5 text-xs font-medium"
+                    >
+                      <FlaskConical className="h-3.5 w-3.5" />
+                      Open World Entry
+                      <ExternalLink className="h-3 w-3 opacity-60" />
+                    </button>
+                  )}
+                </div>
               )}
 
               <button
@@ -2610,6 +3152,51 @@ export function MindMapWorkspace({
                 Delete Line
               </button>
             </div>
+          </div>
+        )}
+
+        {/* Multi-Select Floating Bar */}
+        {selectedNodeIds.length > 1 && (
+          <div
+            data-mm-interactive
+            className="absolute bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/65 bg-white/92 px-3.5 py-1.5 text-xs font-medium text-zinc-900 shadow-[0_18px_40px_-14px_rgba(15,23,42,0.38)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/94 dark:text-zinc-50"
+          >
+            <span className="tabular-nums text-[#0058B8] dark:text-[#5AC8FA]">
+              {selectedNodeIds.length} selected
+            </span>
+            <span className="h-3.5 w-px bg-zinc-900/15 dark:bg-white/15" />
+            <button
+              type="button"
+              onClick={() => handlePinSelected(true)}
+              className="rounded-full px-2 py-0.5 text-[11px] hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.1]"
+            >
+              Pin
+            </button>
+            <button
+              type="button"
+              onClick={() => handlePinSelected(false)}
+              className="rounded-full px-2 py-0.5 text-[11px] hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.1]"
+            >
+              Unpin
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteSelected}
+              className="rounded-full px-2 py-0.5 text-[11px] text-red-600 hover:bg-red-500/12 dark:text-red-400"
+            >
+              Delete
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedNodeId(null);
+                setSelectedNodeIds([]);
+              }}
+              aria-label="Clear selection"
+              className="glass-icon-btn h-5 w-5"
+            >
+              <X className="h-3 w-3" />
+            </button>
           </div>
         )}
       </div>

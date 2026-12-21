@@ -1,4 +1,4 @@
-import {useMemo, useRef, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {
   FlaskConical,
   Gem,
@@ -20,6 +20,8 @@ import {PresetImagePicker} from './PresetImagePicker.tsx';
 
 interface WorldCodexWorkspaceProps {
   entries: WorldEntry[];
+  focusEntryId?: string | null;
+  onConsumeFocusEntry?: () => void;
   onChangeEntries: (next: WorldEntry[]) => void;
   onNotice: (text: string, tone?: 'info' | 'error') => void;
 }
@@ -59,6 +61,8 @@ const COLOR_SWATCHES = ['#2e6a50', '#0891b2', '#7c4a9c', '#b8761b', '#c2591e', '
 
 export function WorldCodexWorkspace({
   entries,
+  focusEntryId = null,
+  onConsumeFocusEntry,
   onChangeEntries,
   onNotice,
 }: WorldCodexWorkspaceProps) {
@@ -153,6 +157,16 @@ export function WorldCodexWorkspace({
     });
     setModalOpen(true);
   };
+
+  useEffect(() => {
+    if (!focusEntryId) return;
+    const match = entries.find((e) => e.id === focusEntryId);
+    if (match) {
+      setFilterKind('all');
+      openEdit(match);
+    }
+    onConsumeFocusEntry?.();
+  }, [focusEntryId, entries, onConsumeFocusEntry]);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();

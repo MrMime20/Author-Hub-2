@@ -166,6 +166,7 @@ export interface RichTextEditorActions {
   captureNoteLinkSelection: () => void;
   insertNoteLink: (targetNoteId: string, label: string) => void;
   getPlainText: () => string;
+  setContent: (html: string) => void;
 }
 
 interface RichTextEditorProps {
@@ -343,6 +344,14 @@ export function RichTextEditor({
         const editor = editorRef.current;
         if (!editor) return '';
         return editor.getContent({format: 'text'}) ?? '';
+      },
+      setContent: (html: string) => {
+        const editor = editorRef.current;
+        if (!editor) return;
+        const clean = sanitizeHtml(html);
+        editor.setContent(clean);
+        editor.undoManager.clear();
+        editor.setDirty(false);
       },
     };
     return () => {

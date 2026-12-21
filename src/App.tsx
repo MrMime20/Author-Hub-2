@@ -2,6 +2,7 @@ import {useEffect, useMemo, useRef, useState} from 'react';
 import {LiquidGlass} from 'apple-liquid-glass-webgl';
 import {
   ArrowLeft,
+  BookMarked,
   BookOpen,
   Dices,
   Download,
@@ -11,11 +12,13 @@ import {
   FolderPlus,
   Gauge,
   GitBranch,
+  History,
   Image as ImageIcon,
   Link2,
   Map as MapIcon,
   Maximize2,
   MessageSquare,
+  Minimize2,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -36,6 +39,7 @@ import {CharacterAvatar} from './components/CharacterAvatar.tsx';
 import {CharacterDirectory} from './components/CharacterDirectory.tsx';
 import {CharacterModal, type CharacterDraft} from './components/CharacterModal.tsx';
 import {CommentsPanel} from './components/CommentsPanel.tsx';
+import {CompileManuscriptModal} from './components/CompileManuscriptModal.tsx';
 import {ConfirmDialog} from './components/ConfirmDialog.tsx';
 import {CustomMetadataModal} from './components/CustomMetadataModal.tsx';
 import {Dashboard} from './components/Dashboard.tsx';
@@ -44,8 +48,10 @@ import {GeneratorsWorkspace, type GeneratorTab} from './components/GeneratorsWor
 import {LinkNoteModal} from './components/LinkNoteModal.tsx';
 import {MapLibraryWorkspace} from './components/MapLibraryWorkspace.tsx';
 import {MindMapWorkspace} from './components/MindMapWorkspace.tsx';
+import {NoteSnapshotsPanel} from './components/NoteSnapshotsPanel.tsx';
 import {ProjectCover} from './components/ProjectCover.tsx';
 import {ProjectModal, type ProjectDraft} from './components/ProjectModal.tsx';
+import {QuickSwitcherModal, type QuickJumpTarget} from './components/QuickSwitcherModal.tsx';
 import {
   RichTextEditor,
   type RichTextEditorActions,
@@ -72,6 +78,7 @@ import type {
   FolderNode,
   MarkovList,
   MindMap,
+  NoteSnapshot,
   Project,
   StoryMap,
   ThemeMode,
@@ -98,6 +105,7 @@ import {
   collectNotesWithPath,
   countCodexTotals,
   countPlainTextWords,
+  countProjectWords,
   countWordStats,
   createDefaultMindMap,
   createDefaultTimeline,
@@ -179,6 +187,11 @@ export default function App() {
   const [activeMapId, setActiveMapId] = useState<string | null>(null);
   const [generatorTab, setGeneratorTab] = useState<GeneratorTab>('markov');
   const [commentsOpen, setCommentsOpen] = useState(false);
+  const [snapshotsOpen, setSnapshotsOpen] = useState(false);
+  const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
+  const [compileModalOpen, setCompileModalOpen] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
+  const [focusWorldEntryId, setFocusWorldEntryId] = useState<string | null>(null);
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
   const [pendingCommentQuote, setPendingCommentQuote] = useState<string | null>(null);
   const [highlightedEventId, setHighlightedEventId] = useState<string | null>(null);
@@ -505,7 +518,7 @@ export default function App() {
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [sidebarOpen, activeProject]);
+  }, [sidebarOpen, focusMode, activeProject]);
 
   // Persist to localStorage automatically whenever state changes
   useEffect(() => {
@@ -622,6 +635,65 @@ export default function App() {
     [activeProject]
   );
 
+  const totalBookWords = useMemo(
+    () => (activeProject ? countProjectWords(activeProject.nodes) : 0),
+    [activeProject]
+  );
+
+  const isFocusActive = focusMode && workspaceSection === 'notes' && Boolean(activeFile);
+
+  // Global keyboard shortcuts: Cmd/Ctrl+K quick switcher, Cmd/Ctrl+Shift+F focus mode, Escape exits focus mode
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!activeProject) return;
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+      if (mod && key === 'k') {
+        e.preventDefault();
+        setQuickSwitcherOpen((prev) => !prev);
+        return;
+      }
+      if (mod && e.shiftKey && key === 'f') {
+        if (workspaceSection === 'notes' && activeFile) {
+          e.preventDefault();
+          setFocusMode((prev) => !prev);
+        }
+        return;
+      }
+      if (
+        e.key === 'Escape' &&
+        focusMode &&
+        !quickSwitcherOpen &&
+        !compileModalOpen &&
+        !linkNoteModalOpen &&
+        !wallpaperModalOpen &&
+        !customMetaOpen &&
+        !newTimelineModalOpen &&
+        !projectModal.open &&
+        !characterModal.open &&
+        !pendingConfirm
+      ) {
+        setFocusMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeProject,
+    workspaceSection,
+    activeFile,
+    focusMode,
+    quickSwitcherOpen,
+    compileModalOpen,
+    linkNoteModalOpen,
+    wallpaperModalOpen,
+    customMetaOpen,
+    newTimelineModalOpen,
+    projectModal.open,
+    characterModal.open,
+    pendingConfirm,
+  ]);
+
   const selectedCharacter = useMemo(
     () => activeCharacters.find((c) => c.id === selectedCharacterId) ?? null,
     [activeCharacters, selectedCharacterId]
@@ -651,6 +723,9 @@ export default function App() {
     setSelectedCharacterId(null);
     setHighlightedEventId(null);
     setCommentsOpen(false);
+    setSnapshotsOpen(false);
+    setFocusMode(false);
+    setFocusWorldEntryId(null);
     setActiveCommentId(null);
     setPendingCommentQuote(null);
     const targetProj = state.projects.find((p) => p.id === id);
@@ -683,6 +758,11 @@ export default function App() {
     setActiveMindMapId(null);
     setActiveMapId(null);
     setCommentsOpen(false);
+    setSnapshotsOpen(false);
+    setFocusMode(false);
+    setFocusWorldEntryId(null);
+    setQuickSwitcherOpen(false);
+    setCompileModalOpen(false);
     setActiveCommentId(null);
     setPendingCommentQuote(null);
     setState((prev) => ({
@@ -1428,6 +1508,152 @@ export default function App() {
     }));
   };
 
+  const handleOpenWorldEntry = (entryId: string) => {
+    setFocusWorldEntryId(entryId);
+    setWorkspaceSection('codex');
+  };
+
+  const handleAddNoteWorldEntry = (entry: WorldEntry) => {
+    if (!activeFile) return;
+    const now = new Date().toISOString();
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      nodes: updateNodeById(proj.nodes, activeFile.id, (node) => {
+        if (node.type !== 'file') return node;
+        const existing = node.linkedWorldEntryIds ?? [];
+        if (existing.includes(entry.id)) return node;
+        return {...node, linkedWorldEntryIds: [...existing, entry.id], updatedAt: now};
+      }),
+    }));
+    setNotice({text: `Linked "${entry.name}" to this note.`, tone: 'info'});
+  };
+
+  const handleRemoveNoteWorldEntry = (entryId: string) => {
+    if (!activeFile) return;
+    const now = new Date().toISOString();
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      nodes: updateNodeById(proj.nodes, activeFile.id, (node) => {
+        if (node.type !== 'file') return node;
+        return {
+          ...node,
+          linkedWorldEntryIds: (node.linkedWorldEntryIds ?? []).filter((id) => id !== entryId),
+          updatedAt: now,
+        };
+      }),
+    }));
+  };
+
+  const handleCreateSnapshot = (customLabel: string) => {
+    if (!activeFile) return;
+    const now = new Date().toISOString();
+    const content = activeFile.content;
+    const words = countWordStats(content).words;
+    const snapshot: NoteSnapshot = {
+      id: generateId('snap'),
+      label: customLabel || `Draft ${new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}`,
+      content,
+      words,
+      createdAt: now,
+    };
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      nodes: updateNodeById(proj.nodes, activeFile.id, (node) => {
+        if (node.type !== 'file') return node;
+        const prev = node.snapshots ?? [];
+        return {...node, snapshots: [snapshot, ...prev].slice(0, 30)};
+      }),
+    }));
+    setNotice({text: `Saved snapshot "${snapshot.label}".`, tone: 'info'});
+  };
+
+  const handleRestoreSnapshot = (snapshot: NoteSnapshot) => {
+    if (!activeFile) return;
+    const now = new Date().toISOString();
+    const currentContent = activeFile.content;
+    const safetySnap: NoteSnapshot = {
+      id: generateId('snap'),
+      label: 'Before restore',
+      content: currentContent,
+      words: countWordStats(currentContent).words,
+      createdAt: now,
+    };
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      nodes: updateNodeById(proj.nodes, activeFile.id, (node) => {
+        if (node.type !== 'file') return node;
+        const prev = node.snapshots ?? [];
+        const nextSnaps =
+          currentContent !== snapshot.content ? [safetySnap, ...prev].slice(0, 30) : prev;
+        return {...node, content: snapshot.content, snapshots: nextSnaps, updatedAt: now};
+      }),
+    }));
+    editorActionsRef.current?.setContent(snapshot.content);
+    setNotice({text: `Restored snapshot "${snapshot.label}".`, tone: 'info'});
+  };
+
+  const handleDeleteSnapshot = (snapshotId: string) => {
+    if (!activeFile) return;
+    const now = new Date().toISOString();
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      nodes: updateNodeById(proj.nodes, activeFile.id, (node) => {
+        if (node.type !== 'file') return node;
+        return {
+          ...node,
+          snapshots: (node.snapshots ?? []).filter((s) => s.id !== snapshotId),
+        };
+      }),
+    }));
+  };
+
+  const handleChangeWordGoals = (goals: {wordGoal?: number; dailyWordGoal?: number}) => {
+    const now = new Date().toISOString();
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      wordGoal: goals.wordGoal,
+      dailyWordGoal: goals.dailyWordGoal,
+    }));
+    setNotice({text: 'Word-count goals updated.', tone: 'info'});
+  };
+
+  const handleQuickJump = (target: QuickJumpTarget) => {
+    setFocusMode(false);
+    if (target.type === 'note') {
+      handleSelectFile(target.id);
+    } else if (target.type === 'character') {
+      setSelectedCharacterId(target.id);
+      setWorkspaceSection('characters');
+    } else if (target.type === 'world') {
+      handleOpenWorldEntry(target.id);
+    } else if (target.type === 'timeline') {
+      setActiveTimelineId(target.id);
+      setWorkspaceSection('timelines');
+    } else if (target.type === 'event') {
+      handleOpenTimelineEvent(target.timelineId, target.eventId);
+    } else if (target.type === 'mindmap') {
+      setActiveMindMapId(target.id);
+      setWorkspaceSection('mindmaps');
+    } else if (target.type === 'map') {
+      setActiveMapId(target.id);
+      setWorkspaceSection('maps');
+    }
+  };
+
+  const activeLinkedWorldEntries = useMemo(() => {
+    if (!activeFile) return [];
+    const byId = new Map(activeWorldEntries.map((e) => [e.id, e]));
+    return (activeFile.linkedWorldEntryIds ?? [])
+      .map((id) => byId.get(id))
+      .filter((e): e is WorldEntry => Boolean(e));
+  }, [activeFile, activeWorldEntries]);
+
   const updateActiveFileComments = (updater: (comments: DocumentComment[]) => DocumentComment[]) => {
     if (!activeFile) return;
     const now = new Date().toISOString();
@@ -1902,9 +2128,9 @@ export default function App() {
             {/* Smoothly collapsible sidebar shell */}
             <div
               className="sidebar-shell"
-              data-open={sidebarOpen ? 'true' : 'false'}
-              aria-hidden={!sidebarOpen}
-              inert={!sidebarOpen}
+              data-open={sidebarOpen && !isFocusActive ? 'true' : 'false'}
+              aria-hidden={!sidebarOpen || isFocusActive}
+              inert={!sidebarOpen || isFocusActive}
             >
               <aside
                 data-lg-surface
@@ -1995,44 +2221,55 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Search */}
+                {/* Search + Quick Jump trigger */}
                 <div className="shrink-0 px-3 pt-2.5">
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500 dark:text-zinc-400" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder={
-                        workspaceSection === 'notes'
-                          ? 'Search notes...'
-                          : workspaceSection === 'characters'
-                            ? 'Search characters...'
-                            : workspaceSection === 'timelines'
-                              ? 'Search timelines...'
-                              : workspaceSection === 'mindmaps'
-                                ? 'Search mind maps...'
-                                : workspaceSection === 'maps'
-                                  ? 'Search maps...'
-                                  : workspaceSection === 'generators'
-                                    ? 'Generators'
-                                    : workspaceSection === 'stats'
-                                      ? 'Search sessions...'
-                                      : 'Search world DB...'
-                      }
-                      aria-label="Search workspace"
-                      className="glass-input w-full py-1.5 pl-8 pr-7 text-xs text-zinc-900 placeholder:text-zinc-500 outline-none dark:text-zinc-100 dark:placeholder:text-zinc-400"
-                    />
-                    {searchQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setSearchQuery('')}
-                        aria-label="Clear search"
-                        className="glass-icon-btn absolute right-1.5 top-1/2 h-5 w-5 -translate-y-1/2"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    )}
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative min-w-0 flex-1">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500 dark:text-zinc-400" />
+                      <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder={
+                          workspaceSection === 'notes'
+                            ? 'Search notes...'
+                            : workspaceSection === 'characters'
+                              ? 'Search characters...'
+                              : workspaceSection === 'timelines'
+                                ? 'Search timelines...'
+                                : workspaceSection === 'mindmaps'
+                                  ? 'Search mind maps...'
+                                  : workspaceSection === 'maps'
+                                    ? 'Search maps...'
+                                    : workspaceSection === 'generators'
+                                      ? 'Generators'
+                                      : workspaceSection === 'stats'
+                                        ? 'Search sessions...'
+                                        : 'Search world DB...'
+                        }
+                        aria-label="Search workspace"
+                        className="glass-input w-full py-1.5 pl-8 pr-7 text-xs text-zinc-900 placeholder:text-zinc-500 outline-none dark:text-zinc-100 dark:placeholder:text-zinc-400"
+                      />
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setSearchQuery('')}
+                          aria-label="Clear search"
+                          className="glass-icon-btn absolute right-1.5 top-1/2 h-5 w-5 -translate-y-1/2"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setQuickSwitcherOpen(true)}
+                      title="Quick jump (Cmd/Ctrl+K)"
+                      aria-label="Open quick switcher"
+                      className="glass-btn h-8 shrink-0 px-2 text-[10.5px] font-medium text-zinc-600 dark:text-zinc-300"
+                    >
+                      ⌘K
+                    </button>
                   </div>
                 </div>
 
@@ -2442,7 +2679,11 @@ export default function App() {
                         <ul className="space-y-0.5">
                           {filteredSidebarWorldEntries.map((entry) => (
                             <li key={entry.id}>
-                              <div className="tree-row flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[13px] text-zinc-800/90 dark:text-zinc-200/90">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenWorldEntry(entry.id)}
+                                className="tree-row flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[13px] text-zinc-800/90 dark:text-zinc-200/90"
+                              >
                                 <span
                                   className="h-2.5 w-2.5 shrink-0 rounded-full"
                                   style={{backgroundColor: entry.color || '#2e6a50'}}
@@ -2451,7 +2692,7 @@ export default function App() {
                                 <span className="shrink-0 text-[10.5px] capitalize text-zinc-500 dark:text-zinc-400">
                                   {entry.kind}
                                 </span>
-                              </div>
+                              </button>
                             </li>
                           ))}
                         </ul>
@@ -2553,6 +2794,7 @@ export default function App() {
             {/* Main workspace column smoothly expands as sidebar collapses */}
             <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
               {/* Floating Liquid Glass Header Capsule */}
+              {!isFocusActive && (
               <header
                 data-lg-surface
                 className="glass-panel glass-panel-pill animate-glass-panel flex h-14 min-w-0 shrink-0 items-center overflow-hidden px-5"
@@ -2714,7 +2956,49 @@ export default function App() {
                       {activeFile && (
                         <button
                           type="button"
-                          onClick={() => setCommentsOpen((prev) => !prev)}
+                          onClick={() => {
+                            setSnapshotsOpen((prev) => !prev);
+                            setCommentsOpen(false);
+                          }}
+                          title="Version snapshots"
+                          aria-label="Toggle version snapshots"
+                          className={`glass-btn px-2 py-1 text-[11px] font-medium ${
+                            snapshotsOpen ? '!border-[#007AFF]/60 !text-[#0058B8] dark:!text-[#5AC8FA]' : ''
+                          }`}
+                        >
+                          <History className="h-3 w-3" />
+                        </button>
+                      )}
+                      {activeFile && (
+                        <button
+                          type="button"
+                          onClick={() => setCompileModalOpen(true)}
+                          title="Compile manuscript (PDF, HTML, Markdown)"
+                          aria-label="Compile manuscript"
+                          className="glass-btn px-2.5 py-1 text-[11px] font-medium"
+                        >
+                          <BookMarked className="h-3 w-3" />
+                          <span className="hidden lg:inline">Compile</span>
+                        </button>
+                      )}
+                      {activeFile && (
+                        <button
+                          type="button"
+                          onClick={() => setFocusMode(true)}
+                          title="Distraction-free focus mode (Cmd/Ctrl+Shift+F)"
+                          aria-label="Enter focus mode"
+                          className="glass-btn px-2 py-1 text-[11px] font-medium"
+                        >
+                          <Minimize2 className="h-3 w-3" />
+                        </button>
+                      )}
+                      {activeFile && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCommentsOpen((prev) => !prev);
+                            setSnapshotsOpen(false);
+                          }}
                           title={commentsOpen ? 'Hide comments' : 'Show comments'}
                           aria-label={commentsOpen ? 'Hide comments' : 'Show comments'}
                           className={`glass-btn px-2.5 py-1 text-[11px] font-medium tabular-nums ${
@@ -2839,6 +3123,37 @@ export default function App() {
                   </>
                 )}
               </header>
+              )}
+
+              {/* Floating Focus Mode Exit Pill */}
+              {isFocusActive && (
+                <div className="fixed right-5 top-4 z-30 flex items-center gap-2 rounded-full border border-white/60 bg-white/80 px-3 py-1.5 text-xs font-medium text-zinc-800 shadow-[0_14px_34px_-12px_rgba(15,23,42,0.3)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/80 dark:text-zinc-100">
+                  <span className="max-w-[160px] truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                    {activeFile?.name}
+                  </span>
+                  {wpmSession && wpmLiveSummary && (
+                    <>
+                      <span className="h-3 w-px bg-zinc-900/15 dark:bg-white/15" />
+                      <span className="tabular-nums text-[11px] text-[#0058B8] dark:text-[#5AC8FA]">
+                        {wpmSession.status === 'waiting'
+                          ? 'Start typing…'
+                          : wpmSession.activeMs >= WPM_MIN_ACTIVE_MS_FOR_DISPLAY
+                            ? `${wpmLiveSummary.wpm.toFixed(0)} WPM`
+                            : '— WPM'}
+                      </span>
+                    </>
+                  )}
+                  <span className="h-3 w-px bg-zinc-900/15 dark:bg-white/15" />
+                  <button
+                    type="button"
+                    onClick={() => setFocusMode(false)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium hover:text-[#0058B8] dark:hover:text-[#5AC8FA]"
+                  >
+                    <Maximize2 className="h-3 w-3" />
+                    Exit Focus
+                  </button>
+                </div>
+              )}
 
               {/* Main Glass Stage */}
               <section
@@ -2862,7 +3177,10 @@ export default function App() {
                           onChange={handleContentChange}
                           onSaveNow={handleSaveNow}
                         />
-                        {(activeOutgoingNoteLinks.length > 0 || activeBacklinks.length > 0) && (
+                        {!isFocusActive &&
+                          (activeOutgoingNoteLinks.length > 0 ||
+                            activeBacklinks.length > 0 ||
+                            activeLinkedWorldEntries.length > 0) && (
                           <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-zinc-900/10 bg-white/45 px-4 py-2 text-[11px] backdrop-blur-md dark:border-white/10 dark:bg-zinc-950/35">
                             {activeOutgoingNoteLinks.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5">
@@ -2899,6 +3217,37 @@ export default function App() {
                                 ))}
                               </div>
                             )}
+                            {activeLinkedWorldEntries.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                                  World
+                                </span>
+                                {activeLinkedWorldEntries.map((entry) => (
+                                  <span
+                                    key={`world-${entry.id}`}
+                                    className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 pl-2 pr-1 py-0.5 text-[11px] font-medium text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-200"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenWorldEntry(entry.id)}
+                                      className="inline-flex items-center gap-1 hover:underline"
+                                      title={`Open ${entry.name} (${entry.kind})`}
+                                    >
+                                      <FlaskConical className="h-3 w-3 shrink-0" />
+                                      <span className="max-w-[160px] truncate">{entry.name}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveNoteWorldEntry(entry.id)}
+                                      aria-label={`Unlink ${entry.name}`}
+                                      className="rounded-full p-0.5 hover:bg-black/10 dark:hover:bg-white/15"
+                                    >
+                                      <X className="h-2.5 w-2.5" />
+                                    </button>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                             {activeBacklinks.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
@@ -2929,7 +3278,7 @@ export default function App() {
                           </div>
                         )}
                       </div>
-                      {commentsOpen && (
+                      {!isFocusActive && commentsOpen && (
                         <CommentsPanel
                           comments={activeFileComments}
                           activeCommentId={activeCommentId}
@@ -2942,6 +3291,17 @@ export default function App() {
                           onDeleteComment={handleDeleteComment}
                           onRequestStartComment={handleStartComment}
                           onClose={() => setCommentsOpen(false)}
+                        />
+                      )}
+                      {!isFocusActive && snapshotsOpen && (
+                        <NoteSnapshotsPanel
+                          noteName={activeFile.name}
+                          currentWords={countWordStats(activeFile.content).words}
+                          snapshots={activeFile.snapshots ?? []}
+                          onCreateSnapshot={handleCreateSnapshot}
+                          onRestoreSnapshot={handleRestoreSnapshot}
+                          onDeleteSnapshot={handleDeleteSnapshot}
+                          onClose={() => setSnapshotsOpen(false)}
                         />
                       )}
                     </div>
@@ -2976,6 +3336,9 @@ export default function App() {
                     characters={activeCharacters}
                     customCategories={activeCustomCategories}
                     timelines={activeTimelines}
+                    notes={allBookNotes}
+                    maps={activeMaps}
+                    mindMaps={activeMindMaps}
                     selectedCharacterId={selectedCharacterId}
                     onSelectCharacter={setSelectedCharacterId}
                     onCreateCharacter={() =>
@@ -2989,6 +3352,15 @@ export default function App() {
                     onDeleteCharacter={handleRequestDeleteCharacter}
                     onOpenCustomMetadata={() => setCustomMetaOpen(true)}
                     onOpenTimelineEvent={handleOpenTimelineEvent}
+                    onOpenNote={handleSelectFile}
+                    onOpenMap={(mapId) => {
+                      setActiveMapId(mapId);
+                      setWorkspaceSection('maps');
+                    }}
+                    onOpenMindMap={(mindMapId) => {
+                      setActiveMindMapId(mindMapId);
+                      setWorkspaceSection('mindmaps');
+                    }}
                   />
                 ) : workspaceSection === 'timelines' ? (
                   <TimelineWorkspace
@@ -3012,12 +3384,14 @@ export default function App() {
                     activeMindMapId={activeMindMap?.id ?? null}
                     characters={activeCharacters}
                     timelines={activeTimelines}
+                    worldEntries={activeWorldEntries}
                     onSelectMindMap={setActiveMindMapId}
                     onChangeMindMaps={handleChangeMindMaps}
                     onCreateMindMap={handleCreateMindMap}
                     onDeleteMindMap={handleRequestDeleteMindMap}
                     onOpenCharacter={handleOpenCharacterFromTimeline}
                     onOpenTimelineEvent={handleOpenTimelineEvent}
+                    onOpenWorldEntry={handleOpenWorldEntry}
                     onNotice={(text, tone = 'info') => setNotice({text, tone})}
                   />
                 ) : workspaceSection === 'maps' ? (
@@ -3025,10 +3399,12 @@ export default function App() {
                     maps={activeMaps}
                     activeMapId={activeMap?.id ?? null}
                     characters={activeCharacters}
+                    worldEntries={activeWorldEntries}
                     onSelectMap={setActiveMapId}
                     onChangeMaps={handleChangeMaps}
                     onDeleteMap={handleRequestDeleteMap}
                     onOpenCharacter={handleOpenCharacterFromTimeline}
+                    onOpenWorldEntry={handleOpenWorldEntry}
                     onAddEventToTimeline={handleAddEventFromMap}
                     onNotice={(text, tone = 'info') => setNotice({text, tone})}
                   />
@@ -3047,6 +3423,10 @@ export default function App() {
                   <WritingStatsWorkspace
                     sessions={activeWritingSessions}
                     searchQuery={searchQuery}
+                    totalBookWords={totalBookWords}
+                    wordGoal={activeProject.wordGoal}
+                    dailyWordGoal={activeProject.dailyWordGoal}
+                    onChangeGoals={handleChangeWordGoals}
                     activeSessionSummary={wpmLiveSummary}
                     onOpenNote={handleOpenNoteFromStats}
                     onDeleteSession={handleDeleteWritingSession}
@@ -3056,6 +3436,8 @@ export default function App() {
                 ) : (
                   <WorldCodexWorkspace
                     entries={activeWorldEntries}
+                    focusEntryId={focusWorldEntryId}
+                    onConsumeFocusEntry={() => setFocusWorldEntryId(null)}
                     onChangeEntries={handleChangeWorldEntries}
                     onNotice={(text, tone = 'info') => setNotice({text, tone})}
                   />
@@ -3119,16 +3501,46 @@ export default function App() {
         onError={(text) => setNotice({text, tone: 'error'})}
       />
 
-      {/* Link Note to Another Note Modal */}
+      {/* Link Note to Another Note or World DB Entry Modal */}
       {activeFile && (
         <LinkNoteModal
           open={linkNoteModalOpen}
           notes={allBookNotes}
           activeNoteId={activeFile.id}
           existingLinkedIds={activeOutgoingNoteLinks.map((x) => x.ref.id)}
+          worldEntries={activeWorldEntries}
+          existingLinkedWorldIds={activeFile.linkedWorldEntryIds ?? []}
           onInsertInline={handleInsertInlineNoteLink}
           onAddRelated={handleAddRelatedNoteLink}
+          onAddWorldEntry={handleAddNoteWorldEntry}
           onClose={() => setLinkNoteModalOpen(false)}
+        />
+      )}
+
+      {/* Global Cmd/Ctrl+K Quick Switcher */}
+      {activeProject && (
+        <QuickSwitcherModal
+          open={quickSwitcherOpen}
+          notes={allBookNotes}
+          characters={activeCharacters}
+          worldEntries={activeWorldEntries}
+          timelines={activeTimelines}
+          mindMaps={activeMindMaps}
+          maps={activeMaps}
+          onJump={handleQuickJump}
+          onClose={() => setQuickSwitcherOpen(false)}
+        />
+      )}
+
+      {/* Compile Manuscript Modal */}
+      {activeProject && (
+        <CompileManuscriptModal
+          open={compileModalOpen}
+          projectTitle={activeProject.title}
+          projectSubtitle={activeProject.subtitle}
+          nodes={activeProject.nodes}
+          onClose={() => setCompileModalOpen(false)}
+          onNotice={(text, tone = 'info') => setNotice({text, tone})}
         />
       )}
 

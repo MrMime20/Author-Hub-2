@@ -1,20 +1,28 @@
 import {useMemo, useState} from 'react';
 import {
   ArrowUpRight,
+  Check,
   Clock,
   FileText,
   Flame,
   Gauge,
+  Pencil,
   PenLine,
   Play,
+  Target,
   Trash2,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import type {WritingSession} from '../types.ts';
 
 interface WritingStatsWorkspaceProps {
   sessions: WritingSession[];
   searchQuery?: string;
+  totalBookWords?: number;
+  wordGoal?: number;
+  dailyWordGoal?: number;
+  onChangeGoals?: (goals: {wordGoal?: number; dailyWordGoal?: number}) => void;
   activeSessionSummary?: {
     fileName: string;
     elapsedSec: number;
@@ -55,6 +63,10 @@ export function formatClockTimer(totalSec: number): string {
 export function WritingStatsWorkspace({
   sessions,
   searchQuery = '',
+  totalBookWords = 0,
+  wordGoal,
+  dailyWordGoal,
+  onChangeGoals,
   activeSessionSummary,
   onOpenNote,
   onDeleteSession,
@@ -62,6 +74,57 @@ export function WritingStatsWorkspace({
   onStartTracking,
 }: WritingStatsWorkspaceProps) {
   const [chapterSort, setChapterSort] = useState<ChapterSortKey>('wpm');
+  const [editingGoals, setEditingGoals] = useState(false);
+  const [bookGoalDraft, setBookGoalDraft] = useState('');
+  const [dailyGoalDraft, setDailyGoalDraft] = useState('');
+
+  const {todayWords, streakDays} = useMemo(() => {
+    const dayTotals = new Map<string, number>();
+    const toLocalKey = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+    for (const s of sessions) {
+      const dt = new Date(s.endedAt);
+      if (Number.isNaN(dt.getTime())) continue;
+      const key = toLocalKey(dt);
+      dayTotals.set(key, (dayTotals.get(key) ?? 0) + s.wordsWritten);
+    }
+
+    const now = new Date();
+    const todayKey = toLocalKey(now);
+    const todayNet = dayTotals.get(todayKey) ?? 0;
+
+    // Count consecutive local calendar days with positive tracked words ending today or yesterday
+    let streak = 0;
+    const cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if ((dayTotals.get(toLocalKey(cursor)) ?? 0) <= 0) {
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    while ((dayTotals.get(toLocalKey(cursor)) ?? 0) > 0) {
+      streak += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+
+    return {todayWords: Math.max(0, todayNet), streakDays: streak};
+  }, [sessions]);
+
+  const startEditGoals = () => {
+    setBookGoalDraft(wordGoal ? String(wordGoal) : '');
+    setDailyGoalDraft(dailyWordGoal ? String(dailyWordGoal) : '');
+    setEditingGoals(true);
+  };
+
+  const handleSaveGoals = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedBook = Number(bookGoalDraft.replace(/,/g, '').trim());
+    const parsedDaily = Number(dailyGoalDraft.replace(/,/g, '').trim());
+    onChangeGoals?.({
+      wordGoal: Number.isFinite(parsedBook) && parsedBook > 0 ? Math.round(parsedBook) : undefined,
+      dailyWordGoal:
+        Number.isFinite(parsedDaily) && parsedDaily > 0 ? Math.round(parsedDaily) : undefined,
+    });
+    setEditingGoals(false);
+  };
 
   const overall = useMemo(() => {
     const totalSec = sessions.reduce((acc, s) => acc + Math.max(0, s.durationSec), 0);
@@ -163,33 +226,162 @@ export function WritingStatsWorkspace({
     return sorted.filter((s) => s.fileName.toLowerCase().includes(q));
   }, [sessions, searchQuery]);
 
-  if (sessions.length === 0 && !activeSessionSummary) {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center p-8 text-center">
-        <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#007AFF]/12 text-[#0058B8] dark:bg-[#0A84FF]/20 dark:text-[#5AC8FA]">
-          <Gauge className="h-7 w-7" />
+  const bookPct =
+    wordGoal && wordGoal > 0 ? Math.min(100, Math.round((totalBookWords / wordGoal) * 100)) : 0;
+  const dailyPct =
+    dailyWordGoal && dailyWordGoal > 0
+      ? Math.min(100, Math.round((todayWords / dailyWordGoal) * 100))
+      : 0;
+
+  const goalsSection = (
+    <div className="mb-5 rounded-2xl border border-zinc-900/8 bg-white/60 p-4 backdrop-blur-md dark:border-white/10 dark:bg-white/[0.06]">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Target className="h-4 w-4 text-[#007AFF] dark:text-[#5AC8FA]" />
+          <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+            Word-Count Targets
+          </h3>
+          {streakDays > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium tabular-nums text-amber-700 dark:bg-amber-400/18 dark:text-amber-300">
+              <Flame className="h-3 w-3" />
+              {streakDays}d streak
+            </span>
+          )}
         </div>
-        <h3
-          className="text-lg font-semibold text-zinc-900 dark:text-zinc-50"
-          style={{fontFamily: 'var(--font-display)'}}
-        >
-          No writing sessions yet
-        </h3>
-        <p className="mt-1.5 max-w-md text-sm leading-relaxed text-zinc-600 dark:text-zinc-300/80">
-          Open any note and click the <span className="font-medium">WPM</span> button in the top
-          bar to track your speed. Pause anytime, stop to save, and your chapter averages will build
-          up right here.
-        </p>
-        {onStartTracking && (
+        {onChangeGoals && !editingGoals && (
           <button
             type="button"
-            onClick={onStartTracking}
-            className="glass-btn-primary mt-5 flex items-center gap-1.5 px-4 py-2 text-xs font-medium"
+            onClick={startEditGoals}
+            className="glass-btn px-2.5 py-1 text-[11px] font-medium"
           >
-            <Play className="h-3.5 w-3.5" />
-            Go to Notes & Start Tracking
+            <Pencil className="h-3 w-3" />
+            {wordGoal || dailyWordGoal ? 'Edit goals' : 'Set goals'}
           </button>
         )}
+      </div>
+
+      {editingGoals ? (
+        <form onSubmit={handleSaveGoals} className="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+              Book target (words)
+            </span>
+            <input
+              type="number"
+              min={0}
+              step={500}
+              value={bookGoalDraft}
+              onChange={(e) => setBookGoalDraft(e.target.value)}
+              placeholder="e.g. 80000"
+              className="glass-input w-full px-3 py-1.5 text-xs tabular-nums text-zinc-900 outline-none dark:text-zinc-100"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+              Daily target (words)
+            </span>
+            <input
+              type="number"
+              min={0}
+              step={100}
+              value={dailyGoalDraft}
+              onChange={(e) => setDailyGoalDraft(e.target.value)}
+              placeholder="e.g. 1000"
+              className="glass-input w-full px-3 py-1.5 text-xs tabular-nums text-zinc-900 outline-none dark:text-zinc-100"
+            />
+          </label>
+          <div className="flex items-center gap-1.5">
+            <button type="submit" className="glass-btn-primary flex-1 py-1.5 text-xs font-medium">
+              <Check className="h-3.5 w-3.5" />
+              Save
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditingGoals(false)}
+              className="glass-btn h-8 w-8 p-0"
+              aria-label="Cancel editing goals"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <div className="flex items-baseline justify-between gap-2 text-xs">
+              <span className="font-medium text-zinc-700 dark:text-zinc-200">Book Manuscript</span>
+              <span className="tabular-nums text-zinc-600 dark:text-zinc-300">
+                <strong className="font-semibold text-zinc-900 dark:text-zinc-50">
+                  {totalBookWords.toLocaleString()}
+                </strong>
+                {wordGoal ? ` / ${wordGoal.toLocaleString()} words (${bookPct}%)` : ' words'}
+              </span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-900/[0.08] dark:bg-white/[0.09]">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-[#007AFF] to-[#5AC8FA] transition-all duration-300"
+                style={{width: `${wordGoal ? bookPct : totalBookWords > 0 ? 100 : 0}%`, opacity: wordGoal ? 1 : 0.35}}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-baseline justify-between gap-2 text-xs">
+              <span className="font-medium text-zinc-700 dark:text-zinc-200">Today’s Session</span>
+              <span className="tabular-nums text-zinc-600 dark:text-zinc-300">
+                <strong className="font-semibold text-zinc-900 dark:text-zinc-50">
+                  {todayWords.toLocaleString()}
+                </strong>
+                {dailyWordGoal
+                  ? ` / ${dailyWordGoal.toLocaleString()} words (${dailyPct}%)`
+                  : ' words tracked today'}
+              </span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-900/[0.08] dark:bg-white/[0.09]">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-300"
+                style={{
+                  width: `${dailyWordGoal ? dailyPct : todayWords > 0 ? 100 : 0}%`,
+                  opacity: dailyWordGoal ? 1 : 0.35,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  if (sessions.length === 0 && !activeSessionSummary) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-5 sm:p-6">
+        {goalsSection}
+        <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
+          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#007AFF]/12 text-[#0058B8] dark:bg-[#0A84FF]/20 dark:text-[#5AC8FA]">
+            <Gauge className="h-7 w-7" />
+          </div>
+          <h3
+            className="text-lg font-semibold text-zinc-900 dark:text-zinc-50"
+            style={{fontFamily: 'var(--font-display)'}}
+          >
+            No writing sessions yet
+          </h3>
+          <p className="mt-1.5 max-w-md text-sm leading-relaxed text-zinc-600 dark:text-zinc-300/80">
+            Open any note and click the <span className="font-medium">WPM</span> button in the top
+            bar to track your speed. Pause anytime, stop to save, and your chapter averages will build
+            up right here.
+          </p>
+          {onStartTracking && (
+            <button
+              type="button"
+              onClick={onStartTracking}
+              className="glass-btn-primary mt-5 flex items-center gap-1.5 px-4 py-2 text-xs font-medium"
+            >
+              <Play className="h-3.5 w-3.5" />
+              Go to Notes & Start Tracking
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -241,6 +433,9 @@ export function WritingStatsWorkspace({
           )}
         </div>
       )}
+
+      {/* Word-Count Targets */}
+      {goalsSection}
 
       {/* Summary KPI Cards */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">

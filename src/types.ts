@@ -142,6 +142,7 @@ export interface MindMapNode {
   linkedCharacterId?: string;
   linkedEventId?: string;
   linkedTimelineId?: string;
+  linkedWorldEntryId?: string;
 }
 
 export type MindMapEdgeStyle = 'solid' | 'dashed' | 'dotted' | 'bold' | 'arrow';
@@ -173,6 +174,7 @@ export interface MapLocationPin {
   x: number; // percentage 0..100
   y: number; // percentage 0..100
   color: string;
+  linkedWorldEntryId?: string;
 }
 
 export interface MapCharacterToken {
@@ -281,6 +283,14 @@ export interface WorldEntry {
   updatedAt: string;
 }
 
+export interface NoteSnapshot {
+  id: string;
+  label: string;
+  content: string;
+  words: number;
+  createdAt: string;
+}
+
 export interface FileNode {
   id: string;
   name: string;
@@ -288,6 +298,8 @@ export interface FileNode {
   content: string;
   comments?: DocumentComment[];
   linkedNoteIds?: string[];
+  linkedWorldEntryIds?: string[];
+  snapshots?: NoteSnapshot[];
   updatedAt?: string;
 }
 
@@ -323,6 +335,8 @@ export interface Project {
   savedIdeas?: string[];
   worldEntries?: WorldEntry[];
   writingSessions?: WritingSession[];
+  wordGoal?: number;
+  dailyWordGoal?: number;
   createdAt: string;
   updatedAt: string;
 }

@@ -169,6 +169,7 @@ export interface RichTextEditorActions {
   insertLoreLink: (target: LoreLinkTarget) => void;
   getPlainText: () => string;
   setContent: (html: string) => void;
+  openSearchReplace: (term: string) => void;
 }
 
 const LORE_TYPE_LABEL: Record<LoreLinkType, string> = {
@@ -419,6 +420,43 @@ export function RichTextEditor({
         editor.setContent(clean);
         editor.undoManager.clear();
         editor.setDirty(false);
+      },
+      openSearchReplace: (term: string) => {
+        const editor = editorRef.current;
+        const trimmed = term.trim();
+        if (!editor || !trimmed) return;
+        try {
+          editor.windowManager.close();
+        } catch {
+          // no dialog open
+        }
+        editor.focus();
+        editor.execCommand('SearchReplace');
+        window.setTimeout(() => {
+          const input = document.querySelector<HTMLInputElement>(
+            '.tox-dialog input[placeholder="Find"]'
+          );
+          if (!input) return;
+          const nativeSetter = Object.getOwnPropertyDescriptor(
+            window.HTMLInputElement.prototype,
+            'value'
+          )?.set;
+          if (nativeSetter) {
+            nativeSetter.call(input, trimmed);
+          } else {
+            input.value = trimmed;
+          }
+          input.dispatchEvent(new Event('input', {bubbles: true}));
+          input.focus();
+          input.select();
+          window.setTimeout(() => {
+            const buttons = Array.from(
+              document.querySelectorAll<HTMLButtonElement>('.tox-dialog button.tox-button')
+            );
+            const findBtn = buttons.find((b) => b.textContent?.trim() === 'Find');
+            findBtn?.click();
+          }, 25);
+        }, 50);
       },
     };
     return () => {

@@ -1879,17 +1879,19 @@ export function MindMapWorkspace({
   const [measuredBoxes, setMeasuredBoxes] = useState<Map<string, NodeBox>>(() => new Map());
 
   const handleMeasureNodeBox = useCallback((nodeId: string, halfW: number, halfH: number) => {
+    const rw = Math.round(halfW);
+    const rh = Math.round(halfH);
     setMeasuredBoxes((prev) => {
       const existing = prev.get(nodeId);
       if (
         existing &&
-        Math.abs(existing.halfW - halfW) < 0.5 &&
-        Math.abs(existing.halfH - halfH) < 0.5
+        Math.abs(existing.halfW - rw) < 2 &&
+        Math.abs(existing.halfH - rh) < 2
       ) {
         return prev;
       }
       const next = new Map(prev);
-      next.set(nodeId, {halfW, halfH});
+      next.set(nodeId, {halfW: rw, halfH: rh});
       return next;
     });
   }, []);

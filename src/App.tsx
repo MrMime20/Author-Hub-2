@@ -5,6 +5,7 @@ import {
   BookMarked,
   BookOpen,
   BookOpenCheck,
+  ChevronDown,
   Columns2,
   Dices,
   Download,
@@ -35,6 +36,7 @@ import {
   Rows3,
   Search,
   Share2,
+  SlidersHorizontal,
   Square,
   Sun,
   Upload,
@@ -123,7 +125,7 @@ import {
   recordDriveSyncTime,
   trySilentDriveReconnect,
 } from './utils/driveSync.ts';
-import {parseImportedState} from './utils/sanitize.ts';
+import {parseImportedState, sanitizeHtml} from './utils/sanitize.ts';
 import {
   collectNotesWithPath,
   countCodexTotals,
@@ -160,6 +162,17 @@ const EDITOR_SIZE_MODE_KEY = 'author_hub_editor_size_mode';
 const WPM_IDLE_PAUSE_MS = 3000;
 const WPM_MIN_ACTIVE_MS_FOR_DISPLAY = 2000;
 const WPM_MIN_SAVE_ACTIVE_MS = 1000;
+
+const EMPTY_CHARACTERS: CharacterProfile[] = [];
+const EMPTY_CUSTOM_CATEGORIES: CustomMetadataCategory[] = [];
+const EMPTY_TIMELINES: Timeline[] = [];
+const EMPTY_MIND_MAPS: MindMap[] = [];
+const EMPTY_MAPS: StoryMap[] = [];
+const EMPTY_MARKOV_LISTS: MarkovList[] = [];
+const EMPTY_SAVED_IDEAS: string[] = [];
+const EMPTY_WORLD_ENTRIES: WorldEntry[] = [];
+const EMPTY_WRITING_SESSIONS: WritingSession[] = [];
+const EMPTY_CORKBOARDS: Corkboard[] = [];
 
 const GLASS_MATERIAL = {
   refraction: 78,
@@ -222,6 +235,7 @@ export default function App() {
   const [scratchpadOpen, setScratchpadOpen] = useState(false);
   const [splitRefOpen, setSplitRefOpen] = useState(false);
   const [splitRefKey, setSplitRefKey] = useState<string>('');
+  const [editorToolsPos, setEditorToolsPos] = useState<{top: number; right: number} | null>(null);
   const [notesViewMode, setNotesViewMode] = useState<'editor' | 'corkboard'>('editor');
   const [chapterMetaOpen, setChapterMetaOpen] = useState(false);
   const [seriesModalProjectId, setSeriesModalProjectId] = useState<string | null>(null);
@@ -302,6 +316,9 @@ export default function App() {
   const glassInstanceRef = useRef<LiquidGlass | null>(null);
   const sidebarMountedRef = useRef(false);
   const editorActionsRef = useRef<RichTextEditorActions | null>(null);
+  const editorToolsBtnRef = useRef<HTMLButtonElement>(null);
+  const editorToolsMenuRef = useRef<HTMLDivElement>(null);
+  const pendingFindWordRef = useRef<{word: string; noteId: string | null} | null>(null);
 
   const [detectedContrast, setDetectedContrast] = useState<'light' | 'dark' | null>(null);
 
@@ -327,15 +344,16 @@ export default function App() {
     [state.projects, state.activeProjectId]
   );
 
-  const activeCharacters = activeProject?.characters ?? [];
-  const activeCustomCategories = activeProject?.customMetadataCategories ?? [];
-  const activeTimelines = activeProject?.timelines ?? [];
-  const activeMindMaps = activeProject?.mindMaps ?? [];
-  const activeMaps = activeProject?.maps ?? [];
-  const activeMarkovLists = activeProject?.markovLists ?? [];
-  const activeSavedIdeas = activeProject?.savedIdeas ?? [];
-  const activeWorldEntries = activeProject?.worldEntries ?? [];
-  const activeWritingSessions = activeProject?.writingSessions ?? [];
+  const activeCharacters = activeProject?.characters ?? EMPTY_CHARACTERS;
+  const activeCustomCategories = activeProject?.customMetadataCategories ?? EMPTY_CUSTOM_CATEGORIES;
+  const activeTimelines = activeProject?.timelines ?? EMPTY_TIMELINES;
+  const activeMindMaps = activeProject?.mindMaps ?? EMPTY_MIND_MAPS;
+  const activeMaps = activeProject?.maps ?? EMPTY_MAPS;
+  const activeMarkovLists = activeProject?.markovLists ?? EMPTY_MARKOV_LISTS;
+  const activeSavedIdeas = activeProject?.savedIdeas ?? EMPTY_SAVED_IDEAS;
+  const activeWorldEntries = activeProject?.worldEntries ?? EMPTY_WORLD_ENTRIES;
+  const activeWritingSessions = activeProject?.writingSessions ?? EMPTY_WRITING_SESSIONS;
+  const activeCorkboards = activeProject?.corkboards ?? EMPTY_CORKBOARDS;
 
   const activeTimeline = useMemo(
     () => activeTimelines.find((t) => t.id === activeTimelineId) ?? activeTimelines[0] ?? null,
@@ -598,7 +616,7 @@ export default function App() {
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [sidebarOpen, focusMode, activeProject]);
+  }, [sidebarOpen, focusMode, Boolean(activeProject)]);
 
   // Persist to localStorage automatically whenever state changes
   useEffect(() => {
@@ -700,6 +718,29 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  // Close the editor Tools dropdown on outside click, Escape, or window resize
+  useEffect(() => {
+    if (!editorToolsPos) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (editorToolsMenuRef.current?.contains(target)) return;
+      if (editorToolsBtnRef.current?.contains(target)) return;
+      setEditorToolsPos(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setEditorToolsPos(null);
+    };
+    const onResize = () => setEditorToolsPos(null);
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [editorToolsPos]);
+
   const activeFile = useMemo(
     () => (activeProject ? findFileById(activeProject.nodes, activeProject.activeFile) : null),
     [activeProject]
@@ -726,6 +767,21 @@ export default function App() {
     () => (activeFile ? countWordStats(activeFile.content).words : 0),
     [activeFile]
   );
+
+  // Flush a queued repeated-word Find & Replace once the target note editor is ready
+  useEffect(() => {
+    const pending = pendingFindWordRef.current;
+    if (!pending || workspaceSection !== 'notes' || notesViewMode !== 'editor' || !activeFile) {
+      return;
+    }
+    if (pending.noteId && activeFile.id !== pending.noteId) return;
+    const word = pending.word;
+    pendingFindWordRef.current = null;
+    const timer = window.setTimeout(() => {
+      editorActionsRef.current?.openSearchReplace(word);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [workspaceSection, notesViewMode, activeFile?.id]);
 
   const handleEditorShortcut = (action: 'focus' | 'escape') => {
     if (!activeProject) return;
@@ -3377,27 +3433,8 @@ export default function App() {
                       style={{fontFamily: 'var(--font-display)'}}
                     />
                     <div className="ml-3 flex shrink-0 items-center gap-1.5 sm:gap-2">
-                      {/* Corkboard / Editor Toggle */}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setNotesViewMode((m) => (m === 'corkboard' ? 'editor' : 'corkboard'))
-                        }
-                        title={notesViewMode === 'corkboard' ? 'Switch to editor' : 'Open Corkboard scene planner'}
-                        aria-label="Toggle Corkboard view"
-                        className={`glass-btn px-2 py-1 text-[11px] font-medium sm:px-2.5 ${
-                          notesViewMode === 'corkboard'
-                            ? '!border-[#007AFF]/60 !text-[#0058B8] dark:!text-[#5AC8FA]'
-                            : ''
-                        }`}
-                      >
-                        <LayoutGrid className="h-3 w-3" />
-                        <span className="hidden lg:inline">
-                          {notesViewMode === 'corkboard' ? 'Editor' : 'Corkboard'}
-                        </span>
-                      </button>
-
-                      {wpmSession && wpmLiveSummary ? (
+                      {/* Active WPM tracker pill (shown only while running) */}
+                      {wpmSession && wpmLiveSummary && (
                         <div
                           title={
                             wpmSession.status === 'waiting'
@@ -3480,65 +3517,30 @@ export default function App() {
                             <Square className="h-2.5 w-2.5 fill-current" />
                           </button>
                         </div>
-                      ) : (
-                        activeFile && (
-                          <button
-                            type="button"
-                            onClick={handleStartWpm}
-                            title="Track words per minute for this note"
-                            aria-label="Start WPM tracker"
-                            className="glass-btn px-2.5 py-1 text-[11px] font-medium"
-                          >
-                            <Gauge className="h-3 w-3" />
-                            <span className="hidden sm:inline">WPM</span>
-                          </button>
-                        )
                       )}
-                      {activeFile && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const selected = editorActionsRef.current?.captureNoteLinkSelection() ?? '';
-                            setSelectedLinkText(selected);
-                            setLinkNoteModalOpen(true);
-                          }}
-                          title="Link selected text to a character, location, event, timeline, mind map, World DB entry, or note"
-                          aria-label="Link text to lore"
-                          className="glass-btn px-2 py-1 text-[11px] font-medium sm:px-2.5"
-                        >
-                          <Link2 className="h-3 w-3" />
-                          <span className="hidden lg:inline">Link</span>
-                        </button>
-                      )}
-                      {activeFile && (
-                        <button
-                          type="button"
-                          onClick={handleStartComment}
-                          title="Add comment on selected text or paragraph"
-                          aria-label="Add comment"
-                          className="glass-btn px-2 py-1 text-[11px] font-medium sm:px-2.5"
-                        >
-                          <MessageSquare className="h-3 w-3" />
-                          <span className="hidden xl:inline">Comment</span>
-                        </button>
-                      )}
-                      {activeFile && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSnapshotsOpen((prev) => !prev);
-                            setCommentsOpen(false);
-                          }}
-                          title="Version snapshots"
-                          aria-label="Toggle version snapshots"
-                          className={`glass-btn px-2 py-1 text-[11px] font-medium ${
-                            snapshotsOpen ? '!border-[#007AFF]/60 !text-[#0058B8] dark:!text-[#5AC8FA]' : ''
-                          }`}
-                        >
-                          <History className="h-3 w-3" />
-                        </button>
-                      )}
-                      {activeFile && (
+
+                      {/* Corkboard / Editor primary view toggle */}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNotesViewMode((m) => (m === 'corkboard' ? 'editor' : 'corkboard'))
+                        }
+                        title={notesViewMode === 'corkboard' ? 'Switch to editor' : 'Open Corkboard scene planner'}
+                        aria-label="Toggle Corkboard view"
+                        className={`glass-btn px-2.5 py-1 text-[11px] font-medium ${
+                          notesViewMode === 'corkboard'
+                            ? '!border-[#007AFF]/60 !text-[#0058B8] dark:!text-[#5AC8FA]'
+                            : ''
+                        }`}
+                      >
+                        <LayoutGrid className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">
+                          {notesViewMode === 'corkboard' ? 'Editor' : 'Corkboard'}
+                        </span>
+                      </button>
+
+                      {/* Split-screen reference toggle */}
+                      {activeFile && notesViewMode === 'editor' && (
                         <button
                           type="button"
                           onClick={() => {
@@ -3557,54 +3559,11 @@ export default function App() {
                             splitRefOpen ? '!border-[#007AFF]/60 !text-[#0058B8] dark:!text-[#5AC8FA]' : ''
                           }`}
                         >
-                          <Columns2 className="h-3 w-3" />
+                          <Columns2 className="h-3.5 w-3.5" />
                         </button>
                       )}
-                      {activeFile && (
-                        <button
-                          type="button"
-                          onClick={() => setSearchReplaceOpen(true)}
-                          title="Book-wide Find & Replace (Ctrl/Cmd+Shift+H)"
-                          aria-label="Book-wide Find and Replace"
-                          className="glass-btn px-2 py-1 text-[11px] font-medium"
-                        >
-                          <Replace className="h-3 w-3" />
-                        </button>
-                      )}
-                      {activeFile && (
-                        <button
-                          type="button"
-                          onClick={() => setDiagnosticsOpen(true)}
-                          title="Continuity check & readability analyzer"
-                          aria-label="Open book diagnostics"
-                          className="glass-btn px-2 py-1 text-[11px] font-medium"
-                        >
-                          <BookOpenCheck className="h-3 w-3" />
-                        </button>
-                      )}
-                      {activeFile && (
-                        <button
-                          type="button"
-                          onClick={() => setCompileModalOpen(true)}
-                          title="Compile manuscript (PDF, HTML, Markdown)"
-                          aria-label="Compile manuscript"
-                          className="glass-btn px-2.5 py-1 text-[11px] font-medium"
-                        >
-                          <BookMarked className="h-3 w-3" />
-                          <span className="hidden lg:inline">Compile</span>
-                        </button>
-                      )}
-                      {activeFile && (
-                        <button
-                          type="button"
-                          onClick={() => setFocusMode(true)}
-                          title="Distraction-free focus mode (Cmd/Ctrl+Shift+F)"
-                          aria-label="Enter focus mode"
-                          className="glass-btn px-2 py-1 text-[11px] font-medium"
-                        >
-                          <Minimize2 className="h-3 w-3" />
-                        </button>
-                      )}
+
+                      {/* Comments toggle with badge */}
                       {activeFile && (
                         <button
                           type="button"
@@ -3614,39 +3573,61 @@ export default function App() {
                           }}
                           title={commentsOpen ? 'Hide comments' : 'Show comments'}
                           aria-label={commentsOpen ? 'Hide comments' : 'Show comments'}
-                          className={`glass-btn px-2.5 py-1 text-[11px] font-medium tabular-nums ${
+                          className={`glass-btn gap-1 px-2 py-1 text-[11px] font-medium tabular-nums ${
                             commentsOpen ? '!border-[#007AFF]/60 !text-[#0058B8] dark:!text-[#5AC8FA]' : ''
                           }`}
                         >
-                          {openCommentCount > 0 ? openCommentCount : '0'}
+                          <MessageSquare className="h-3.5 w-3.5" />
+                          {openCommentCount > 0 && <span>{openCommentCount}</span>}
                         </button>
                       )}
+
+                      {/* Consolidated Tools dropdown menu */}
                       <button
+                        ref={editorToolsBtnRef}
                         type="button"
-                        onClick={() =>
-                          setEditorSizeMode((prev) => (prev === 'fit' ? 'auto' : 'fit'))
-                        }
-                        title={
-                          editorSizeMode === 'fit'
-                            ? 'Editor fits the window (click for auto-expanding height)'
-                            : 'Editor auto-expands with text (click to fit editor box)'
-                        }
-                        className="glass-btn px-2.5 py-1 text-[11px] font-medium"
+                        onClick={() => {
+                          if (editorToolsPos) {
+                            setEditorToolsPos(null);
+                            return;
+                          }
+                          const rect = editorToolsBtnRef.current?.getBoundingClientRect();
+                          if (rect) {
+                            setEditorToolsPos({
+                              top: rect.bottom + 8,
+                              right: Math.max(12, window.innerWidth - rect.right),
+                            });
+                          }
+                        }}
+                        aria-haspopup="menu"
+                        aria-expanded={Boolean(editorToolsPos)}
+                        title="More editor tools"
+                        className={`glass-btn gap-1 px-2.5 py-1 text-[11px] font-medium ${
+                          editorToolsPos ? '!border-[#007AFF]/60 !text-[#0058B8] dark:!text-[#5AC8FA]' : ''
+                        }`}
                       >
-                        {editorSizeMode === 'fit' ? (
-                          <>
-                            <Maximize2 className="h-3 w-3" />
-                            <span className="hidden sm:inline">Fit box</span>
-                          </>
-                        ) : (
-                          <>
-                            <Rows3 className="h-3 w-3" />
-                            <span className="hidden sm:inline">Auto height</span>
-                          </>
-                        )}
+                        <SlidersHorizontal className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Tools</span>
+                        <ChevronDown className="h-3 w-3 opacity-70" />
                       </button>
-                      <span className="hidden whitespace-nowrap text-xs text-zinc-600/90 md:inline dark:text-zinc-300/80">
-                        {saveLabel}
+
+                      {/* Compact save status */}
+                      <span
+                        title={saveLabel}
+                        className="hidden items-center gap-1.5 whitespace-nowrap text-xs text-zinc-600/90 md:inline-flex dark:text-zinc-300/80"
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            saveLabel.toLowerCase().includes('full') ||
+                            saveLabel.toLowerCase().includes('error')
+                              ? 'bg-rose-500'
+                              : saveLabel.toLowerCase().includes('sync') ||
+                                  saveLabel.toLowerCase().includes('saving')
+                                ? 'animate-pulse bg-amber-500'
+                                : 'bg-emerald-500'
+                          }`}
+                        />
+                        <span className="hidden lg:inline">{saveLabel}</span>
                       </span>
                     </div>
                   </>
@@ -3841,7 +3822,7 @@ export default function App() {
                       notes={allBookNotes}
                       activeFileId={activeFile?.id ?? null}
                       characters={activeCharacters}
-                      corkboards={activeProject.corkboards ?? []}
+                      corkboards={activeCorkboards}
                       onChangeCorkboards={handleChangeCorkboards}
                       onOpenNote={(id) => {
                         handleSelectFile(id);
@@ -4067,30 +4048,78 @@ export default function App() {
                                 <div className="min-h-0 flex-1 overflow-y-auto p-4 text-[13px] leading-relaxed text-zinc-800 dark:text-zinc-200">
                                   {refNote ? (
                                     <div>
-                                      <h3 className="mb-2 text-sm font-bold text-zinc-900 dark:text-zinc-50">
-                                        {refNote.name}
-                                      </h3>
+                                      <div className="mb-3 flex items-start justify-between gap-2 border-b border-zinc-900/10 pb-2 dark:border-white/10">
+                                        <h3
+                                          className="text-base font-bold text-zinc-900 dark:text-zinc-50"
+                                          style={{fontFamily: 'var(--font-display)'}}
+                                        >
+                                          {refNote.name}
+                                        </h3>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSelectFile(refNote.id)}
+                                          className="shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-medium text-[#0058B8] hover:bg-[#007AFF]/10 dark:text-[#5AC8FA]"
+                                        >
+                                          Open
+                                        </button>
+                                      </div>
                                       {refNote.node.synopsis && (
-                                        <p className="mb-3 rounded-xl bg-black/[0.04] px-3 py-2 text-xs italic text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300">
+                                        <p className="mb-3 rounded-xl border border-zinc-900/8 bg-black/[0.035] px-3 py-2 text-xs italic text-zinc-600 dark:border-white/10 dark:bg-white/[0.05] dark:text-zinc-300">
                                           {refNote.node.synopsis}
                                         </p>
                                       )}
-                                      <div className="whitespace-pre-wrap text-[12.5px] leading-relaxed">
-                                        {stripHtml(refNote.node.content || '') || 'Empty note.'}
-                                      </div>
+                                      {refNote.node.content && stripHtml(refNote.node.content).trim() ? (
+                                        <div
+                                          className="split-ref-prose"
+                                          onClick={(e) => {
+                                            const target = e.target as HTMLElement | null;
+                                            const anchor = target?.closest?.(
+                                              'a[data-lore-type], a[href^="#lore:"], a[data-note-link], a[href^="#lore-note:"]'
+                                            ) as HTMLAnchorElement | null;
+                                            if (!anchor) return;
+                                            e.preventDefault();
+                                            const loreType = anchor.getAttribute('data-lore-type');
+                                            const loreId = anchor.getAttribute('data-lore-id');
+                                            const noteId = anchor.getAttribute('data-note-link');
+                                            if (loreType === 'note' && loreId) {
+                                              setSplitRefKey(`note:${loreId}`);
+                                            } else if (loreType === 'character' && loreId) {
+                                              setSplitRefKey(`char:${loreId}`);
+                                            } else if (loreType === 'world' && loreId) {
+                                              setSplitRefKey(`world:${loreId}`);
+                                            } else if (noteId) {
+                                              setSplitRefKey(`note:${noteId}`);
+                                            } else if (loreType && loreId) {
+                                              handleOpenLoreLink({
+                                                type: loreType as LoreLinkType,
+                                                id: loreId,
+                                                subId: anchor.getAttribute('data-lore-sub-id') || undefined,
+                                              });
+                                            }
+                                          }}
+                                          dangerouslySetInnerHTML={{
+                                            __html: sanitizeHtml(refNote.node.content),
+                                          }}
+                                        />
+                                      ) : (
+                                        <p className="text-xs italic text-zinc-500">Empty note.</p>
+                                      )}
                                     </div>
                                   ) : refChar ? (
-                                    <div className="space-y-2.5">
-                                      <div className="flex items-center gap-2.5">
+                                    <div className="space-y-3">
+                                      <div className="flex items-center gap-2.5 border-b border-zinc-900/10 pb-2.5 dark:border-white/10">
                                         <CharacterAvatar
                                           name={refChar.name}
                                           avatarUrl={refChar.avatarUrl}
                                           accentColor={refChar.accentColor}
-                                          className="h-10 w-10 rounded-xl"
+                                          className="h-11 w-11 rounded-xl"
                                           textClassName="text-sm"
                                         />
                                         <div>
-                                          <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">
+                                          <h3
+                                            className="text-base font-bold text-zinc-900 dark:text-zinc-50"
+                                            style={{fontFamily: 'var(--font-display)'}}
+                                          >
                                             {refChar.name}
                                           </h3>
                                           <p className="text-[11px] text-zinc-500">
@@ -4099,37 +4128,70 @@ export default function App() {
                                         </div>
                                       </div>
                                       {refChar.appearance && (
-                                        <p><strong>Appearance:</strong> {refChar.appearance}</p>
+                                        <div className="space-y-0.5">
+                                          <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">Appearance</div>
+                                          <p className="whitespace-pre-wrap text-[12.5px]">{refChar.appearance}</p>
+                                        </div>
                                       )}
                                       {refChar.personality && (
-                                        <p><strong>Personality:</strong> {refChar.personality}</p>
+                                        <div className="space-y-0.5">
+                                          <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">Personality</div>
+                                          <p className="whitespace-pre-wrap text-[12.5px]">{refChar.personality}</p>
+                                        </div>
                                       )}
                                       {refChar.goals && (
-                                        <p><strong>Goals:</strong> {refChar.goals}</p>
+                                        <div className="space-y-0.5">
+                                          <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">Goals</div>
+                                          <p className="whitespace-pre-wrap text-[12.5px]">{refChar.goals}</p>
+                                        </div>
                                       )}
                                       {refChar.voiceNotes && (
-                                        <p><strong>Voice:</strong> {refChar.voiceNotes}</p>
+                                        <div className="space-y-0.5">
+                                          <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">Voice</div>
+                                          <p className="whitespace-pre-wrap text-[12.5px]">{refChar.voiceNotes}</p>
+                                        </div>
                                       )}
                                       {refChar.backstory && (
-                                        <p><strong>Backstory:</strong> {refChar.backstory}</p>
+                                        <div className="space-y-0.5">
+                                          <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">Backstory</div>
+                                          <p className="whitespace-pre-wrap text-[12.5px]">{refChar.backstory}</p>
+                                        </div>
                                       )}
                                     </div>
                                   ) : refWorld ? (
-                                    <div className="space-y-2">
-                                      <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">
-                                        {refWorld.name}
-                                      </h3>
-                                      <p className="text-[11px] uppercase tracking-wide text-zinc-500">
-                                        {[refWorld.kind, refWorld.subtype, refWorld.rarity].filter(Boolean).join(' · ')}
-                                      </p>
-                                      {refWorld.summary && <p>{refWorld.summary}</p>}
+                                    <div className="space-y-2.5">
+                                      <div className="border-b border-zinc-900/10 pb-2 dark:border-white/10">
+                                        <h3
+                                          className="text-base font-bold text-zinc-900 dark:text-zinc-50"
+                                          style={{fontFamily: 'var(--font-display)'}}
+                                        >
+                                          {refWorld.name}
+                                        </h3>
+                                        <p className="text-[10.5px] uppercase tracking-wide text-zinc-500">
+                                          {[refWorld.kind, refWorld.subtype, refWorld.rarity].filter(Boolean).join(' · ')}
+                                        </p>
+                                      </div>
+                                      {refWorld.summary && (
+                                        <p className="whitespace-pre-wrap text-[12.5px]">{refWorld.summary}</p>
+                                      )}
                                       {refWorld.properties && (
-                                        <p><strong>Properties:</strong> {refWorld.properties}</p>
+                                        <div className="space-y-0.5">
+                                          <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">Properties</div>
+                                          <p className="whitespace-pre-wrap text-[12.5px]">{refWorld.properties}</p>
+                                        </div>
                                       )}
                                       {refWorld.costOrDrawback && (
-                                        <p><strong>Cost / Drawback:</strong> {refWorld.costOrDrawback}</p>
+                                        <div className="space-y-0.5">
+                                          <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">Cost / Drawback</div>
+                                          <p className="whitespace-pre-wrap text-[12.5px]">{refWorld.costOrDrawback}</p>
+                                        </div>
                                       )}
-                                      {refWorld.notes && <p>{refWorld.notes}</p>}
+                                      {refWorld.notes && (
+                                        <div className="space-y-0.5">
+                                          <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">Notes</div>
+                                          <p className="whitespace-pre-wrap text-[12.5px]">{refWorld.notes}</p>
+                                        </div>
+                                      )}
                                     </div>
                                   ) : (
                                     <p className="text-xs text-zinc-500">
@@ -4580,29 +4642,177 @@ export default function App() {
         />
       )}
 
-      {/* Continuity & Readability Diagnostics Modal */}
+      {/* Consolidated Editor Tools Popover */}
+      {editorToolsPos && activeProject && workspaceSection === 'notes' && (
+        <div
+          ref={editorToolsMenuRef}
+          role="menu"
+          aria-label="Editor tools"
+          style={{position: 'fixed', top: `${editorToolsPos.top}px`, right: `${editorToolsPos.right}px`}}
+          className="animate-glass-modal z-[90] w-60 overflow-hidden rounded-2xl border border-white/65 bg-white/94 p-1.5 shadow-[0_24px_56px_-16px_rgba(15,23,42,0.4)] backdrop-blur-2xl backdrop-saturate-[190%] dark:border-white/18 dark:bg-zinc-900/95"
+        >
+          {activeFile && (
+            <>
+              <div className="px-2.5 pb-1 pt-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                Write &amp; Check
+              </div>
+              {!wpmSession && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setEditorToolsPos(null);
+                    handleStartWpm();
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-800 transition hover:bg-zinc-900/[0.06] dark:text-zinc-100 dark:hover:bg-white/[0.09]"
+                >
+                  <Gauge className="h-3.5 w-3.5 text-[#007AFF] dark:text-[#5AC8FA]" />
+                  <span className="flex-1">Start WPM Tracker</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setEditorToolsPos(null);
+                  const selected = editorActionsRef.current?.captureNoteLinkSelection() ?? '';
+                  setSelectedLinkText(selected);
+                  setLinkNoteModalOpen(true);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-800 transition hover:bg-zinc-900/[0.06] dark:text-zinc-100 dark:hover:bg-white/[0.09]"
+              >
+                <Link2 className="h-3.5 w-3.5 text-violet-500" />
+                <span className="flex-1">Link to Lore</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setEditorToolsPos(null);
+                  handleStartComment();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-800 transition hover:bg-zinc-900/[0.06] dark:text-zinc-100 dark:hover:bg-white/[0.09]"
+              >
+                <MessageSquare className="h-3.5 w-3.5 text-amber-500" />
+                <span className="flex-1">Add Comment</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setEditorToolsPos(null);
+                  setSearchReplaceOpen(true);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-800 transition hover:bg-zinc-900/[0.06] dark:text-zinc-100 dark:hover:bg-white/[0.09]"
+              >
+                <Replace className="h-3.5 w-3.5 text-sky-500" />
+                <span className="flex-1">Book Find &amp; Replace</span>
+                <span className="text-[10px] text-zinc-400">⌘⇧H</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setEditorToolsPos(null);
+                  setDiagnosticsOpen(true);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-800 transition hover:bg-zinc-900/[0.06] dark:text-zinc-100 dark:hover:bg-white/[0.09]"
+              >
+                <BookOpenCheck className="h-3.5 w-3.5 text-emerald-500" />
+                <span className="flex-1">Readability Analyzer</span>
+              </button>
+
+              <div className="my-1 border-t border-zinc-900/10 dark:border-white/10" />
+              <div className="px-2.5 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                View &amp; Manage
+              </div>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setEditorToolsPos(null);
+                  setFocusMode(true);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-800 transition hover:bg-zinc-900/[0.06] dark:text-zinc-100 dark:hover:bg-white/[0.09]"
+              >
+                <Minimize2 className="h-3.5 w-3.5 text-zinc-500" />
+                <span className="flex-1">Focus Mode</span>
+                <span className="text-[10px] text-zinc-400">⌘⇧F</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setEditorToolsPos(null);
+                  setSnapshotsOpen((prev) => !prev);
+                  setCommentsOpen(false);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-800 transition hover:bg-zinc-900/[0.06] dark:text-zinc-100 dark:hover:bg-white/[0.09]"
+              >
+                <History className="h-3.5 w-3.5 text-zinc-500" />
+                <span className="flex-1">Version Snapshots</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setEditorToolsPos(null);
+                  setCompileModalOpen(true);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-800 transition hover:bg-zinc-900/[0.06] dark:text-zinc-100 dark:hover:bg-white/[0.09]"
+              >
+                <BookMarked className="h-3.5 w-3.5 text-zinc-500" />
+                <span className="flex-1">Compile Manuscript</span>
+              </button>
+              <div className="my-1 border-t border-zinc-900/10 dark:border-white/10" />
+            </>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setEditorToolsPos(null);
+              setEditorSizeMode((prev) => (prev === 'fit' ? 'auto' : 'fit'));
+            }}
+            className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-800 transition hover:bg-zinc-900/[0.06] dark:text-zinc-100 dark:hover:bg-white/[0.09]"
+          >
+            {editorSizeMode === 'fit' ? (
+              <>
+                <Rows3 className="h-3.5 w-3.5 text-zinc-500" />
+                <span className="flex-1">Switch to Auto Height</span>
+              </>
+            ) : (
+              <>
+                <Maximize2 className="h-3.5 w-3.5 text-zinc-500" />
+                <span className="flex-1">Switch to Fit Box</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* Readability Analyzer Modal */}
       {activeProject && (
         <DiagnosticsModal
           open={diagnosticsOpen}
           notes={allBookNotes}
-          characters={activeCharacters}
-          worldEntries={activeWorldEntries}
-          timelines={activeTimelines}
-          maps={activeMaps}
-          mindMaps={activeMindMaps}
           activeFileId={activeFile?.id ?? null}
           onOpenNote={(fileId) => {
             setWorkspaceSection('notes');
             setNotesViewMode('editor');
             handleSelectFile(fileId);
           }}
-          onOpenCharacter={(charId) => {
-            setSelectedCharacterId(charId);
-            setWorkspaceSection('characters');
-          }}
-          onOpenWorldEntry={(entryId) => {
-            setFocusWorldEntryId(entryId);
-            setWorkspaceSection('codex');
+          onFindWordInEditor={(word, targetNoteId) => {
+            setWorkspaceSection('notes');
+            setNotesViewMode('editor');
+            if (targetNoteId && activeFile?.id !== targetNoteId) {
+              pendingFindWordRef.current = {word, noteId: targetNoteId};
+              handleSelectFile(targetNoteId);
+            } else {
+              window.setTimeout(() => {
+                editorActionsRef.current?.openSearchReplace(word);
+              }, 80);
+            }
           }}
           onClose={() => setDiagnosticsOpen(false)}
         />

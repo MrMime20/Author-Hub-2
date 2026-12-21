@@ -1,29 +1,13 @@
 import {useMemo, useState} from 'react';
-import {
-  AlertTriangle,
-  BookOpenCheck,
-  CheckCircle2,
-  ExternalLink,
-  Gauge,
-  Link2Off,
-  Users,
-  X,
-} from 'lucide-react';
-import type {CharacterProfile, MindMap, StoryMap, Timeline, WorldEntry} from '../types.ts';
-import {countWordStats, stripHtml, type FlatNoteRef} from '../utils/storage.ts';
+import {BookOpen, FileText, Gauge, Search, X} from 'lucide-react';
+import {stripHtml, type FlatNoteRef} from '../utils/storage.ts';
 
 interface DiagnosticsModalProps {
   open: boolean;
   notes: FlatNoteRef[];
-  characters: CharacterProfile[];
-  worldEntries: WorldEntry[];
-  timelines: Timeline[];
-  maps: StoryMap[];
-  mindMaps: MindMap[];
   activeFileId: string | null;
   onOpenNote: (fileId: string) => void;
-  onOpenCharacter: (charId: string) => void;
-  onOpenWorldEntry: (entryId: string) => void;
+  onFindWordInEditor: (word: string, noteId: string | null) => void;
   onClose: () => void;
 }
 
@@ -33,35 +17,85 @@ const STOP_WORDS = new Set([
   'one', 'our', 'out', 'day', 'get', 'who', 'did', 'its', 'may', 'new', 'now', 'old', 'see',
   'two', 'way', 'would', 'could', 'should', 'into', 'than', 'then', 'there', 'when', 'where',
   'which', 'while', 'about', 'after', 'again', 'back', 'been', 'before', 'down', 'even',
-  'from', 'here', 'just', 'like', 'look', 'more', 'most', 'much', 'must', 'only', 'over',
-  'said', 'some', 'still', 'such', 'take', 'time', 'very', 'well', 'went', 'what', 'will',
-  'your', 'also', 'around', 'away', 'because', 'between', 'both', 'come', 'came', 'does',
-  'each', 'every', 'eyes', 'felt', 'first', 'good', 'hand', 'head', 'how', 'know', 'knew',
-  'last', 'left', 'life', 'little', 'long', 'made', 'make', 'many', 'mind', 'never', 'next',
-  'night', 'nothing', 'once', 'other', 'own', 'right', 'room', 'same', 'side', 'something',
-  'think', 'thought', 'through', 'under', 'until', 'upon', 'want', 'wanted', 'without', 'word',
+  'here', 'just', 'like', 'look', 'more', 'most', 'much', 'must', 'only', 'over', 'said',
+  'some', 'still', 'such', 'take', 'time', 'very', 'well', 'went', 'what', 'will', 'your',
+  'also', 'around', 'away', 'because', 'between', 'both', 'come', 'came', 'does', 'each',
+  'every', 'eyes', 'felt', 'first', 'good', 'hand', 'head', 'how', 'know', 'knew', 'last',
+  'left', 'life', 'little', 'long', 'made', 'make', 'many', 'mind', 'never', 'next', 'night',
+  'nothing', 'once', 'other', 'own', 'right', 'room', 'same', 'side', 'something', 'think',
+  'thought', 'through', 'under', 'until', 'upon', 'want', 'wanted', 'without', 'word',
 ]);
 
 function countSyllables(word: string): number {
   const clean = word.toLowerCase().replace(/[^a-z]/g, '');
+  if (!clean) return 0;
   if (clean.length <= 3) return 1;
-  const trimmed = clean.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, '').replace(/^y/, '');
-  const groups = trimmed.match(/[aeiouy]{1,2}/g);
-  return groups ? Math.max(1, groups.length) : 1;
+
+  // Common suffix & silent-e adjustments
+  let w = clean.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, '').replace(/^y/, '');
+  if (!w) return 1;
+  const groups = w.match(/[aeiouy]{1,2}/g);
+  let count = groups ? groups.length : 1;
+
+  // Restore syllable for consonant + "le" endings (e.g. "table", "simple")
+  if (/[^aeiouy]le$/.test(clean) && !/[^aeiouy]les$/.test(clean)) {
+    count += 1;
+  }
+  return Math.max(1, count);
 }
 
-function analyzeChapter(content: string) {
+interface RawCounts {
+  totalWords: number;
+  totalSentences: number;
+  totalSyllables: number;
+  shortCount: number;
+  medCount: number;
+  longCount: number;
+  dialogueWords: number;
+  freq: Map<string, number>;
+}
+
+interface ReadabilityStats {
+  totalWords: number;
+  totalSentences: number;
+  totalSyllables: number;
+  wordsPerSentence: number;
+  syllablesPerWord: number;
+  fleschEase: number | null;
+  fleschGrade: number | null;
+  readingMin: number;
+  shortPct: number;
+  medPct: number;
+  longPct: number;
+  dialoguePct: number;
+  overused: Array<[string, number]>;
+}
+
+function collectRawCounts(content: string): RawCounts {
   const plain = stripHtml(content).replace(/\s+/g, ' ').trim();
-  const words = countWordStats(content).words;
-  const wordTokens = plain.match(/[A-Za-z'’]+/g) ?? [];
+  if (!plain) {
+    return {
+      totalWords: 0,
+      totalSentences: 0,
+      totalSyllables: 0,
+      shortCount: 0,
+      medCount: 0,
+      longCount: 0,
+      dialogueWords: 0,
+      freq: new Map(),
+    };
+  }
+
+  const wordTokens = plain.match(/[A-Za-z]+(?:['’-][A-Za-z]+)*/g) ?? [];
+  const totalWords = wordTokens.length;
+  const totalSyllables = wordTokens.reduce((acc, w) => acc + countSyllables(w), 0);
+
   const sentences = plain
     .split(/[.!?]+(?:\s|$)/)
     .map((s) => s.trim())
-    .filter((s) => s.length > 1);
-  const sentenceCount = Math.max(1, sentences.length);
-  const avgSentenceLen = words > 0 ? Number((words / sentenceCount).toFixed(1)) : 0;
+    .filter((s) => /[A-Za-z0-9]/.test(s));
+  const totalSentences = sentences.length;
 
-  // Sentence length pacing buckets
   let shortCount = 0;
   let medCount = 0;
   let longCount = 0;
@@ -72,76 +106,104 @@ function analyzeChapter(content: string) {
     else longCount += 1;
   }
 
-  // Dialogue ratio heuristic (text inside straight or curly double quotes)
   const quotedMatches = plain.match(/["“][^"”]{1,800}["”]/g) ?? [];
   const dialogueWords = quotedMatches.reduce(
-    (acc, q) => acc + (q.match(/\S+/g) ?? []).length,
+    (acc, q) => acc + (q.match(/[A-Za-z]+(?:['’-][A-Za-z]+)*/g) ?? []).length,
     0
   );
-  const dialoguePct = words > 0 ? Math.min(100, Math.round((dialogueWords / words) * 100)) : 0;
 
-  // Flesch Reading Ease approximation
-  const totalSyllables = wordTokens.reduce((acc, w) => acc + countSyllables(w), 0);
-  const flesch =
-    words >= 15
-      ? Math.max(
-          0,
-          Math.min(
-            100,
-            Math.round(206.835 - 1.015 * (words / sentenceCount) - 84.6 * (totalSyllables / Math.max(1, wordTokens.length)))
-          )
-        )
-      : null;
-
-  // Top overused words (length >= 4, excluding stop words)
   const freq = new Map<string, number>();
-  for (const w of wordTokens) {
-    const low = w.toLowerCase().replace(/^['’]+|['’]+$/g, '');
+  for (const raw of wordTokens) {
+    const low = raw.toLowerCase().replace(/^['’-]+|['’-]+$/g, '');
     if (low.length < 4 || STOP_WORDS.has(low)) continue;
     freq.set(low, (freq.get(low) ?? 0) + 1);
   }
+
+  return {
+    totalWords,
+    totalSentences,
+    totalSyllables,
+    shortCount,
+    medCount,
+    longCount,
+    dialogueWords,
+    freq,
+  };
+}
+
+function finalizeStats(counts: RawCounts, minWords = 10): ReadabilityStats {
+  const {totalWords, totalSentences, totalSyllables, shortCount, medCount, longCount, dialogueWords, freq} =
+    counts;
+  const safeSentences = Math.max(1, totalSentences);
+  const safeWords = Math.max(1, totalWords);
+
+  const wordsPerSentence = totalWords > 0 ? totalWords / safeSentences : 0;
+  const syllablesPerWord = totalWords > 0 ? totalSyllables / safeWords : 0;
+
+  // Exact formulas:
+  // Flesch Reading Ease (0–100+ scale; higher = easier):
+  //   206.835 - 1.015 * (totalWords / totalSentences) - 84.6 * (totalSyllables / totalWords)
+  // Flesch–Kincaid Grade Level (U.S. school grade):
+  //   0.39 * (totalWords / totalSentences) + 11.8 * (totalSyllables / totalWords) - 15.59
+  const hasEnough = totalWords >= minWords && totalSentences >= 1;
+  const fleschEase = hasEnough
+    ? Math.max(0, Number((206.835 - 1.015 * wordsPerSentence - 84.6 * syllablesPerWord).toFixed(1)))
+    : null;
+  const fleschGrade = hasEnough
+    ? Math.max(0, Number((0.39 * wordsPerSentence + 11.8 * syllablesPerWord - 15.59).toFixed(1)))
+    : null;
+
+  const totalBucketSentences = shortCount + medCount + longCount;
   const overused = Array.from(freq.entries())
     .filter(([, count]) => count >= 3)
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 12);
+    .slice(0, 18);
 
   return {
-    words,
-    readingMin: Math.max(1, Math.ceil(words / 238)),
-    sentenceCount: sentences.length,
-    avgSentenceLen,
-    shortPct: sentences.length ? Math.round((shortCount / sentences.length) * 100) : 0,
-    medPct: sentences.length ? Math.round((medCount / sentences.length) * 100) : 0,
-    longPct: sentences.length ? Math.round((longCount / sentences.length) * 100) : 0,
-    dialoguePct,
-    flesch,
+    totalWords,
+    totalSentences,
+    totalSyllables,
+    wordsPerSentence: Number(wordsPerSentence.toFixed(1)),
+    syllablesPerWord: Number(syllablesPerWord.toFixed(2)),
+    fleschEase,
+    fleschGrade,
+    readingMin: totalWords > 0 ? Math.max(1, Math.ceil(totalWords / 238)) : 0,
+    shortPct: totalBucketSentences ? Math.round((shortCount / totalBucketSentences) * 100) : 0,
+    medPct: totalBucketSentences ? Math.round((medCount / totalBucketSentences) * 100) : 0,
+    longPct: totalBucketSentences ? Math.round((longCount / totalBucketSentences) * 100) : 0,
+    dialoguePct: totalWords > 0 ? Math.min(100, Math.round((dialogueWords / totalWords) * 100)) : 0,
     overused,
   };
 }
 
-function readabilityBand(score: number | null): {label: string; tone: string} {
-  if (score === null) return {label: 'Too short', tone: 'text-zinc-500'};
-  if (score >= 70) return {label: 'Crisp & Breezy', tone: 'text-emerald-600 dark:text-emerald-400'};
-  if (score >= 55) return {label: 'Standard Fiction', tone: 'text-[#0058B8] dark:text-[#5AC8FA]'};
-  if (score >= 40) return {label: 'Dense Literary', tone: 'text-amber-600 dark:text-amber-400'};
-  return {label: 'Very Heavy', tone: 'text-rose-600 dark:text-rose-400'};
+function easeBand(score: number | null): {label: string; tone: string} {
+  if (score === null) return {label: 'Need 10+ words', tone: 'text-zinc-500'};
+  if (score >= 90) return {label: 'Very Easy (5th grade)', tone: 'text-emerald-600 dark:text-emerald-400'};
+  if (score >= 80) return {label: 'Easy (6th grade)', tone: 'text-emerald-600 dark:text-emerald-400'};
+  if (score >= 70) return {label: 'Fairly Easy (7th grade)', tone: 'text-emerald-600 dark:text-emerald-400'};
+  if (score >= 60) return {label: 'Standard (8th–9th grade)', tone: 'text-[#0058B8] dark:text-[#5AC8FA]'};
+  if (score >= 50) return {label: 'Fairly Difficult', tone: 'text-amber-600 dark:text-amber-400'};
+  if (score >= 30) return {label: 'Difficult / Dense', tone: 'text-orange-600 dark:text-orange-400'};
+  return {label: 'Very Difficult', tone: 'text-rose-600 dark:text-rose-400'};
+}
+
+function gradeLabel(grade: number | null): string {
+  if (grade === null) return 'Need 10+ words';
+  if (grade < 1) return 'Below 1st grade';
+  if (grade <= 12) return `U.S. grade ~${Math.round(grade)}`;
+  if (grade <= 16) return 'College level';
+  return 'Graduate level';
 }
 
 export function DiagnosticsModal({
   open,
   notes,
-  characters,
-  worldEntries,
-  timelines,
-  maps,
-  mindMaps,
   activeFileId,
   onOpenNote,
-  onOpenCharacter,
-  onOpenWorldEntry,
+  onFindWordInEditor,
   onClose,
 }: DiagnosticsModalProps) {
-  const [tab, setTab] = useState<'continuity' | 'readability'>('continuity');
+  const [scope, setScope] = useState<'chapter' | 'book'>('chapter');
   const [selectedNoteId, setSelectedNoteId] = useState<string>(activeFileId ?? notes[0]?.id ?? '');
 
   const effectiveNoteId = notes.some((n) => n.id === selectedNoteId)
@@ -150,140 +212,95 @@ export function DiagnosticsModal({
       ? activeFileId
       : notes[0]?.id ?? '';
 
-  const continuity = useMemo(() => {
-    const noteIds = new Set(notes.map((n) => n.id));
-    const charIds = new Set(characters.map((c) => c.id));
-    const worldIds = new Set(worldEntries.map((w) => w.id));
-    const mapIds = new Set(maps.map((m) => m.id));
-    const timelineIds = new Set(timelines.map((t) => t.id));
-    const mindMapIds = new Set(mindMaps.map((mm) => mm.id));
-
-    const brokenLinks: Array<{noteId: string; noteName: string; kind: string; text: string}> = [];
-    const referencedCharIds = new Set<string>();
-    const referencedWorldIds = new Set<string>();
-
-    const parser = new DOMParser();
-    const allPlainTexts = notes.map((n) => stripHtml(n.node.content || '').toLowerCase()).join('\n');
-
-    for (const ref of notes) {
-      if (ref.node.povCharacterId) {
-        if (!charIds.has(ref.node.povCharacterId)) {
-          brokenLinks.push({
-            noteId: ref.id,
-            noteName: ref.name,
-            kind: 'POV',
-            text: 'Missing POV character reference',
-          });
-        } else {
-          referencedCharIds.add(ref.node.povCharacterId);
-        }
-      }
-      const doc = parser.parseFromString(ref.node.content || '', 'text/html');
-      doc.querySelectorAll('a[data-lore-type], a[data-note-link]').forEach((a) => {
-        const type = a.getAttribute('data-lore-type') || (a.getAttribute('data-note-link') ? 'note' : '');
-        const id = a.getAttribute('data-lore-id') || a.getAttribute('data-note-link') || '';
-        const text = a.textContent?.trim() || 'link';
-        if (type === 'note' && !noteIds.has(id)) {
-          brokenLinks.push({noteId: ref.id, noteName: ref.name, kind: 'Note', text});
-        } else if (type === 'character') {
-          if (!charIds.has(id)) brokenLinks.push({noteId: ref.id, noteName: ref.name, kind: 'Character', text});
-          else referencedCharIds.add(id);
-        } else if (type === 'world') {
-          if (!worldIds.has(id)) brokenLinks.push({noteId: ref.id, noteName: ref.name, kind: 'World DB', text});
-          else referencedWorldIds.add(id);
-        } else if ((type === 'map' || type === 'pin') && !mapIds.has(id)) {
-          brokenLinks.push({noteId: ref.id, noteName: ref.name, kind: 'Map', text});
-        } else if ((type === 'timeline' || type === 'event') && !timelineIds.has(id)) {
-          brokenLinks.push({noteId: ref.id, noteName: ref.name, kind: 'Timeline', text});
-        } else if (type === 'mindmap' && !mindMapIds.has(id)) {
-          brokenLinks.push({noteId: ref.id, noteName: ref.name, kind: 'Mind Map', text});
-        }
-      });
-    }
-
-    // Track mentions inside timelines, maps, mind maps too
-    for (const tl of timelines) {
-      for (const ev of tl.events) {
-        ev.characterIds.forEach((cid) => referencedCharIds.add(cid));
-      }
-    }
-    for (const mp of maps) {
-      mp.tokens.forEach((t) => referencedCharIds.add(t.characterId));
-      mp.paths.forEach((p) => {
-        if (p.characterId) referencedCharIds.add(p.characterId);
-        (p.travelerIds ?? []).forEach((tid) => referencedCharIds.add(tid));
-      });
-      mp.locations.forEach((l) => {
-        if (l.linkedWorldEntryId) referencedWorldIds.add(l.linkedWorldEntryId);
-      });
-      (mp.regions ?? []).forEach((r) => {
-        if (r.linkedWorldEntryId) referencedWorldIds.add(r.linkedWorldEntryId);
-      });
-    }
-    for (const mm of mindMaps) {
-      mm.nodes.forEach((n) => {
-        if (n.linkedCharacterId) referencedCharIds.add(n.linkedCharacterId);
-        if (n.linkedWorldEntryId) referencedWorldIds.add(n.linkedWorldEntryId);
-      });
-    }
-
-    const unusedCharacters = characters.filter((c) => {
-      if (referencedCharIds.has(c.id)) return false;
-      const nm = c.name.trim().toLowerCase();
-      if (nm.length >= 2 && allPlainTexts.includes(nm)) return false;
-      return true;
+  const perChapter = useMemo(() => {
+    return notes.map((ref) => {
+      const counts = collectRawCounts(ref.node.content || '');
+      const stats = finalizeStats(counts);
+      return {ref, counts, stats};
     });
+  }, [notes]);
 
-    const unusedWorld = worldEntries.filter((w) => {
-      if (referencedWorldIds.has(w.id)) return false;
-      const nm = w.name.trim().toLowerCase();
-      if (nm.length >= 2 && allPlainTexts.includes(nm)) return false;
-      return true;
-    });
+  const activeChapter = useMemo(
+    () => perChapter.find((c) => c.ref.id === effectiveNoteId) ?? null,
+    [perChapter, effectiveNoteId]
+  );
 
-    const incompleteChapters = notes.filter(
-      (n) => !n.node.status || !n.node.synopsis?.trim()
-    );
-
-    return {brokenLinks, unusedCharacters, unusedWorld, incompleteChapters};
-  }, [notes, characters, worldEntries, timelines, maps, mindMaps]);
-
-  const readability = useMemo(() => {
-    const ref = notes.find((n) => n.id === effectiveNoteId);
-    if (!ref) return null;
-    return {ref, stats: analyzeChapter(ref.node.content || '')};
-  }, [notes, effectiveNoteId]);
+  const bookStats = useMemo(() => {
+    const merged: RawCounts = {
+      totalWords: 0,
+      totalSentences: 0,
+      totalSyllables: 0,
+      shortCount: 0,
+      medCount: 0,
+      longCount: 0,
+      dialogueWords: 0,
+      freq: new Map(),
+    };
+    for (const ch of perChapter) {
+      merged.totalWords += ch.counts.totalWords;
+      merged.totalSentences += ch.counts.totalSentences;
+      merged.totalSyllables += ch.counts.totalSyllables;
+      merged.shortCount += ch.counts.shortCount;
+      merged.medCount += ch.counts.medCount;
+      merged.longCount += ch.counts.longCount;
+      merged.dialogueWords += ch.counts.dialogueWords;
+      ch.counts.freq.forEach((cnt, word) => {
+        merged.freq.set(word, (merged.freq.get(word) ?? 0) + cnt);
+      });
+    }
+    return finalizeStats(merged);
+  }, [perChapter]);
 
   if (!open) return null;
 
-  const totalIssues =
-    continuity.brokenLinks.length +
-    continuity.unusedCharacters.length +
-    continuity.unusedWorld.length;
+  const stats = scope === 'book' ? bookStats : activeChapter?.stats ?? null;
+
+  const handleWordClick = (word: string) => {
+    let targetNoteId: string | null = null;
+    if (scope === 'chapter') {
+      targetNoteId = activeChapter?.ref.id ?? activeFileId;
+    } else {
+      // Prefer the active chapter if it contains the word; otherwise jump to the chapter with the most hits
+      const activeHit = perChapter.find(
+        (c) => c.ref.id === activeFileId && (c.counts.freq.get(word) ?? 0) > 0
+      );
+      if (activeHit) {
+        targetNoteId = activeHit.ref.id;
+      } else {
+        const best = [...perChapter].sort(
+          (a, b) => (b.counts.freq.get(word) ?? 0) - (a.counts.freq.get(word) ?? 0)
+        )[0];
+        targetNoteId = best && (best.counts.freq.get(word) ?? 0) > 0 ? best.ref.id : activeFileId;
+      }
+    }
+    onFindWordInEditor(word, targetNoteId);
+    onClose();
+  };
 
   return (
     <div
       className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
-      aria-label="Continuity and Readability Diagnostics"
+      aria-label="Readability Analyzer"
       onClick={onClose}
     >
       <div
         className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-white/55 bg-white/94 shadow-2xl backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
         onClick={(e) => e.stopPropagation()}
       >
+        {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-900/10 px-5 py-4 dark:border-white/10">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-              <BookOpenCheck className="h-4 w-4" />
+            <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#007AFF]/14 text-[#0058B8] dark:bg-[#5AC8FA]/15 dark:text-[#5AC8FA]">
+              <Gauge className="h-4 w-4" />
             </span>
             <div>
               <h2 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">
-                Book Diagnostics
+                Readability Analyzer
               </h2>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Continuity checks, broken links, pacing &amp; readability
+                Flesch Reading Ease, Flesch–Kincaid Grade Level, pacing &amp; repeated words
               </p>
             </div>
           </div>
@@ -292,25 +309,27 @@ export function DiagnosticsModal({
             <div className="flex rounded-xl bg-zinc-900/[0.06] p-0.5 text-xs dark:bg-white/[0.08]">
               <button
                 type="button"
-                onClick={() => setTab('continuity')}
-                className={`rounded-lg px-3 py-1 font-medium transition ${
-                  tab === 'continuity'
+                onClick={() => setScope('chapter')}
+                className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 font-medium transition ${
+                  scope === 'chapter'
                     ? 'bg-white text-zinc-900 shadow-sm dark:bg-white/20 dark:text-white'
                     : 'text-zinc-600 dark:text-zinc-300'
                 }`}
               >
-                Continuity {totalIssues > 0 ? `(${totalIssues})` : ''}
+                <FileText className="h-3 w-3" />
+                This Chapter
               </button>
               <button
                 type="button"
-                onClick={() => setTab('readability')}
-                className={`rounded-lg px-3 py-1 font-medium transition ${
-                  tab === 'readability'
+                onClick={() => setScope('book')}
+                className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 font-medium transition ${
+                  scope === 'book'
                     ? 'bg-white text-zinc-900 shadow-sm dark:bg-white/20 dark:text-white'
                     : 'text-zinc-600 dark:text-zinc-300'
                 }`}
               >
-                Readability
+                <BookOpen className="h-3 w-3" />
+                Whole Book
               </button>
             </div>
             <button
@@ -324,296 +343,258 @@ export function DiagnosticsModal({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-5">
-          {tab === 'continuity' ? (
-            <div className="space-y-5">
-              {/* Summary Strip */}
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
-                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
-                    Broken Links
-                  </div>
-                  <div className={`mt-1 text-xl font-bold tabular-nums ${continuity.brokenLinks.length ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                    {continuity.brokenLinks.length}
-                  </div>
-                </div>
-                <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
-                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
-                    Unused Cast
-                  </div>
-                  <div className="mt-1 text-xl font-bold tabular-nums text-zinc-900 dark:text-zinc-50">
-                    {continuity.unusedCharacters.length}
-                  </div>
-                </div>
-                <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
-                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
-                    Unused Lore
-                  </div>
-                  <div className="mt-1 text-xl font-bold tabular-nums text-zinc-900 dark:text-zinc-50">
-                    {continuity.unusedWorld.length}
-                  </div>
-                </div>
-                <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
-                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
-                    Missing Meta
-                  </div>
-                  <div className="mt-1 text-xl font-bold tabular-nums text-amber-600 dark:text-amber-400">
-                    {continuity.incompleteChapters.length}
-                  </div>
-                </div>
-              </div>
-
-              {/* Broken Links */}
-              <section>
-                <h3 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-zinc-600 dark:text-zinc-300">
-                  <Link2Off className="h-3.5 w-3.5 text-rose-500" />
-                  Broken Links ({continuity.brokenLinks.length})
-                </h3>
-                {continuity.brokenLinks.length === 0 ? (
-                  <p className="flex items-center gap-2 rounded-2xl bg-emerald-500/10 px-4 py-3 text-xs font-medium text-emerald-800 dark:text-emerald-300">
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    No broken lore links or missing POV references found across your notes.
-                  </p>
-                ) : (
-                  <ul className="space-y-1.5">
-                    {continuity.brokenLinks.map((bl, idx) => (
-                      <li
-                        key={`${bl.noteId}-${idx}`}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-rose-500/25 bg-rose-500/[0.06] px-3.5 py-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <span className="font-semibold text-zinc-900 dark:text-zinc-50">
-                            {bl.noteName}
-                          </span>
-                          <span className="mx-1.5 text-zinc-400">·</span>
-                          <span className="text-rose-700 dark:text-rose-300">
-                            Missing {bl.kind}: &ldquo;{bl.text}&rdquo;
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onOpenNote(bl.noteId);
-                            onClose();
-                          }}
-                          className="inline-flex shrink-0 items-center gap-1 font-semibold text-[#007AFF] hover:underline"
-                        >
-                          Fix <ExternalLink className="h-3 w-3" />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              {/* Unused Characters */}
-              <section>
-                <h3 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-zinc-600 dark:text-zinc-300">
-                  <Users className="h-3.5 w-3.5 text-violet-500" />
-                  Unreferenced Characters ({continuity.unusedCharacters.length})
-                </h3>
-                {continuity.unusedCharacters.length === 0 ? (
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Every character appears in at least one note, timeline, map, or mind map.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {continuity.unusedCharacters.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => {
-                          onOpenCharacter(c.id);
-                          onClose();
-                        }}
-                        className="rounded-lg border border-zinc-900/12 bg-white/75 px-2.5 py-1 text-xs font-medium text-zinc-800 hover:border-[#007AFF] hover:text-[#0058B8] dark:border-white/12 dark:bg-zinc-800/70 dark:text-zinc-200"
-                      >
-                        {c.name}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </section>
-
-              {/* Unused World DB entries */}
-              <section>
-                <h3 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-zinc-600 dark:text-zinc-300">
-                  <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
-                  Unreferenced World DB Entries ({continuity.unusedWorld.length})
-                </h3>
-                {continuity.unusedWorld.length === 0 ? (
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Every World DB entry is referenced somewhere in your book.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {continuity.unusedWorld.map((w) => (
-                      <button
-                        key={w.id}
-                        type="button"
-                        onClick={() => {
-                          onOpenWorldEntry(w.id);
-                          onClose();
-                        }}
-                        className="rounded-lg border border-zinc-900/12 bg-white/75 px-2.5 py-1 text-xs font-medium text-zinc-800 hover:border-[#007AFF] hover:text-[#0058B8] dark:border-white/12 dark:bg-zinc-800/70 dark:text-zinc-200"
-                      >
-                        {w.name} <span className="text-zinc-400">({w.kind})</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </section>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex items-center gap-2 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
-                  <Gauge className="h-3.5 w-3.5 text-[#007AFF]" />
-                  Chapter:
-                  <select
-                    value={effectiveNoteId}
-                    onChange={(e) => setSelectedNoteId(e.target.value)}
-                    className="glass-input max-w-xs px-2.5 py-1.5 text-xs font-medium outline-none"
-                  >
-                    {notes.map((n) => (
-                      <option key={n.id} value={n.id} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
-                        {n.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {readability && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenNote(readability.ref.id);
-                      onClose();
-                    }}
-                    className="glass-btn px-3 py-1 text-xs"
-                  >
-                    Open Chapter
-                  </button>
-                )}
-              </div>
-
-              {readability ? (
-                <>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
-                      <div className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
-                        Readability
-                      </div>
-                      <div className={`mt-1 text-xl font-bold tabular-nums ${readabilityBand(readability.stats.flesch).tone}`}>
-                        {readability.stats.flesch ?? '—'}
-                      </div>
-                      <div className="text-[10.5px] text-zinc-500">
-                        {readabilityBand(readability.stats.flesch).label}
-                      </div>
-                    </div>
-                    <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
-                      <div className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
-                        Avg Sentence
-                      </div>
-                      <div className="mt-1 text-xl font-bold tabular-nums text-zinc-900 dark:text-zinc-50">
-                        {readability.stats.avgSentenceLen}
-                      </div>
-                      <div className="text-[10.5px] text-zinc-500">words / sentence</div>
-                    </div>
-                    <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
-                      <div className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
-                        Dialogue
-                      </div>
-                      <div className="mt-1 text-xl font-bold tabular-nums text-zinc-900 dark:text-zinc-50">
-                        {readability.stats.dialoguePct}%
-                      </div>
-                      <div className="text-[10.5px] text-zinc-500">estimated share</div>
-                    </div>
-                    <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
-                      <div className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
-                        Read Time
-                      </div>
-                      <div className="mt-1 text-xl font-bold tabular-nums text-zinc-900 dark:text-zinc-50">
-                        {readability.stats.readingMin}m
-                      </div>
-                      <div className="text-[10.5px] text-zinc-500 tabular-nums">
-                        {readability.stats.words.toLocaleString()} words
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Sentence Pacing Bar */}
-                  <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-4 dark:border-white/10 dark:bg-zinc-800/50">
-                    <div className="mb-2 flex items-center justify-between text-xs font-semibold text-zinc-700 dark:text-zinc-200">
-                      <span>Sentence Pacing Rhythm</span>
-                      <span className="text-[11px] font-normal text-zinc-500">
-                        {readability.stats.sentenceCount} sentences
-                      </span>
-                    </div>
-                    <div className="flex h-3 w-full overflow-hidden rounded-full bg-zinc-900/10 dark:bg-white/10">
-                      <div
-                        className="h-full bg-emerald-500"
-                        style={{width: `${readability.stats.shortPct}%`}}
-                        title={`Short (≤10 words): ${readability.stats.shortPct}%`}
-                      />
-                      <div
-                        className="h-full bg-[#007AFF]"
-                        style={{width: `${readability.stats.medPct}%`}}
-                        title={`Medium (11–22 words): ${readability.stats.medPct}%`}
-                      />
-                      <div
-                        className="h-full bg-amber-500"
-                        style={{width: `${readability.stats.longPct}%`}}
-                        title={`Long (23+ words): ${readability.stats.longPct}%`}
-                      />
-                    </div>
-                    <div className="mt-2 flex flex-wrap gap-4 text-[11px] text-zinc-600 dark:text-zinc-300">
-                      <span className="flex items-center gap-1.5">
-                        <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
-                        Punchy (≤10w): {readability.stats.shortPct}%
-                      </span>
-                      <span className="flex items-center gap-1.5">
-                        <span className="h-2.5 w-2.5 rounded-full bg-[#007AFF]" />
-                        Balanced (11–22w): {readability.stats.medPct}%
-                      </span>
-                      <span className="flex items-center gap-1.5">
-                        <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
-                        Flowing (23+w): {readability.stats.longPct}%
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Overused Words */}
-                  <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-4 dark:border-white/10 dark:bg-zinc-800/50">
-                    <h3 className="mb-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200">
-                      Most Repeated Words (3+ times)
-                    </h3>
-                    {readability.stats.overused.length === 0 ? (
-                      <p className="text-xs text-zinc-500">
-                        No noticeably repeated content words yet in this chapter.
-                      </p>
-                    ) : (
-                      <div className="flex flex-wrap gap-1.5">
-                        {readability.stats.overused.map(([word, count]) => (
-                          <span
-                            key={word}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-900/10 bg-white px-2.5 py-1 text-xs font-medium text-zinc-800 dark:border-white/10 dark:bg-zinc-900/70 dark:text-zinc-200"
-                          >
-                            {word}
-                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 tabular-nums dark:text-amber-300">
-                              {count}×
-                            </span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <p className="py-10 text-center text-sm text-zinc-500">
-                  Add a chapter note to analyze readability and pacing.
-                </p>
+        {/* Body */}
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
+          {scope === 'chapter' && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-2 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+                Chapter:
+                <select
+                  value={effectiveNoteId}
+                  onChange={(e) => setSelectedNoteId(e.target.value)}
+                  className="glass-input max-w-xs px-2.5 py-1.5 text-xs font-medium outline-none"
+                >
+                  {notes.map((n) => (
+                    <option
+                      key={n.id}
+                      value={n.id}
+                      className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                    >
+                      {n.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {activeChapter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenNote(activeChapter.ref.id);
+                    onClose();
+                  }}
+                  className="glass-btn px-3 py-1 text-xs"
+                >
+                  Open Chapter
+                </button>
               )}
             </div>
+          )}
+
+          {stats && notes.length > 0 ? (
+            <>
+              {/* Primary Flesch Scores */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-2xl border border-zinc-900/10 bg-white/75 p-4 dark:border-white/10 dark:bg-zinc-800/55">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
+                      Flesch Reading Ease
+                    </span>
+                    <span className="text-[10px] text-zinc-400">0–100+ · higher = easier</span>
+                  </div>
+                  <div className={`mt-1.5 text-3xl font-bold tabular-nums ${easeBand(stats.fleschEase).tone}`}>
+                    {stats.fleschEase !== null ? stats.fleschEase : '—'}
+                  </div>
+                  <div className="mt-0.5 text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                    {easeBand(stats.fleschEase).label}
+                  </div>
+                  <div className="mt-2 font-mono text-[10px] text-zinc-400">
+                    206.835 − 1.015×({stats.wordsPerSentence}) − 84.6×({stats.syllablesPerWord})
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-zinc-900/10 bg-white/75 p-4 dark:border-white/10 dark:bg-zinc-800/55">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
+                      Flesch–Kincaid Grade Level
+                    </span>
+                    <span className="text-[10px] text-zinc-400">U.S. school grade</span>
+                  </div>
+                  <div className="mt-1.5 text-3xl font-bold tabular-nums text-zinc-900 dark:text-zinc-50">
+                    {stats.fleschGrade !== null ? stats.fleschGrade : '—'}
+                  </div>
+                  <div className="mt-0.5 text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                    {gradeLabel(stats.fleschGrade)}
+                  </div>
+                  <div className="mt-2 font-mono text-[10px] text-zinc-400">
+                    0.39×({stats.wordsPerSentence}) + 11.8×({stats.syllablesPerWord}) − 15.59
+                  </div>
+                </div>
+              </div>
+
+              {/* Raw Totals & Stats */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                    Total Words
+                  </div>
+                  <div className="mt-1 text-lg font-bold tabular-nums text-zinc-900 dark:text-zinc-50">
+                    {stats.totalWords.toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                    Sentences
+                  </div>
+                  <div className="mt-1 text-lg font-bold tabular-nums text-zinc-900 dark:text-zinc-50">
+                    {stats.totalSentences.toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                    Syllables
+                  </div>
+                  <div className="mt-1 text-lg font-bold tabular-nums text-zinc-900 dark:text-zinc-50">
+                    {stats.totalSyllables.toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                    Dialogue
+                  </div>
+                  <div className="mt-1 text-lg font-bold tabular-nums text-zinc-900 dark:text-zinc-50">
+                    {stats.dialoguePct}%
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                    Read Time
+                  </div>
+                  <div className="mt-1 text-lg font-bold tabular-nums text-zinc-900 dark:text-zinc-50">
+                    {stats.readingMin}m
+                  </div>
+                </div>
+              </div>
+
+              {/* Sentence Pacing Bar */}
+              <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-4 dark:border-white/10 dark:bg-zinc-800/50">
+                <div className="mb-2 flex items-center justify-between text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+                  <span>Sentence Pacing Rhythm</span>
+                  <span className="text-[11px] font-normal text-zinc-500">
+                    avg {stats.wordsPerSentence} words / sentence
+                  </span>
+                </div>
+                <div className="flex h-3 w-full overflow-hidden rounded-full bg-zinc-900/10 dark:bg-white/10">
+                  <div
+                    className="h-full bg-emerald-500"
+                    style={{width: `${stats.shortPct}%`}}
+                    title={`Short (≤10 words): ${stats.shortPct}%`}
+                  />
+                  <div
+                    className="h-full bg-[#007AFF]"
+                    style={{width: `${stats.medPct}%`}}
+                    title={`Medium (11–22 words): ${stats.medPct}%`}
+                  />
+                  <div
+                    className="h-full bg-amber-500"
+                    style={{width: `${stats.longPct}%`}}
+                    title={`Long (23+ words): ${stats.longPct}%`}
+                  />
+                </div>
+                <div className="mt-2 flex flex-wrap gap-4 text-[11px] text-zinc-600 dark:text-zinc-300">
+                  <span className="flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                    Punchy (≤10w): {stats.shortPct}%
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#007AFF]" />
+                    Balanced (11–22w): {stats.medPct}%
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
+                    Flowing (23+w): {stats.longPct}%
+                  </span>
+                </div>
+              </div>
+
+              {/* Clickable Most Repeated Words -> TinyMCE Find & Replace */}
+              <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-4 dark:border-white/10 dark:bg-zinc-800/50">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+                    Most Repeated Words (3+ times)
+                  </h3>
+                  <span className="inline-flex items-center gap-1 text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                    <Search className="h-3 w-3" />
+                    Click any word to open in Find &amp; Replace
+                  </span>
+                </div>
+                {stats.overused.length === 0 ? (
+                  <p className="text-xs text-zinc-500">
+                    No noticeably repeated content words yet in{' '}
+                    {scope === 'book' ? 'this book' : 'this chapter'}.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {stats.overused.map(([word, count]) => (
+                      <button
+                        key={word}
+                        type="button"
+                        onClick={() => handleWordClick(word)}
+                        title={`Find & replace "${word}" in editor`}
+                        className="group inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-900/10 bg-white px-2.5 py-1 text-xs font-medium text-zinc-800 transition hover:border-[#007AFF]/60 hover:bg-[#007AFF]/[0.07] hover:text-[#0058B8] dark:border-white/10 dark:bg-zinc-900/70 dark:text-zinc-200 dark:hover:border-[#5AC8FA]/60 dark:hover:bg-[#5AC8FA]/12 dark:hover:text-[#7DD3FC]"
+                      >
+                        <Search className="h-3 w-3 opacity-45 transition group-hover:opacity-100" />
+                        <span>{word}</span>
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 tabular-nums dark:text-amber-300">
+                          {count}×
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Per-Chapter Breakdown table when viewing Whole Book */}
+              {scope === 'book' && perChapter.length > 0 && (
+                <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-4 dark:border-white/10 dark:bg-zinc-800/50">
+                  <h3 className="mb-2.5 text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+                    Chapter Breakdown
+                  </h3>
+                  <div className="max-h-56 overflow-y-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 bg-white/90 text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500 backdrop-blur dark:bg-zinc-800/90">
+                        <tr>
+                          <th className="py-1.5 pr-3">Chapter</th>
+                          <th className="px-2 py-1.5 text-right">Words</th>
+                          <th className="px-2 py-1.5 text-right">Reading Ease</th>
+                          <th className="px-2 py-1.5 text-right">Grade</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-900/8 dark:divide-white/8">
+                        {perChapter.map(({ref, stats: cs}) => (
+                          <tr
+                            key={ref.id}
+                            onClick={() => {
+                              setSelectedNoteId(ref.id);
+                              setScope('chapter');
+                            }}
+                            className="cursor-pointer transition hover:bg-[#007AFF]/[0.06] dark:hover:bg-white/[0.06]"
+                          >
+                            <td className="max-w-[220px] truncate py-1.5 pr-3 font-medium text-zinc-800 dark:text-zinc-100">
+                              {ref.name}
+                            </td>
+                            <td className="px-2 py-1.5 text-right tabular-nums text-zinc-500">
+                              {cs.totalWords.toLocaleString()}
+                            </td>
+                            <td
+                              className={`px-2 py-1.5 text-right font-semibold tabular-nums ${easeBand(cs.fleschEase).tone}`}
+                            >
+                              {cs.fleschEase ?? '—'}
+                            </td>
+                            <td className="px-2 py-1.5 text-right tabular-nums text-zinc-600 dark:text-zinc-300">
+                              {cs.fleschGrade ?? '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="py-10 text-center text-sm text-zinc-500">
+              Add a chapter note to analyze readability and pacing.
+            </p>
           )}
         </div>
       </div>

@@ -197,15 +197,24 @@ export function WorldCodexWorkspace({
     setModalOpen(true);
   };
 
+  const onConsumeFocusEntryRef = useRef(onConsumeFocusEntry);
+  onConsumeFocusEntryRef.current = onConsumeFocusEntry;
+  const lastConsumedFocusRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!focusEntryId) return;
+    if (!focusEntryId) {
+      lastConsumedFocusRef.current = null;
+      return;
+    }
+    if (lastConsumedFocusRef.current === focusEntryId) return;
+    lastConsumedFocusRef.current = focusEntryId;
     const match = entries.find((e) => e.id === focusEntryId);
     if (match) {
       setFilterKind('all');
       openEdit(match);
     }
-    onConsumeFocusEntry?.();
-  }, [focusEntryId, entries, onConsumeFocusEntry]);
+    onConsumeFocusEntryRef.current?.();
+  }, [focusEntryId, entries]);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();

@@ -1288,7 +1288,14 @@ export function CorkboardView({
                 const lx = 0.25 * x1 + 0.5 * mx + 0.25 * x2;
                 const ly = 0.25 * y1 + 0.5 * my + 0.25 * y2;
                 return (
-                  <g key={link.id} data-cb-link style={{pointerEvents: 'auto', cursor: 'pointer'}}>
+                  <g
+                    key={link.id}
+                    data-cb-link
+                    style={{pointerEvents: 'auto', cursor: 'pointer'}}
+                    className={`transition-opacity duration-150 ${
+                      isSelected ? 'opacity-100 hover:opacity-50' : 'opacity-100 hover:opacity-30'
+                    }`}
+                  >
                     {/* Drop shadow */}
                     <path
                       d={d}

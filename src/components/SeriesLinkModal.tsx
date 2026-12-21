@@ -293,12 +293,16 @@ export function SeriesLinkModal({
       setSeriesInput(activeProject.seriesName ?? '');
       setSel(EMPTY_SEL);
       setQuery('');
-      setSelectedSourceId((prev) => {
-        if (prev && linkedBooks.some((b) => b.id === prev)) return prev;
-        return linkedBooks[0]?.id ?? null;
-      });
     }
-  }, [open, activeProject.id, activeProject.seriesName, linkedBooks]);
+  }, [open, activeProject.id, activeProject.seriesName]);
+
+  useEffect(() => {
+    if (!open) return;
+    setSelectedSourceId((prev) => {
+      if (prev && linkedBooks.some((b) => b.id === prev)) return prev;
+      return linkedBooks[0]?.id ?? null;
+    });
+  }, [open, linkedBooks]);
 
   useEffect(() => {
     if (!open) return;

@@ -1014,6 +1014,8 @@ export function MapLibraryWorkspace({
   // Unified timeline scrubber playback across ALL paths
   const [simPlaying, setSimPlaying] = useState(false);
   const [simValue, setSimValue] = useState(0);
+  const simValueRef = useRef(0);
+  simValueRef.current = simValue;
   const [simSpeed, setSimSpeed] = useState<0.5 | 1 | 2 | 4>(1);
   const simRafRef = useRef<number | null>(null);
   const simLastTimeRef = useRef<number>(0);
@@ -1248,14 +1250,16 @@ export function MapLibraryWorkspace({
     const tick = (now: number) => {
       const dt = now - simLastTimeRef.current;
       simLastTimeRef.current = now;
-      setSimValue((prev) => {
-        const next = prev + (dt / baseDurationMs) * span;
-        if (next >= timeRange.max) {
-          setSimPlaying(false);
-          return timeRange.max;
-        }
-        return next;
-      });
+      const next = simValueRef.current + (dt / baseDurationMs) * span;
+      if (next >= timeRange.max) {
+        simValueRef.current = timeRange.max;
+        setSimValue(timeRange.max);
+        setSimPlaying(false);
+        simRafRef.current = null;
+        return;
+      }
+      simValueRef.current = next;
+      setSimValue(next);
       simRafRef.current = window.requestAnimationFrame(tick);
     };
 

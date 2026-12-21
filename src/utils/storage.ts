@@ -2,6 +2,7 @@ import type {
   CharacterProfile,
   CodexNode,
   CodexState,
+  Corkboard,
   CustomMetadataCategory,
   DropPosition,
   FileNode,
@@ -111,6 +112,7 @@ function sanitizeProject(raw: Partial<Project>, index: number): Project {
     timelines: Array.isArray(raw.timelines) ? (raw.timelines as Timeline[]) : [],
     mindMaps: Array.isArray(raw.mindMaps) ? (raw.mindMaps as MindMap[]) : [],
     maps: Array.isArray(raw.maps) ? (raw.maps as StoryMap[]) : [],
+    corkboards: Array.isArray(raw.corkboards) ? (raw.corkboards as Corkboard[]) : undefined,
     markovLists: Array.isArray(raw.markovLists) ? (raw.markovLists as MarkovList[]) : [],
     savedIdeas: Array.isArray(raw.savedIdeas) ? (raw.savedIdeas as string[]) : [],
     worldEntries: Array.isArray(raw.worldEntries) ? (raw.worldEntries as WorldEntry[]) : [],
@@ -125,6 +127,21 @@ function sanitizeProject(raw: Partial<Project>, index: number): Project {
     raw.dailyWordGoal > 0
       ? {dailyWordGoal: Math.round(raw.dailyWordGoal)}
       : {}),
+    ...(typeof raw.seriesName === 'string' && raw.seriesName.trim()
+      ? {seriesName: raw.seriesName.trim().slice(0, 80)}
+      : {}),
+    ...(Array.isArray(raw.linkedProjectIds)
+      ? {
+          linkedProjectIds: Array.from(
+            new Set(
+              raw.linkedProjectIds.filter(
+                (id): id is string => typeof id === 'string' && Boolean(id) && id !== raw.id
+              )
+            )
+          ),
+        }
+      : {}),
+    ...(typeof raw.scratchpad === 'string' ? {scratchpad: raw.scratchpad} : {}),
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : now,
   };
@@ -149,11 +166,18 @@ export function loadLocalState(): CodexState {
           const light = sanitizeCoverUrl(w.light);
           const dark = sanitizeCoverUrl(w.dark);
           if (light || dark) {
+            const opacityRaw = typeof w.panelOpacity === 'number' && Number.isFinite(w.panelOpacity)
+              ? Math.max(20, Math.min(95, Math.round(w.panelOpacity)))
+              : undefined;
             wallpapers = {
               light: light ?? '/src/assets/images/author_hub_daylight_waves_1797776130499.jpg',
               dark: dark ?? '/src/assets/images/author_hub_dark_mesh_1797773204191.jpg',
               customLight: sanitizeCoverUrl(w.customLight),
               customDark: sanitizeCoverUrl(w.customDark),
+              ...(opacityRaw !== undefined ? {panelOpacity: opacityRaw} : {}),
+              ...(typeof w.autoContrastText === 'boolean'
+                ? {autoContrastText: w.autoContrastText}
+                : {}),
             };
           }
         }
@@ -588,24 +612,58 @@ export function collectNotesWithPath(nodes: CodexNode[], parentPath = ''): FlatN
   return out;
 }
 
-/** Extract all note IDs referenced inline via data-note-link or #lore-note:<id> anchors. */
-export function extractInlineNoteLinkIds(html: string): string[] {
-  if (!html || !html.includes('lore-note')) return [];
+/** Extract all inline lore entity references from note HTML. */
+export function extractInlineLoreLinks(
+  html: string
+): Array<{type: string; id: string; subId?: string}> {
+  if (!html || (!html.includes('lore-note') && !html.includes('data-lore-type') && !html.includes('#lore:'))) {
+    return [];
+  }
   const doc = new DOMParser().parseFromString(html, 'text/html');
-  const ids = new Set<string>();
-  doc.querySelectorAll('a[data-note-link], a[href^="#lore-note:"]').forEach((el) => {
-    const attrId = el.getAttribute('data-note-link');
-    if (attrId) {
-      ids.add(attrId);
-      return;
-    }
-    const href = el.getAttribute('href') ?? '';
-    if (href.startsWith('#lore-note:')) {
-      const parsed = href.slice('#lore-note:'.length).trim();
-      if (parsed) ids.add(parsed);
-    }
-  });
-  return Array.from(ids);
+  const seen = new Set<string>();
+  const out: Array<{type: string; id: string; subId?: string}> = [];
+  const push = (type: string, id: string, subId?: string) => {
+    if (!type || !id) return;
+    const key = `${type}:${id}:${subId ?? ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(subId ? {type, id, subId} : {type, id});
+  };
+  doc
+    .querySelectorAll('a[data-lore-type], a[href^="#lore:"], a[data-note-link], a[href^="#lore-note:"]')
+    .forEach((el) => {
+      const loreType = el.getAttribute('data-lore-type');
+      const loreId = el.getAttribute('data-lore-id');
+      if (loreType && loreId) {
+        push(loreType, loreId, el.getAttribute('data-lore-sub-id') || undefined);
+        return;
+      }
+      const href = el.getAttribute('href') ?? '';
+      if (href.startsWith('#lore:')) {
+        const parts = href.slice('#lore:'.length).split(':');
+        if (parts.length >= 2 && parts[0] && parts[1]) {
+          push(parts[0], parts[1], parts[2] || undefined);
+          return;
+        }
+      }
+      const attrId = el.getAttribute('data-note-link');
+      if (attrId) {
+        push('note', attrId);
+        return;
+      }
+      if (href.startsWith('#lore-note:')) {
+        const parsed = href.slice('#lore-note:'.length).trim();
+        if (parsed) push('note', parsed);
+      }
+    });
+  return out;
+}
+
+/** Extract all note IDs referenced inline via data-note-link, #lore-note:<id>, or data-lore-type="note". */
+export function extractInlineNoteLinkIds(html: string): string[] {
+  return extractInlineLoreLinks(html)
+    .filter((l) => l.type === 'note')
+    .map((l) => l.id);
 }
 
 /** All outgoing note IDs from a note (union of inline links and manual related links). */
@@ -617,4 +675,5 @@ export function getNoteOutgoingLinkIds(note: FileNode): string[] {
   ids.delete(note.id);
   return Array.from(ids);
 }
+
 

@@ -12,12 +12,16 @@ import {
   Target,
   Trash2,
   TrendingUp,
+  Users,
   X,
 } from 'lucide-react';
-import type {WritingSession} from '../types.ts';
+import type {CharacterProfile, WritingSession} from '../types.ts';
+import {countWordStats, stripHtml, type FlatNoteRef} from '../utils/storage.ts';
 
 interface WritingStatsWorkspaceProps {
   sessions: WritingSession[];
+  notes?: FlatNoteRef[];
+  characters?: CharacterProfile[];
   searchQuery?: string;
   totalBookWords?: number;
   wordGoal?: number;
@@ -62,6 +66,8 @@ export function formatClockTimer(totalSec: number): string {
 
 export function WritingStatsWorkspace({
   sessions,
+  notes = [],
+  characters = [],
   searchQuery = '',
   totalBookWords = 0,
   wordGoal,
@@ -78,7 +84,7 @@ export function WritingStatsWorkspace({
   const [bookGoalDraft, setBookGoalDraft] = useState('');
   const [dailyGoalDraft, setDailyGoalDraft] = useState('');
 
-  const {todayWords, streakDays} = useMemo(() => {
+  const {todayWords, streakDays, heatmapWeeks, activeDaysCount} = useMemo(() => {
     const dayTotals = new Map<string, number>();
     const toLocalKey = (d: Date) =>
       `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -87,7 +93,7 @@ export function WritingStatsWorkspace({
       const dt = new Date(s.endedAt);
       if (Number.isNaN(dt.getTime())) continue;
       const key = toLocalKey(dt);
-      dayTotals.set(key, (dayTotals.get(key) ?? 0) + s.wordsWritten);
+      dayTotals.set(key, (dayTotals.get(key) ?? 0) + Math.max(0, s.wordsWritten));
     }
 
     const now = new Date();
@@ -105,7 +111,41 @@ export function WritingStatsWorkspace({
       cursor.setDate(cursor.getDate() - 1);
     }
 
-    return {todayWords: Math.max(0, todayNet), streakDays: streak};
+    // Build 16-week (112-day) heatmap aligned to Sunday-Saturday columns
+    const end = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const start = new Date(end);
+    start.setDate(end.getDate() - 111);
+    start.setDate(start.getDate() - start.getDay());
+
+    const weeks: {key: string; dateLabel: string; words: number; future: boolean}[][] = [];
+    let currentWeek: {key: string; dateLabel: string; words: number; future: boolean}[] = [];
+    let activeDays = 0;
+    const walk = new Date(start);
+    while (walk <= end || currentWeek.length > 0) {
+      const key = toLocalKey(walk);
+      const future = walk > end;
+      const words = future ? 0 : dayTotals.get(key) ?? 0;
+      if (!future && words > 0) activeDays += 1;
+      currentWeek.push({
+        key,
+        dateLabel: walk.toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'}),
+        words,
+        future,
+      });
+      if (currentWeek.length === 7) {
+        weeks.push(currentWeek);
+        currentWeek = [];
+      }
+      walk.setDate(walk.getDate() + 1);
+      if (walk > end && currentWeek.length === 0) break;
+    }
+
+    return {
+      todayWords: Math.max(0, todayNet),
+      streakDays: streak,
+      heatmapWeeks: weeks,
+      activeDaysCount: activeDays,
+    };
   }, [sessions]);
 
   const startEditGoals = () => {
@@ -349,6 +389,58 @@ export function WritingStatsWorkspace({
           </div>
         </div>
       )}
+
+      {/* 16-Week Daily Writing Activity Heatmap */}
+      <div className="mt-4 border-t border-zinc-900/[0.08] pt-3.5 dark:border-white/[0.08]">
+        <div className="mb-2 flex items-center justify-between gap-2 text-[11px]">
+          <span className="font-medium text-zinc-700 dark:text-zinc-200">
+            Daily Activity (last 16 weeks)
+          </span>
+          <span className="tabular-nums text-zinc-500 dark:text-zinc-400">
+            {activeDaysCount} active {activeDaysCount === 1 ? 'day' : 'days'}
+          </span>
+        </div>
+        <div className="overflow-x-auto pb-1">
+          <div className="inline-flex gap-1">
+            {heatmapWeeks.map((week, wIdx) => (
+              <div key={`wk-${wIdx}`} className="flex flex-col gap-1">
+                {week.map((day) => {
+                  let cls = 'bg-zinc-900/[0.06] dark:bg-white/[0.07]';
+                  if (day.future) {
+                    cls = 'bg-transparent';
+                  } else if (day.words > 0) {
+                    const ratio = dailyWordGoal && dailyWordGoal > 0 ? day.words / dailyWordGoal : day.words / 500;
+                    if (ratio >= 1) cls = 'bg-emerald-500 dark:bg-emerald-400';
+                    else if (ratio >= 0.6) cls = 'bg-emerald-500/70 dark:bg-emerald-400/70';
+                    else if (ratio >= 0.3) cls = 'bg-emerald-500/45 dark:bg-emerald-400/45';
+                    else cls = 'bg-emerald-500/25 dark:bg-emerald-400/25';
+                  }
+                  return (
+                    <span
+                      key={day.key}
+                      title={
+                        day.future
+                          ? ''
+                          : `${day.dateLabel}: ${day.words.toLocaleString()} words`
+                      }
+                      className={`h-3 w-3 rounded-[3px] transition-transform hover:scale-125 ${cls}`}
+                    />
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="mt-1.5 flex items-center justify-end gap-1 text-[10px] text-zinc-500 dark:text-zinc-400">
+          <span>Less</span>
+          <span className="h-2.5 w-2.5 rounded-[2px] bg-zinc-900/[0.06] dark:bg-white/[0.07]" />
+          <span className="h-2.5 w-2.5 rounded-[2px] bg-emerald-500/25 dark:bg-emerald-400/25" />
+          <span className="h-2.5 w-2.5 rounded-[2px] bg-emerald-500/45 dark:bg-emerald-400/45" />
+          <span className="h-2.5 w-2.5 rounded-[2px] bg-emerald-500/70 dark:bg-emerald-400/70" />
+          <span className="h-2.5 w-2.5 rounded-[2px] bg-emerald-500 dark:bg-emerald-400" />
+          <span>More</span>
+        </div>
+      </div>
     </div>
   );
 
@@ -786,6 +878,172 @@ export function WritingStatsWorkspace({
           </div>
         )}
       </div>
+
+      {/* Character Arc & POV Balance */}
+      {(notes.length > 0 || characters.length > 0) &&
+        (() => {
+          const charMap = new Map(characters.map((c) => [c.id, c]));
+          const povMap = new Map<string, {name: string; color: string; chapters: number; words: number}>();
+          let unassignedChapters = 0;
+          let unassignedWords = 0;
+          for (const ref of notes) {
+            const wc = countWordStats(ref.node.content || '').words;
+            const pid = ref.node.povCharacterId;
+            if (pid && charMap.has(pid)) {
+              const ch = charMap.get(pid)!;
+              const prev = povMap.get(pid) ?? {
+                name: ch.name,
+                color: ch.accentColor || '#007AFF',
+                chapters: 0,
+                words: 0,
+              };
+              prev.chapters += 1;
+              prev.words += wc;
+              povMap.set(pid, prev);
+            } else {
+              unassignedChapters += 1;
+              unassignedWords += wc;
+            }
+          }
+          const povRows = Array.from(povMap.values()).sort((a, b) => b.words - a.words);
+          const totalPovWords =
+            povRows.reduce((acc, r) => acc + r.words, 0) + unassignedWords;
+
+          const plainNotes = notes.map((ref) => stripHtml(ref.node.content || ''));
+          const escapeRx = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const arcRows = characters
+            .map((ch) => {
+              const terms = [ch.name, ch.alias ?? ''].map((s) => s.trim()).filter((s) => s.length >= 2);
+              let chaptersPresent = 0;
+              let mentions = 0;
+              if (terms.length > 0) {
+                const rxs = Array.from(new Set(terms.map((t) => t.toLowerCase()))).map(
+                  (t) => new RegExp(`\\b${escapeRx(t)}\\b`, 'gi')
+                );
+                for (const txt of plainNotes) {
+                  let chHits = 0;
+                  for (const rx of rxs) {
+                    rx.lastIndex = 0;
+                    const found = txt.match(rx);
+                    if (found) chHits += found.length;
+                  }
+                  if (chHits > 0) {
+                    chaptersPresent += 1;
+                    mentions += chHits;
+                  }
+                }
+              }
+              return {ch, chaptersPresent, mentions};
+            })
+            .filter((r) => r.mentions > 0)
+            .sort((a, b) => b.mentions - a.mentions)
+            .slice(0, 8);
+          const maxMentions = Math.max(1, ...arcRows.map((r) => r.mentions));
+
+          if (povRows.length === 0 && arcRows.length === 0) return null;
+
+          return (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {povRows.length > 0 && (
+                <div className="rounded-3xl border border-white/55 bg-white/62 p-5 shadow-sm backdrop-blur-xl dark:border-white/12 dark:bg-zinc-900/55">
+                  <div className="mb-3 flex items-center justify-between">
+                    <h3 className="flex items-center gap-2 text-sm font-bold text-zinc-900 dark:text-zinc-50">
+                      <Users className="h-4 w-4 text-[#007AFF] dark:text-[#5AC8FA]" />
+                      POV Word Balance
+                    </h3>
+                    <span className="text-[11px] text-zinc-500 tabular-nums">
+                      {notes.length} chapter{notes.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <div className="mb-3 flex h-3 w-full overflow-hidden rounded-full bg-zinc-900/10 dark:bg-white/10">
+                    {povRows.map((row) => {
+                      const pct = totalPovWords > 0 ? (row.words / totalPovWords) * 100 : 0;
+                      return (
+                        <div
+                          key={row.name}
+                          style={{width: `${pct}%`, backgroundColor: row.color}}
+                          title={`${row.name}: ${row.words.toLocaleString()} words (${Math.round(pct)}%)`}
+                        />
+                      );
+                    })}
+                    {unassignedWords > 0 && (
+                      <div
+                        className="bg-zinc-400/50"
+                        style={{width: `${totalPovWords > 0 ? (unassignedWords / totalPovWords) * 100 : 0}%`}}
+                        title={`Unassigned POV: ${unassignedWords.toLocaleString()} words`}
+                      />
+                    )}
+                  </div>
+                  <ul className="space-y-1.5 text-xs">
+                    {povRows.map((row) => {
+                      const pct = totalPovWords > 0 ? Math.round((row.words / totalPovWords) * 100) : 0;
+                      return (
+                        <li key={row.name} className="flex items-center justify-between gap-2">
+                          <span className="flex min-w-0 items-center gap-2 text-zinc-800 dark:text-zinc-200">
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{backgroundColor: row.color}}
+                            />
+                            <span className="truncate font-medium">{row.name}</span>
+                          </span>
+                          <span className="shrink-0 tabular-nums text-zinc-500 dark:text-zinc-400">
+                            {row.chapters} ch · {row.words.toLocaleString()}w · {pct}%
+                          </span>
+                        </li>
+                      );
+                    })}
+                    {unassignedChapters > 0 && (
+                      <li className="flex items-center justify-between gap-2 text-zinc-500">
+                        <span className="flex items-center gap-2">
+                          <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-zinc-400/60" />
+                          Unassigned
+                        </span>
+                        <span className="tabular-nums">
+                          {unassignedChapters} ch · {unassignedWords.toLocaleString()}w
+                        </span>
+                      </li>
+                    )}
+                  </ul>
+                </div>
+              )}
+
+              {arcRows.length > 0 && (
+                <div className="rounded-3xl border border-white/55 bg-white/62 p-5 shadow-sm backdrop-blur-xl dark:border-white/12 dark:bg-zinc-900/55">
+                  <div className="mb-3 flex items-center justify-between">
+                    <h3 className="flex items-center gap-2 text-sm font-bold text-zinc-900 dark:text-zinc-50">
+                      <TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                      Character Presence Across Chapters
+                    </h3>
+                    <span className="text-[11px] text-zinc-500">Top {arcRows.length}</span>
+                  </div>
+                  <div className="space-y-2.5">
+                    {arcRows.map(({ch, chaptersPresent, mentions}) => (
+                      <div key={ch.id} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="truncate font-medium text-zinc-800 dark:text-zinc-200">
+                            {ch.name}
+                          </span>
+                          <span className="shrink-0 tabular-nums text-zinc-500 dark:text-zinc-400">
+                            {mentions}× in {chaptersPresent}/{notes.length} ch
+                          </span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-900/10 dark:bg-white/10">
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{
+                              width: `${Math.max(4, Math.round((mentions / maxMentions) * 100))}%`,
+                              backgroundColor: ch.accentColor || '#007AFF',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
     </div>
   );
 }

@@ -4,6 +4,8 @@ import {
   ArrowLeft,
   BookMarked,
   BookOpen,
+  BookOpenCheck,
+  Columns2,
   Dices,
   Download,
   FilePlus,
@@ -15,18 +17,21 @@ import {
   HelpCircle,
   History,
   Image as ImageIcon,
+  LayoutGrid,
   Link2,
   Map as MapIcon,
   Maximize2,
   MessageSquare,
   Minimize2,
   Moon,
+  NotebookPen,
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
   Play,
   Plus,
   RefreshCw,
+  Replace,
   Rows3,
   Search,
   Share2,
@@ -36,14 +41,21 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import {BookSearchReplaceModal} from './components/BookSearchReplaceModal.tsx';
 import {CharacterAvatar} from './components/CharacterAvatar.tsx';
 import {CharacterDirectory} from './components/CharacterDirectory.tsx';
 import {CharacterModal, type CharacterDraft} from './components/CharacterModal.tsx';
 import {CommentsPanel} from './components/CommentsPanel.tsx';
 import {CompileManuscriptModal} from './components/CompileManuscriptModal.tsx';
 import {ConfirmDialog} from './components/ConfirmDialog.tsx';
+import {
+  CHAPTER_STATUS_OPTIONS,
+  CHAPTER_STATUS_STYLE,
+  CorkboardView,
+} from './components/CorkboardView.tsx';
 import {CustomMetadataModal} from './components/CustomMetadataModal.tsx';
 import {Dashboard} from './components/Dashboard.tsx';
+import {DiagnosticsModal} from './components/DiagnosticsModal.tsx';
 import {FileTree} from './components/FileTree.tsx';
 import {GeneratorsWorkspace, type GeneratorTab} from './components/GeneratorsWorkspace.tsx';
 import {KeyboardShortcutsModal} from './components/KeyboardShortcutsModal.tsx';
@@ -51,6 +63,7 @@ import {LinkNoteModal} from './components/LinkNoteModal.tsx';
 import {MapLibraryWorkspace} from './components/MapLibraryWorkspace.tsx';
 import {MindMapWorkspace} from './components/MindMapWorkspace.tsx';
 import {NoteSnapshotsPanel} from './components/NoteSnapshotsPanel.tsx';
+import {ScratchpadDrawer} from './components/ScratchpadDrawer.tsx';
 import {ProjectCover} from './components/ProjectCover.tsx';
 import {ProjectModal, type ProjectDraft} from './components/ProjectModal.tsx';
 import {QuickSwitcherModal, type QuickJumpTarget} from './components/QuickSwitcherModal.tsx';
@@ -59,6 +72,10 @@ import {
   type RichTextEditorActions,
   type TypingActivityEvent,
 } from './components/RichTextEditor.tsx';
+import {
+  SeriesLinkModal,
+  type CarryOverResult,
+} from './components/SeriesLinkModal.tsx';
 import {TimelineMetaModal} from './components/TimelineModal.tsx';
 import {TimelineWorkspace} from './components/TimelineWorkspace.tsx';
 import {WallpaperModal} from './components/WallpaperModal.tsx';
@@ -69,6 +86,7 @@ import {
   formatDurationCompact,
 } from './components/WritingStatsWorkspace.tsx';
 import type {
+  ChapterStatus,
   CharacterProfile,
   CodexNode,
   CodexState,
@@ -78,7 +96,10 @@ import type {
   EditorSizeMode,
   FileNode,
   FolderNode,
+  LoreLinkTarget,
+  LoreLinkType,
   MarkovList,
+  Corkboard,
   MindMap,
   NoteSnapshot,
   Project,
@@ -128,8 +149,11 @@ import {
   updateNodeById,
 } from './utils/storage.ts';
 import {
+  DEFAULT_DARK_PANEL_OPACITY,
   DEFAULT_DARK_WALLPAPER,
+  DEFAULT_LIGHT_PANEL_OPACITY,
   DEFAULT_LIGHT_WALLPAPER,
+  measureImageLuminance,
 } from './utils/wallpapers.ts';
 
 const EDITOR_SIZE_MODE_KEY = 'author_hub_editor_size_mode';
@@ -193,6 +217,14 @@ export default function App() {
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [compileModalOpen, setCompileModalOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [searchReplaceOpen, setSearchReplaceOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
+  const [splitRefOpen, setSplitRefOpen] = useState(false);
+  const [splitRefKey, setSplitRefKey] = useState<string>('');
+  const [notesViewMode, setNotesViewMode] = useState<'editor' | 'corkboard'>('editor');
+  const [chapterMetaOpen, setChapterMetaOpen] = useState(false);
+  const [seriesModalProjectId, setSeriesModalProjectId] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [focusWorldEntryId, setFocusWorldEntryId] = useState<string | null>(null);
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
@@ -202,6 +234,7 @@ export default function App() {
   const [newTimelineModalOpen, setNewTimelineModalOpen] = useState(false);
   const [wallpaperModalOpen, setWallpaperModalOpen] = useState(false);
   const [linkNoteModalOpen, setLinkNoteModalOpen] = useState(false);
+  const [selectedLinkText, setSelectedLinkText] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [wpmSession, setWpmSession] = useState<{
     fileId: string;
@@ -270,6 +303,8 @@ export default function App() {
   const sidebarMountedRef = useRef(false);
   const editorActionsRef = useRef<RichTextEditorActions | null>(null);
 
+  const [detectedContrast, setDetectedContrast] = useState<'light' | 'dark' | null>(null);
+
   const isDark = state.theme === 'dark';
   const wallpapers: WallpaperPreferences = useMemo(
     () => ({
@@ -277,10 +312,15 @@ export default function App() {
       dark: state.wallpapers?.dark || DEFAULT_DARK_WALLPAPER,
       customLight: state.wallpapers?.customLight,
       customDark: state.wallpapers?.customDark,
+      panelOpacity: state.wallpapers?.panelOpacity,
+      autoContrastText: Boolean(state.wallpapers?.autoContrastText),
     }),
     [state.wallpapers]
   );
   const wallpaperUrl = isDark ? wallpapers.dark : wallpapers.light;
+  const panelOpacityPct =
+    wallpapers.panelOpacity ??
+    (isDark ? DEFAULT_DARK_PANEL_OPACITY : DEFAULT_LIGHT_PANEL_OPACITY);
 
   const activeProject = useMemo(
     () => state.projects.find((p) => p.id === state.activeProjectId) ?? null,
@@ -464,12 +504,13 @@ export default function App() {
     const rootEl = glassRootRef.current;
     if (!rootEl) return;
 
+    const t = Math.max(0, Math.min(1, (panelOpacityPct - 20) / 75));
     const glass = new LiquidGlass(rootEl, {
       targets: '[data-lg-surface]',
       backdrop: wallpaperUrl,
-      tint: isDark ? 0.56 : 0.36,
+      tint: isDark ? 0.28 + t * 0.64 : 0.16 + t * 0.72,
       tintTone: isDark ? 'dark' : 'light',
-      frost: isDark ? 0.2 : 0.14,
+      frost: isDark ? 0.14 + t * 0.34 : 0.1 + t * 0.3,
       material: GLASS_MATERIAL,
       fallback: 'css',
     });
@@ -481,17 +522,53 @@ export default function App() {
     };
   }, []);
 
-  // Live-update glass surface optics and backdrop when theme changes (no WebGL teardown)
+  // Live-update glass surface optics, backdrop, and CSS panel backing when theme/opacity/wallpaper changes
   useEffect(() => {
+    const t = Math.max(0, Math.min(1, (panelOpacityPct - 20) / 75));
     const glass = glassInstanceRef.current;
-    if (!glass) return;
-    glass.update({
-      backdrop: wallpaperUrl,
-      tint: isDark ? 0.56 : 0.36,
-      tintTone: isDark ? 'dark' : 'light',
-      frost: isDark ? 0.2 : 0.14,
+    if (glass) {
+      glass.update({
+        backdrop: wallpaperUrl,
+        tint: isDark ? 0.28 + t * 0.64 : 0.16 + t * 0.72,
+        tintTone: isDark ? 'dark' : 'light',
+        frost: isDark ? 0.14 + t * 0.34 : 0.1 + t * 0.3,
+      });
+    }
+    const root = document.documentElement;
+    // Only add extra CSS backing when user raises opacity above default glass range for busy backgrounds
+    const extraLight = wallpapers.panelOpacity !== undefined ? Math.max(0, (panelOpacityPct - 35) / 60) * 0.82 : 0;
+    const extraDark = wallpapers.panelOpacity !== undefined ? Math.max(0, (panelOpacityPct - 35) / 60) * 0.86 : 0;
+    root.style.setProperty('--panel-bg-light', extraLight > 0 ? `rgba(255, 255, 255, ${extraLight.toFixed(3)})` : 'transparent');
+    root.style.setProperty('--panel-bg-dark', extraDark > 0 ? `rgba(15, 20, 34, ${extraDark.toFixed(3)})` : 'transparent');
+    root.style.setProperty('--panel-bg-fallback-light', `rgba(255, 255, 255, ${(0.24 + t * 0.72).toFixed(3)})`);
+    root.style.setProperty('--panel-bg-fallback-dark', `rgba(18, 24, 42, ${(0.26 + t * 0.7).toFixed(3)})`);
+  }, [isDark, wallpaperUrl, panelOpacityPct, wallpapers.panelOpacity]);
+
+  // Opt-in auto-contrast text mode: sample wallpaper brightness and flip text contrast when enabled
+  useEffect(() => {
+    const root = document.documentElement;
+    if (!wallpapers.autoContrastText) {
+      root.removeAttribute('data-auto-contrast');
+      setDetectedContrast(null);
+      return;
+    }
+    let cancelled = false;
+    void measureImageLuminance(wallpaperUrl).then((lum) => {
+      if (cancelled) return;
+      if (lum === null) {
+        const fallbackContrast: 'light' | 'dark' = isDark ? 'light' : 'dark';
+        setDetectedContrast(fallbackContrast);
+        root.setAttribute('data-auto-contrast', fallbackContrast);
+        return;
+      }
+      const nextContrast: 'light' | 'dark' = lum > 0.52 ? 'dark' : 'light';
+      setDetectedContrast(nextContrast);
+      root.setAttribute('data-auto-contrast', nextContrast);
     });
-  }, [isDark, wallpaperUrl]);
+    return () => {
+      cancelled = true;
+    };
+  }, [wallpapers.autoContrastText, wallpaperUrl, isDark]);
 
   // Keep WebGL glass locked when switching between Dashboard / Notes / Characters
   useEffect(() => {
@@ -650,12 +727,8 @@ export default function App() {
     [activeFile]
   );
 
-  const handleEditorShortcut = (action: 'focus' | 'quickSwitcher' | 'escape') => {
+  const handleEditorShortcut = (action: 'focus' | 'escape') => {
     if (!activeProject) return;
-    if (action === 'quickSwitcher') {
-      setQuickSwitcherOpen((prev) => !prev);
-      return;
-    }
     if (action === 'focus') {
       if (workspaceSection === 'notes' && activeFile) {
         setFocusMode((prev) => !prev);
@@ -696,6 +769,16 @@ export default function App() {
           e.preventDefault();
           setFocusMode((prev) => !prev);
         }
+        return;
+      }
+      if (mod && e.shiftKey && (e.code === 'KeyH' || key === 'h')) {
+        e.preventDefault();
+        setSearchReplaceOpen((prev) => !prev);
+        return;
+      }
+      if (mod && e.shiftKey && (e.code === 'KeyJ' || key === 'j')) {
+        e.preventDefault();
+        setScratchpadOpen((prev) => !prev);
         return;
       }
       const target = e.target as HTMLElement | null;
@@ -1479,6 +1562,48 @@ export default function App() {
     setNotice({text: `Created character "${newChar.name}" from spark.`, tone: 'info'});
   };
 
+  const handleCreateWorldEntryFromGenerator = (
+    draft: Omit<WorldEntry, 'id' | 'createdAt' | 'updatedAt'>
+  ) => {
+    const now = new Date().toISOString();
+    const entry: WorldEntry = {
+      ...draft,
+      id: generateId('we'),
+      createdAt: now,
+      updatedAt: now,
+    };
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      worldEntries: [entry, ...(proj.worldEntries ?? [])],
+    }));
+    setNotice({
+      text: `Saved "${entry.name}" to World DB (${entry.kind}).`,
+      tone: 'info',
+    });
+  };
+
+  const handleCreateNoteFromGenerator = (title: string, htmlContent: string) => {
+    const now = new Date().toISOString();
+    const newNote: FileNode = {
+      id: generateId('note'),
+      name: title.trim() || 'Generated Idea',
+      type: 'file',
+      content: htmlContent,
+      status: 'Outline',
+      updatedAt: now,
+    };
+    updateActiveProject((proj) => ({
+      ...proj,
+      activeFile: newNote.id,
+      updatedAt: now,
+      nodes: insertChildNode(proj.nodes, null, newNote),
+    }));
+    setWorkspaceSection('notes');
+    setNotesViewMode('editor');
+    setNotice({text: `Created note "${newNote.name}".`, tone: 'info'});
+  };
+
   // --- Google Docs-style Inline Comment actions ---
   const activeFileComments: DocumentComment[] = activeFile?.comments ?? [];
   const openCommentCount = activeFileComments.filter((c) => !c.resolved).length;
@@ -1525,6 +1650,152 @@ export default function App() {
     if (!activeFile) return;
     editorActionsRef.current?.insertNoteLink(target.id, target.name);
     setNotice({text: `Linked to "${target.name}".`, tone: 'info'});
+  };
+
+  const handleInsertLoreInline = (target: LoreLinkTarget) => {
+    if (!activeFile) return;
+    editorActionsRef.current?.insertLoreLink(target);
+    setNotice({text: `Linked text to "${target.label}".`, tone: 'info'});
+  };
+
+  const loreLinkTargets = useMemo<LoreLinkTarget[]>(() => {
+    const out: LoreLinkTarget[] = [];
+    for (const n of allBookNotes) {
+      out.push({type: 'note', id: n.id, label: n.name});
+    }
+    for (const c of activeCharacters) {
+      out.push({type: 'character', id: c.id, label: c.name});
+    }
+    for (const w of activeWorldEntries) {
+      out.push({type: 'world', id: w.id, label: w.name});
+    }
+    for (const mp of activeMaps) {
+      out.push({type: 'map', id: mp.id, label: mp.name});
+      for (const loc of mp.locations) {
+        out.push({type: 'pin', id: mp.id, subId: loc.id, label: loc.name});
+      }
+    }
+    for (const tl of activeTimelines) {
+      out.push({type: 'timeline', id: tl.id, label: tl.name});
+      for (const ev of tl.events) {
+        out.push({type: 'event', id: tl.id, subId: ev.id, label: ev.title});
+      }
+    }
+    for (const mm of activeMindMaps) {
+      out.push({type: 'mindmap', id: mm.id, label: mm.name});
+    }
+    return out;
+  }, [allBookNotes, activeCharacters, activeWorldEntries, activeMaps, activeTimelines, activeMindMaps]);
+
+  const handleBookReplace = (
+    updates: Array<{fileId: string; newContent: string; count: number}>,
+    findTerm: string,
+    replaceTerm: string
+  ) => {
+    if (!activeProject || updates.length === 0) return;
+    const now = new Date().toISOString();
+    const total = updates.reduce((acc, u) => acc + u.count, 0);
+    updateActiveProject((project) => {
+      let nodes = project.nodes;
+      for (const u of updates) {
+        nodes = updateNodeById(nodes, u.fileId, (node) => {
+          if (node.type !== 'file') return node;
+          const prevSnaps = node.snapshots ?? [];
+          const backupSnap = {
+            id: generateId('snap'),
+            label: `Before replace "${findTerm.slice(0, 20)}"`,
+            content: node.content,
+            words: countWordStats(node.content).words,
+            createdAt: now,
+          };
+          return {
+            ...node,
+            content: u.newContent,
+            snapshots: [...prevSnaps, backupSnap].slice(-30),
+            updatedAt: now,
+          };
+        });
+      }
+      return {...project, nodes, updatedAt: now};
+    });
+    const activeUpdate = updates.find((u) => u.fileId === activeFile?.id);
+    if (activeUpdate) {
+      editorActionsRef.current?.setContent(activeUpdate.newContent);
+    }
+    setNotice({
+      text: `Replaced ${total} match${total === 1 ? '' : 'es'} across ${updates.length} note${updates.length === 1 ? '' : 's'} (snapshots saved).`,
+      tone: 'info',
+    });
+  };
+
+  const handleOpenLoreLink = (target: {type: LoreLinkType; id: string; subId?: string}) => {
+    setFocusMode(false);
+    if (target.type === 'note') {
+      handleOpenLinkedNote(target.id);
+      return;
+    }
+    if (target.type === 'character') {
+      const exists = activeCharacters.some((c) => c.id === target.id);
+      if (!exists) {
+        setNotice({text: 'That linked character no longer exists in this book.', tone: 'error'});
+        return;
+      }
+      setSelectedCharacterId(target.id);
+      setWorkspaceSection('characters');
+      return;
+    }
+    if (target.type === 'world') {
+      const exists = activeWorldEntries.some((w) => w.id === target.id);
+      if (!exists) {
+        setNotice({text: 'That linked World DB entry no longer exists in this book.', tone: 'error'});
+        return;
+      }
+      handleOpenWorldEntry(target.id);
+      return;
+    }
+    if (target.type === 'map' || target.type === 'pin') {
+      const exists = activeMaps.some((m) => m.id === target.id);
+      if (!exists) {
+        setNotice({text: 'That linked map no longer exists in this book.', tone: 'error'});
+        return;
+      }
+      setActiveMapId(target.id);
+      setWorkspaceSection('maps');
+      return;
+    }
+    if (target.type === 'timeline') {
+      const exists = activeTimelines.some((t) => t.id === target.id);
+      if (!exists) {
+        setNotice({text: 'That linked timeline no longer exists in this book.', tone: 'error'});
+        return;
+      }
+      setActiveTimelineId(target.id);
+      setWorkspaceSection('timelines');
+      return;
+    }
+    if (target.type === 'event') {
+      const tl = activeTimelines.find((t) => t.id === target.id);
+      if (!tl) {
+        setNotice({text: 'That linked event timeline no longer exists in this book.', tone: 'error'});
+        return;
+      }
+      if (target.subId && tl.events.some((ev) => ev.id === target.subId)) {
+        handleOpenTimelineEvent(target.id, target.subId);
+      } else {
+        setActiveTimelineId(target.id);
+        setWorkspaceSection('timelines');
+      }
+      return;
+    }
+    if (target.type === 'mindmap') {
+      const exists = activeMindMaps.some((mm) => mm.id === target.id);
+      if (!exists) {
+        setNotice({text: 'That linked mind map no longer exists in this book.', tone: 'error'});
+        return;
+      }
+      setActiveMindMapId(target.id);
+      setWorkspaceSection('mindmaps');
+    }
   };
 
   const handleAddRelatedNoteLink = (target: (typeof allBookNotes)[number]) => {
@@ -1796,10 +2067,152 @@ export default function App() {
   // --- Note / Folder actions inside the active book ---
   const handleSelectFile = (id: string) => {
     setWorkspaceSection('notes');
+    setNotesViewMode('editor');
     setActiveCommentId(null);
     setPendingCommentQuote(null);
     updateActiveProject((proj) => ({...proj, activeFile: id}));
     closeSidebarOnMobile();
+  };
+
+  const handleUpdateNoteMeta = (
+    fileId: string,
+    patch: Partial<Pick<FileNode, 'status' | 'wordTarget' | 'synopsis' | 'povCharacterId'>>
+  ) => {
+    const now = new Date().toISOString();
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      nodes: updateNodeById(proj.nodes, fileId, (node) =>
+        node.type === 'file' ? {...node, ...patch, updatedAt: now} : node
+      ),
+    }));
+  };
+
+  const handleReorderNote = (
+    draggedId: string,
+    targetId: string,
+    position: 'before' | 'after' = 'before'
+  ) => {
+    if (draggedId === targetId) return;
+    const now = new Date().toISOString();
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      nodes: moveNodeInTree(proj.nodes, draggedId, targetId, position),
+    }));
+  };
+
+  const handleUpdateSeriesName = (projectId: string, seriesName: string) => {
+    const trimmed = seriesName.slice(0, 80);
+    const now = new Date().toISOString();
+    setState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) =>
+        p.id === projectId
+          ? {...p, seriesName: trimmed || undefined, updatedAt: now}
+          : p
+      ),
+    }));
+  };
+
+  const handleToggleLinkProject = (projectAId: string, projectBId: string) => {
+    if (projectAId === projectBId) return;
+    const now = new Date().toISOString();
+    setState((prev) => {
+      const projA = prev.projects.find((p) => p.id === projectAId);
+      const projB = prev.projects.find((p) => p.id === projectBId);
+      if (!projA || !projB) return prev;
+      const alreadyLinked = (projA.linkedProjectIds ?? []).includes(projectBId);
+      const sharedSeries = projA.seriesName || projB.seriesName;
+      return {
+        ...prev,
+        projects: prev.projects.map((p) => {
+          if (p.id === projectAId) {
+            const nextIds = alreadyLinked
+              ? (p.linkedProjectIds ?? []).filter((id) => id !== projectBId)
+              : Array.from(new Set([...(p.linkedProjectIds ?? []), projectBId]));
+            return {
+              ...p,
+              linkedProjectIds: nextIds,
+              seriesName: !alreadyLinked && !p.seriesName && sharedSeries ? sharedSeries : p.seriesName,
+              updatedAt: now,
+            };
+          }
+          if (p.id === projectBId) {
+            const nextIds = alreadyLinked
+              ? (p.linkedProjectIds ?? []).filter((id) => id !== projectAId)
+              : Array.from(new Set([...(p.linkedProjectIds ?? []), projectAId]));
+            return {
+              ...p,
+              linkedProjectIds: nextIds,
+              seriesName: !alreadyLinked && !p.seriesName && sharedSeries ? sharedSeries : p.seriesName,
+              updatedAt: now,
+            };
+          }
+          return p;
+        }),
+      };
+    });
+  };
+
+  const handleCarryOverItems = (sourceProject: Project, payload: CarryOverResult) => {
+    const targetId = seriesModalProjectId;
+    if (!targetId || payload.totalCount === 0) return;
+    const now = new Date().toISOString();
+    setState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((proj) => {
+        if (proj.id !== targetId) return proj;
+        let nextNodes = proj.nodes;
+        if (payload.notes.length > 0) {
+          const folderName = `From ${sourceProject.title}`;
+          const existingFolder = nextNodes.find(
+            (n): n is FolderNode => n.type === 'folder' && n.name === folderName
+          );
+          if (existingFolder) {
+            nextNodes = nextNodes.map((n) =>
+              n.id === existingFolder.id && n.type === 'folder'
+                ? {...n, isOpen: true, children: [...n.children, ...payload.notes]}
+                : n
+            );
+          } else if (payload.notes.length === 1) {
+            nextNodes = [...nextNodes, payload.notes[0]];
+          } else {
+            const folder: FolderNode = {
+              id: generateId('folder'),
+              name: folderName,
+              type: 'folder',
+              isOpen: true,
+              children: payload.notes,
+            };
+            nextNodes = [...nextNodes, folder];
+          }
+        }
+        const existingIdeas = new Set(proj.savedIdeas ?? []);
+        const mergedIdeas = [...(proj.savedIdeas ?? [])];
+        for (const idea of payload.savedIdeas) {
+          if (!existingIdeas.has(idea)) {
+            existingIdeas.add(idea);
+            mergedIdeas.push(idea);
+          }
+        }
+        return {
+          ...proj,
+          nodes: nextNodes,
+          characters: [...(proj.characters ?? []), ...payload.characters],
+          worldEntries: [...(proj.worldEntries ?? []), ...payload.worldEntries],
+          timelines: [...(proj.timelines ?? []), ...payload.timelines],
+          mindMaps: [...(proj.mindMaps ?? []), ...payload.mindMaps],
+          maps: [...(proj.maps ?? []), ...payload.maps],
+          savedIdeas: mergedIdeas,
+          updatedAt: now,
+        };
+      }),
+    }));
+    setNotice({
+      text: `Carried over ${payload.totalCount} item${payload.totalCount === 1 ? '' : 's'} from "${sourceProject.title}".`,
+      tone: 'info',
+    });
   };
 
   const handleToggleFolder = (id: string) => {
@@ -1826,6 +2239,34 @@ export default function App() {
       activeFile: newNote.id,
       updatedAt: now,
       nodes: insertChildNode(proj.nodes, parentFolderId, newNote),
+    }));
+  };
+
+  const handleCreateNoteFromSticky = (title: string, synopsis: string): string => {
+    const now = new Date().toISOString();
+    const newNote: FileNode = {
+      id: generateId('note'),
+      name: title.trim() || 'Untitled Scene',
+      type: 'file',
+      content: '',
+      status: 'Outline',
+      ...(synopsis.trim() ? {synopsis: synopsis.trim()} : {}),
+      updatedAt: now,
+    };
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      nodes: insertChildNode(proj.nodes, null, newNote),
+    }));
+    return newNote.id;
+  };
+
+  const handleChangeCorkboards = (next: Corkboard[]) => {
+    const now = new Date().toISOString();
+    updateActiveProject((proj) => ({
+      ...proj,
+      corkboards: next,
+      updatedAt: now,
     }));
   };
 
@@ -2174,6 +2615,7 @@ export default function App() {
               setProjectModal({open: true, mode: 'edit', target: project})
             }
             onDuplicateProject={handleDuplicateProject}
+            onLinkSeries={(project) => setSeriesModalProjectId(project.id)}
             onTogglePinProject={handleTogglePinProject}
             onDeleteProject={handleRequestDeleteProject}
             onToggleTheme={handleToggleTheme}
@@ -2234,15 +2676,30 @@ export default function App() {
                       </span>
                     </div>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setSidebarOpen(false)}
-                    title="Collapse sidebar"
-                    aria-label="Collapse sidebar"
-                    className="glass-icon-btn h-8 w-8 shrink-0"
-                  >
-                    <PanelLeftClose className="h-4 w-4" />
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setSeriesModalProjectId(activeProject.id)}
+                      title="Series & linked books — carry over notes, characters, maps, and lore"
+                      aria-label="Series and linked books"
+                      className={`glass-icon-btn h-8 w-8 shrink-0 ${
+                        (activeProject.linkedProjectIds?.length ?? 0) > 0
+                          ? '!text-[#0058B8] dark:!text-[#5AC8FA]'
+                          : ''
+                      }`}
+                    >
+                      <Link2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSidebarOpen(false)}
+                      title="Collapse sidebar"
+                      aria-label="Collapse sidebar"
+                      className="glass-icon-btn h-8 w-8 shrink-0"
+                    >
+                      <PanelLeftClose className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
 
                 {/* 8-Icon Section Switcher: Notes | Characters | Timelines | Mind Map | Maps | Generators | World DB | Stats */}
@@ -2627,6 +3084,8 @@ export default function App() {
                           [
                             {id: 'markov', label: 'Names'},
                             {id: 'places', label: 'Places'},
+                            {id: 'fauna', label: 'Fauna & Creatures'},
+                            {id: 'materials', label: 'Materials'},
                             {id: 'scenes', label: 'Scenes & Prompts'},
                             {id: 'factions', label: 'Factions & Guilds'},
                             {id: 'relics', label: 'Relics & Spells'},
@@ -2835,8 +3294,19 @@ export default function App() {
                     )}
                     <button
                       type="button"
+                      onClick={() => setScratchpadOpen((v) => !v)}
+                      title="Global scratchpad (Ctrl/Cmd+Shift+J)"
+                      aria-label="Toggle global scratchpad"
+                      className={`glass-btn h-8 w-8 p-0 ${
+                        scratchpadOpen ? '!border-amber-500/60 !text-amber-600 dark:!text-amber-300' : ''
+                      }`}
+                    >
+                      <NotebookPen className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setShortcutsOpen(true)}
-                      title="Keyboard shortcuts (Shift+?)"
+                      title="Keyboard shortcuts & help (Shift+?)"
                       aria-label="Keyboard shortcuts"
                       className="glass-btn h-8 w-8 p-0"
                     >
@@ -2906,7 +3376,27 @@ export default function App() {
                       className="min-w-0 flex-1 bg-transparent text-xl font-semibold tracking-tight text-zinc-900 placeholder:text-zinc-500 outline-none disabled:cursor-not-allowed dark:text-zinc-50 dark:placeholder:text-zinc-400"
                       style={{fontFamily: 'var(--font-display)'}}
                     />
-                    <div className="ml-3 flex shrink-0 items-center gap-2">
+                    <div className="ml-3 flex shrink-0 items-center gap-1.5 sm:gap-2">
+                      {/* Corkboard / Editor Toggle */}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNotesViewMode((m) => (m === 'corkboard' ? 'editor' : 'corkboard'))
+                        }
+                        title={notesViewMode === 'corkboard' ? 'Switch to editor' : 'Open Corkboard scene planner'}
+                        aria-label="Toggle Corkboard view"
+                        className={`glass-btn px-2 py-1 text-[11px] font-medium sm:px-2.5 ${
+                          notesViewMode === 'corkboard'
+                            ? '!border-[#007AFF]/60 !text-[#0058B8] dark:!text-[#5AC8FA]'
+                            : ''
+                        }`}
+                      >
+                        <LayoutGrid className="h-3 w-3" />
+                        <span className="hidden lg:inline">
+                          {notesViewMode === 'corkboard' ? 'Editor' : 'Corkboard'}
+                        </span>
+                      </button>
+
                       {wpmSession && wpmLiveSummary ? (
                         <div
                           title={
@@ -3008,11 +3498,12 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            editorActionsRef.current?.captureNoteLinkSelection();
+                            const selected = editorActionsRef.current?.captureNoteLinkSelection() ?? '';
+                            setSelectedLinkText(selected);
                             setLinkNoteModalOpen(true);
                           }}
-                          title="Link this note to another note or World DB entry"
-                          aria-label="Link note"
+                          title="Link selected text to a character, location, event, timeline, mind map, World DB entry, or note"
+                          aria-label="Link text to lore"
                           className="glass-btn px-2 py-1 text-[11px] font-medium sm:px-2.5"
                         >
                           <Link2 className="h-3 w-3" />
@@ -3045,6 +3536,50 @@ export default function App() {
                           }`}
                         >
                           <History className="h-3 w-3" />
+                        </button>
+                      )}
+                      {activeFile && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSplitRefOpen((v) => !v);
+                            if (!splitRefKey) {
+                              const fallback =
+                                allBookNotes.find((n) => n.id !== activeFile.id)?.id;
+                              if (fallback) setSplitRefKey(`note:${fallback}`);
+                              else if (activeCharacters[0]) setSplitRefKey(`char:${activeCharacters[0].id}`);
+                              else if (activeWorldEntries[0]) setSplitRefKey(`world:${activeWorldEntries[0].id}`);
+                            }
+                          }}
+                          title="Split-screen reference pane"
+                          aria-label="Toggle split reference pane"
+                          className={`glass-btn px-2 py-1 text-[11px] font-medium ${
+                            splitRefOpen ? '!border-[#007AFF]/60 !text-[#0058B8] dark:!text-[#5AC8FA]' : ''
+                          }`}
+                        >
+                          <Columns2 className="h-3 w-3" />
+                        </button>
+                      )}
+                      {activeFile && (
+                        <button
+                          type="button"
+                          onClick={() => setSearchReplaceOpen(true)}
+                          title="Book-wide Find & Replace (Ctrl/Cmd+Shift+H)"
+                          aria-label="Book-wide Find and Replace"
+                          className="glass-btn px-2 py-1 text-[11px] font-medium"
+                        >
+                          <Replace className="h-3 w-3" />
+                        </button>
+                      )}
+                      {activeFile && (
+                        <button
+                          type="button"
+                          onClick={() => setDiagnosticsOpen(true)}
+                          title="Continuity check & readability analyzer"
+                          aria-label="Open book diagnostics"
+                          className="glass-btn px-2 py-1 text-[11px] font-medium"
+                        >
+                          <BookOpenCheck className="h-3 w-3" />
                         </button>
                       )}
                       {activeFile && (
@@ -3216,16 +3751,70 @@ export default function App() {
                       ? ` · ${Math.min(999, Math.round((totalBookWords / activeProject.wordGoal) * 100))}%`
                       : ''}
                   </span>
-                  {wpmSession && wpmLiveSummary && (
+                  {wpmSession && wpmLiveSummary ? (
                     <>
                       <span className="h-3 w-px bg-zinc-900/15 dark:bg-white/15" />
-                      <span className="tabular-nums text-[11px] text-[#0058B8] dark:text-[#5AC8FA]">
-                        {wpmSession.status === 'waiting'
-                          ? 'Start typing…'
-                          : wpmSession.activeMs >= WPM_MIN_ACTIVE_MS_FOR_DISPLAY
-                            ? `${wpmLiveSummary.wpm.toFixed(0)} WPM`
-                            : '— WPM'}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            wpmSession.status === 'typing'
+                              ? 'animate-pulse bg-emerald-500'
+                              : wpmSession.status === 'waiting'
+                                ? 'bg-[#007AFF] dark:bg-[#5AC8FA]'
+                                : 'bg-amber-500'
+                          }`}
+                        />
+                        <span className="tabular-nums text-[11px] text-zinc-600 dark:text-zinc-300">
+                          {formatClockTimer(wpmSession.activeMs / 1000)}
+                        </span>
+                        <span className="tabular-nums text-[11px] font-medium text-[#0058B8] dark:text-[#5AC8FA]">
+                          {wpmSession.status === 'waiting'
+                            ? 'Type…'
+                            : wpmSession.activeMs >= WPM_MIN_ACTIVE_MS_FOR_DISPLAY
+                              ? `${wpmLiveSummary.wpm.toFixed(0)} WPM`
+                              : '— WPM'}
+                        </span>
+                        <span className="hidden tabular-nums text-[10.5px] text-zinc-500 sm:inline dark:text-zinc-400">
+                          {wpmLiveSummary.wordsWritten >= 0 ? '+' : ''}
+                          {wpmLiveSummary.wordsWritten}w
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleTogglePauseWpm}
+                          title={wpmSession.status === 'paused' ? 'Resume WPM tracker' : 'Pause WPM tracker'}
+                          aria-label={wpmSession.status === 'paused' ? 'Resume WPM tracker' : 'Pause WPM tracker'}
+                          className="flex h-5 w-5 items-center justify-center rounded-full hover:bg-zinc-900/10 dark:hover:bg-white/15"
+                        >
+                          {wpmSession.status === 'paused' ? (
+                            <Play className="h-2.5 w-2.5" />
+                          ) : (
+                            <Pause className="h-2.5 w-2.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleStopWpm}
+                          title="Stop and save WPM session"
+                          aria-label="Stop and save WPM session"
+                          className="flex h-5 w-5 items-center justify-center rounded-full text-red-600 hover:bg-red-500/15 dark:text-red-400"
+                        >
+                          <Square className="h-2.5 w-2.5 fill-current" />
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <span className="h-3 w-px bg-zinc-900/15 dark:bg-white/15" />
+                      <button
+                        type="button"
+                        onClick={handleStartWpm}
+                        title="Start WPM tracker in Focus Mode"
+                        aria-label="Start WPM tracker"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-700 hover:text-[#0058B8] dark:text-zinc-200 dark:hover:text-[#5AC8FA]"
+                      >
+                        <Gauge className="h-3 w-3" />
+                        WPM
+                      </button>
                     </>
                   )}
                   <span className="h-3 w-px bg-zinc-900/15 dark:bg-white/15" />
@@ -3247,23 +3836,311 @@ export default function App() {
                 className="glass-panel animate-glass-panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
               >
                 {workspaceSection === 'notes' ? (
-                  activeFile ? (
+                  notesViewMode === 'corkboard' ? (
+                    <CorkboardView
+                      notes={allBookNotes}
+                      activeFileId={activeFile?.id ?? null}
+                      characters={activeCharacters}
+                      corkboards={activeProject.corkboards ?? []}
+                      onChangeCorkboards={handleChangeCorkboards}
+                      onOpenNote={(id) => {
+                        handleSelectFile(id);
+                        setNotesViewMode('editor');
+                      }}
+                      onUpdateNoteMeta={handleUpdateNoteMeta}
+                      onCreateNoteFromSticky={handleCreateNoteFromSticky}
+                      onNotice={(text) => setNotice({text, tone: 'info'})}
+                    />
+                  ) : activeFile ? (
                     <div className="flex min-h-0 flex-1 overflow-hidden">
                       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                        <RichTextEditor
-                          noteId={activeFile.id}
-                          initialContent={activeFile.content}
-                          theme={state.theme}
-                          sizeMode={editorSizeMode}
-                          activeCommentId={activeCommentId}
-                          actionsRef={editorActionsRef}
-                          onSelectComment={handleSelectComment}
-                          onOpenNoteLink={handleOpenLinkedNote}
-                          onTypingActivity={handleTypingActivity}
-                          onShortcut={handleEditorShortcut}
-                          onChange={handleContentChange}
-                          onSaveNow={handleSaveNow}
-                        />
+                        {/* Collapsible Compact Chapter Planning Strip */}
+                        {!isFocusActive && (() => {
+                          const chStatus: ChapterStatus = activeFile.status ?? 'Draft';
+                          const chTarget = activeFile.wordTarget ?? 0;
+                          const chPct =
+                            chTarget > 0
+                              ? Math.min(100, Math.round((activeFileWords / chTarget) * 100))
+                              : 0;
+                          const povChar = activeFile.povCharacterId
+                            ? activeCharacters.find((c) => c.id === activeFile.povCharacterId)
+                            : undefined;
+                          return (
+                            <div className="shrink-0 border-b border-zinc-900/8 bg-white/40 px-4 py-1.5 backdrop-blur-md dark:border-white/8 dark:bg-zinc-950/30">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <select
+                                    value={chStatus}
+                                    onChange={(e) =>
+                                      handleUpdateNoteMeta(activeFile.id, {
+                                        status: e.target.value as ChapterStatus,
+                                      })
+                                    }
+                                    aria-label="Chapter status"
+                                    className={`cursor-pointer rounded-full border px-2 py-0.5 text-[10.5px] font-semibold outline-none ${CHAPTER_STATUS_STYLE[chStatus]}`}
+                                  >
+                                    {CHAPTER_STATUS_OPTIONS.map((opt) => (
+                                      <option
+                                        key={opt}
+                                        value={opt}
+                                        className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                                      >
+                                        {opt}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  {povChar && (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-zinc-900/[0.05] px-2 py-0.5 text-[10.5px] font-medium text-zinc-700 dark:bg-white/[0.08] dark:text-zinc-200">
+                                      POV: {povChar.name}
+                                    </span>
+                                  )}
+                                  <span className="tabular-nums text-zinc-500 dark:text-zinc-400">
+                                    {activeFileWords.toLocaleString()}
+                                    {chTarget > 0
+                                      ? ` / ${chTarget.toLocaleString()}w (${chPct}%)`
+                                      : ' words'}
+                                  </span>
+                                  {chTarget > 0 && (
+                                    <span className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-zinc-900/10 sm:inline-block dark:bg-white/10">
+                                      <span
+                                        className={`block h-full rounded-full ${
+                                          chPct >= 100
+                                            ? 'bg-emerald-500'
+                                            : 'bg-[#007AFF]'
+                                        }`}
+                                        style={{width: `${chPct}%`}}
+                                      />
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setChapterMetaOpen((p) => !p)}
+                                  className="text-[10.5px] font-medium text-[#0058B8] hover:underline dark:text-[#5AC8FA]"
+                                >
+                                  {chapterMetaOpen ? 'Hide details' : 'Scene details'}
+                                </button>
+                              </div>
+                              {chapterMetaOpen && (
+                                <div className="mt-2 grid grid-cols-1 gap-2 pb-1 sm:grid-cols-3">
+                                  <label className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                                    POV Character
+                                    <select
+                                      value={activeFile.povCharacterId ?? ''}
+                                      onChange={(e) =>
+                                        handleUpdateNoteMeta(activeFile.id, {
+                                          povCharacterId: e.target.value || undefined,
+                                        })
+                                      }
+                                      className="glass-input mt-0.5 w-full cursor-pointer px-2 py-1 text-xs outline-none"
+                                    >
+                                      <option value="" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                                        None
+                                      </option>
+                                      {activeCharacters.map((c) => (
+                                        <option
+                                          key={c.id}
+                                          value={c.id}
+                                          className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                                        >
+                                          {c.name}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                  <label className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                                    Chapter Word Target
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step={100}
+                                      value={activeFile.wordTarget ?? ''}
+                                      onChange={(e) => {
+                                        const v = Number(e.target.value);
+                                        handleUpdateNoteMeta(activeFile.id, {
+                                          wordTarget:
+                                            Number.isFinite(v) && v > 0 ? Math.round(v) : undefined,
+                                        });
+                                      }}
+                                      placeholder="e.g. 2500"
+                                      className="glass-input mt-0.5 w-full px-2 py-1 text-xs tabular-nums outline-none"
+                                    />
+                                  </label>
+                                  <label className="text-[10.5px] text-zinc-500 dark:text-zinc-400 sm:col-span-3">
+                                    Scene Synopsis
+                                    <input
+                                      type="text"
+                                      value={activeFile.synopsis ?? ''}
+                                      onChange={(e) =>
+                                        handleUpdateNoteMeta(activeFile.id, {
+                                          synopsis: e.target.value || undefined,
+                                        })
+                                      }
+                                      placeholder="One-line goal or summary for this chapter/scene..."
+                                      className="glass-input mt-0.5 w-full px-2.5 py-1 text-xs outline-none"
+                                    />
+                                  </label>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+                        <div className={splitRefOpen && !isFocusActive ? 'flex min-h-0 flex-1 overflow-hidden' : 'contents'}>
+                          <div className={splitRefOpen && !isFocusActive ? 'flex min-w-0 flex-1 flex-col overflow-hidden' : 'contents'}>
+                            <RichTextEditor
+                              noteId={activeFile.id}
+                              initialContent={activeFile.content}
+                              theme={state.theme}
+                              sizeMode={editorSizeMode}
+                              activeCommentId={activeCommentId}
+                              actionsRef={editorActionsRef}
+                              loreLinkTargets={loreLinkTargets}
+                              onSelectComment={handleSelectComment}
+                              onOpenNoteLink={handleOpenLinkedNote}
+                              onOpenLoreLink={handleOpenLoreLink}
+                              onRequestLoreLink={(selected) => {
+                                setSelectedLinkText(selected);
+                                setLinkNoteModalOpen(true);
+                              }}
+                              onTypingActivity={handleTypingActivity}
+                              onShortcut={handleEditorShortcut}
+                              onChange={handleContentChange}
+                              onSaveNow={handleSaveNow}
+                            />
+                          </div>
+                          {splitRefOpen && !isFocusActive && (() => {
+                            const [refKind, refId] = splitRefKey.split(':');
+                            const refNote = refKind === 'note' ? allBookNotes.find((n) => n.id === refId) : undefined;
+                            const refChar = refKind === 'char' ? activeCharacters.find((c) => c.id === refId) : undefined;
+                            const refWorld = refKind === 'world' ? activeWorldEntries.find((w) => w.id === refId) : undefined;
+                            return (
+                              <aside className="hidden w-[38%] min-w-[260px] max-w-[460px] shrink-0 flex-col border-l border-zinc-900/10 bg-white/58 backdrop-blur-xl md:flex dark:border-white/10 dark:bg-zinc-950/55">
+                                <div className="flex items-center justify-between gap-2 border-b border-zinc-900/10 px-3 py-2 dark:border-white/10">
+                                  <select
+                                    value={splitRefKey}
+                                    onChange={(e) => setSplitRefKey(e.target.value)}
+                                    aria-label="Choose reference item"
+                                    className="glass-input min-w-0 flex-1 px-2 py-1 text-xs font-medium outline-none"
+                                  >
+                                    <option value="" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                                      Pick reference...
+                                    </option>
+                                    {allBookNotes.length > 0 && (
+                                      <optgroup label="Notes & Chapters">
+                                        {allBookNotes
+                                          .filter((n) => n.id !== activeFile.id)
+                                          .map((n) => (
+                                            <option key={`n-${n.id}`} value={`note:${n.id}`} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                                              {n.name}
+                                            </option>
+                                          ))}
+                                      </optgroup>
+                                    )}
+                                    {activeCharacters.length > 0 && (
+                                      <optgroup label="Characters">
+                                        {activeCharacters.map((c) => (
+                                          <option key={`c-${c.id}`} value={`char:${c.id}`} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                                            {c.name} ({c.role})
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                    {activeWorldEntries.length > 0 && (
+                                      <optgroup label="World DB">
+                                        {activeWorldEntries.map((w) => (
+                                          <option key={`w-${w.id}`} value={`world:${w.id}`} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                                            {w.name} ({w.kind})
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSplitRefOpen(false)}
+                                    aria-label="Close reference pane"
+                                    className="glass-icon-btn h-6 w-6 shrink-0"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                                <div className="min-h-0 flex-1 overflow-y-auto p-4 text-[13px] leading-relaxed text-zinc-800 dark:text-zinc-200">
+                                  {refNote ? (
+                                    <div>
+                                      <h3 className="mb-2 text-sm font-bold text-zinc-900 dark:text-zinc-50">
+                                        {refNote.name}
+                                      </h3>
+                                      {refNote.node.synopsis && (
+                                        <p className="mb-3 rounded-xl bg-black/[0.04] px-3 py-2 text-xs italic text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300">
+                                          {refNote.node.synopsis}
+                                        </p>
+                                      )}
+                                      <div className="whitespace-pre-wrap text-[12.5px] leading-relaxed">
+                                        {stripHtml(refNote.node.content || '') || 'Empty note.'}
+                                      </div>
+                                    </div>
+                                  ) : refChar ? (
+                                    <div className="space-y-2.5">
+                                      <div className="flex items-center gap-2.5">
+                                        <CharacterAvatar
+                                          name={refChar.name}
+                                          avatarUrl={refChar.avatarUrl}
+                                          accentColor={refChar.accentColor}
+                                          className="h-10 w-10 rounded-xl"
+                                          textClassName="text-sm"
+                                        />
+                                        <div>
+                                          <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">
+                                            {refChar.name}
+                                          </h3>
+                                          <p className="text-[11px] text-zinc-500">
+                                            {[refChar.role, refChar.species, refChar.faction].filter(Boolean).join(' · ')}
+                                          </p>
+                                        </div>
+                                      </div>
+                                      {refChar.appearance && (
+                                        <p><strong>Appearance:</strong> {refChar.appearance}</p>
+                                      )}
+                                      {refChar.personality && (
+                                        <p><strong>Personality:</strong> {refChar.personality}</p>
+                                      )}
+                                      {refChar.goals && (
+                                        <p><strong>Goals:</strong> {refChar.goals}</p>
+                                      )}
+                                      {refChar.voiceNotes && (
+                                        <p><strong>Voice:</strong> {refChar.voiceNotes}</p>
+                                      )}
+                                      {refChar.backstory && (
+                                        <p><strong>Backstory:</strong> {refChar.backstory}</p>
+                                      )}
+                                    </div>
+                                  ) : refWorld ? (
+                                    <div className="space-y-2">
+                                      <h3 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">
+                                        {refWorld.name}
+                                      </h3>
+                                      <p className="text-[11px] uppercase tracking-wide text-zinc-500">
+                                        {[refWorld.kind, refWorld.subtype, refWorld.rarity].filter(Boolean).join(' · ')}
+                                      </p>
+                                      {refWorld.summary && <p>{refWorld.summary}</p>}
+                                      {refWorld.properties && (
+                                        <p><strong>Properties:</strong> {refWorld.properties}</p>
+                                      )}
+                                      {refWorld.costOrDrawback && (
+                                        <p><strong>Cost / Drawback:</strong> {refWorld.costOrDrawback}</p>
+                                      )}
+                                      {refWorld.notes && <p>{refWorld.notes}</p>}
+                                    </div>
+                                  ) : (
+                                    <p className="text-xs text-zinc-500">
+                                      Select a chapter, character, or World DB entry above to read side-by-side while you draft.
+                                    </p>
+                                  )}
+                                </div>
+                              </aside>
+                            );
+                          })()}
+                        </div>
                         {!isFocusActive &&
                           (activeOutgoingNoteLinks.length > 0 ||
                             activeBacklinks.length > 0 ||
@@ -3383,6 +4260,7 @@ export default function App() {
                       {!isFocusActive && snapshotsOpen && (
                         <NoteSnapshotsPanel
                           noteName={activeFile.name}
+                          currentContent={activeFile.content}
                           currentWords={countWordStats(activeFile.content).words}
                           snapshots={activeFile.snapshots ?? []}
                           onCreateSnapshot={handleCreateSnapshot}
@@ -3455,6 +4333,8 @@ export default function App() {
                     timelines={activeTimelines}
                     activeTimelineId={activeTimeline?.id ?? null}
                     characters={activeCharacters}
+                    bookNotes={allBookNotes}
+                    maps={activeMaps}
                     highlightedEventId={highlightedEventId}
                     onClearHighlightedEvent={() => setHighlightedEventId(null)}
                     onSelectTimeline={setActiveTimelineId}
@@ -3463,6 +4343,12 @@ export default function App() {
                     onDuplicateTimeline={handleDuplicateTimeline}
                     onDeleteTimeline={handleRequestDeleteTimeline}
                     onOpenCharacter={handleOpenCharacterFromTimeline}
+                    onOpenNote={handleSelectFile}
+                    onOpenMap={(mapId) => {
+                      setActiveMapId(mapId);
+                      setWorkspaceSection('maps');
+                      closeSidebarOnMobile();
+                    }}
                     onNotice={(text, tone = 'info') => setNotice({text, tone})}
                   />
                 ) : workspaceSection === 'mindmaps' ? (
@@ -3504,11 +4390,15 @@ export default function App() {
                     onChangeMarkovLists={handleChangeMarkovLists}
                     onChangeSavedIdeas={handleChangeSavedIdeas}
                     onCreateCharacterFromSpark={handleCreateCharacterFromSpark}
+                    onCreateWorldEntryFromGenerator={handleCreateWorldEntryFromGenerator}
+                    onCreateNoteFromGenerator={handleCreateNoteFromGenerator}
                     onNotice={(text, tone = 'info') => setNotice({text, tone})}
                   />
                 ) : workspaceSection === 'stats' ? (
                   <WritingStatsWorkspace
                     sessions={activeWritingSessions}
+                    notes={allBookNotes}
+                    characters={activeCharacters}
                     searchQuery={searchQuery}
                     totalBookWords={totalBookWords}
                     wordGoal={activeProject.wordGoal}
@@ -3596,27 +4486,54 @@ export default function App() {
         open={wallpaperModalOpen}
         theme={state.theme}
         wallpapers={wallpapers}
+        detectedContrast={detectedContrast}
         onChangeTheme={handleSetTheme}
         onChangeWallpapers={handleChangeWallpapers}
         onClose={() => setWallpaperModalOpen(false)}
         onError={(text) => setNotice({text, tone: 'error'})}
       />
 
-      {/* Link Note to Another Note or World DB Entry Modal */}
+      {/* Link Text to Lore Modal (Notes, Characters, World DB, Maps/Pins, Timelines/Events, Mind Maps) */}
       {activeFile && (
         <LinkNoteModal
           open={linkNoteModalOpen}
+          selectedText={selectedLinkText}
           notes={allBookNotes}
           activeNoteId={activeFile.id}
           existingLinkedIds={activeOutgoingNoteLinks.map((x) => x.ref.id)}
+          characters={activeCharacters}
           worldEntries={activeWorldEntries}
           existingLinkedWorldIds={activeFile.linkedWorldEntryIds ?? []}
+          maps={activeMaps}
+          timelines={activeTimelines}
+          mindMaps={activeMindMaps}
           onInsertInline={handleInsertInlineNoteLink}
+          onInsertLoreInline={handleInsertLoreInline}
           onAddRelated={handleAddRelatedNoteLink}
           onAddWorldEntry={handleAddNoteWorldEntry}
-          onClose={() => setLinkNoteModalOpen(false)}
+          onClose={() => {
+            setLinkNoteModalOpen(false);
+            setSelectedLinkText('');
+          }}
         />
       )}
+
+      {/* Book Series Linking & Selective Carry-Over Modal */}
+      {seriesModalProjectId && (() => {
+        const modalProject = state.projects.find((p) => p.id === seriesModalProjectId);
+        if (!modalProject) return null;
+        return (
+          <SeriesLinkModal
+            open
+            activeProject={modalProject}
+            allProjects={state.projects}
+            onUpdateSeriesName={handleUpdateSeriesName}
+            onToggleLinkProject={handleToggleLinkProject}
+            onCarryOver={handleCarryOverItems}
+            onClose={() => setSeriesModalProjectId(null)}
+          />
+        );
+      })()}
 
       {/* Global Cmd/Ctrl+K Quick Switcher */}
       {activeProject && (
@@ -3647,6 +4564,67 @@ export default function App() {
 
       {/* Keyboard Shortcuts Cheat-Sheet Modal */}
       <KeyboardShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      {/* Book-Wide Find & Replace Modal */}
+      {activeProject && (
+        <BookSearchReplaceModal
+          open={searchReplaceOpen}
+          notes={allBookNotes}
+          onClose={() => setSearchReplaceOpen(false)}
+          onReplaceInNotes={handleBookReplace}
+          onOpenNote={(fileId) => {
+            setWorkspaceSection('notes');
+            setNotesViewMode('editor');
+            handleSelectFile(fileId);
+          }}
+        />
+      )}
+
+      {/* Continuity & Readability Diagnostics Modal */}
+      {activeProject && (
+        <DiagnosticsModal
+          open={diagnosticsOpen}
+          notes={allBookNotes}
+          characters={activeCharacters}
+          worldEntries={activeWorldEntries}
+          timelines={activeTimelines}
+          maps={activeMaps}
+          mindMaps={activeMindMaps}
+          activeFileId={activeFile?.id ?? null}
+          onOpenNote={(fileId) => {
+            setWorkspaceSection('notes');
+            setNotesViewMode('editor');
+            handleSelectFile(fileId);
+          }}
+          onOpenCharacter={(charId) => {
+            setSelectedCharacterId(charId);
+            setWorkspaceSection('characters');
+          }}
+          onOpenWorldEntry={(entryId) => {
+            setFocusWorldEntryId(entryId);
+            setWorkspaceSection('codex');
+          }}
+          onClose={() => setDiagnosticsOpen(false)}
+        />
+      )}
+
+      {/* Global Scratchpad Drawer */}
+      {activeProject && (
+        <ScratchpadDrawer
+          open={scratchpadOpen}
+          projectTitle={activeProject.title}
+          value={activeProject.scratchpad ?? ''}
+          onChange={(next) =>
+            updateActiveProject((project) => ({...project, scratchpad: next}))
+          }
+          onSaveAsNote={(title, text) => {
+            handleCreateNoteFromGenerator(title, text);
+            setScratchpadOpen(false);
+            setNotice({text: `Saved scratchpad to note "${title}".`, tone: 'info'});
+          }}
+          onClose={() => setScratchpadOpen(false)}
+        />
+      )}
 
       {/* Floating Glass Toast */}
       {notice && (

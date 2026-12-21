@@ -1,4 +1,17 @@
-import type {CodexNode, CodexState, Project, ProjectStatus} from '../types.ts';
+import type {
+  ChapterStatus,
+  CodexNode,
+  CodexState,
+  Corkboard,
+  CorkboardCard,
+  CorkboardGroup,
+  CorkboardLink,
+  MapPinIcon,
+  MapRegion,
+  Project,
+  ProjectStatus,
+  StickyNoteColor,
+} from '../types.ts';
 
 const ALLOWED_TAGS = new Set([
   'H1',
@@ -109,6 +122,7 @@ const TAG_ALLOWED_ATTRS: Record<string, Set<string>> = {
 const ALLOWED_LINK_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
 const ALLOWED_MEDIA_PROTOCOLS = new Set(['http:', 'https:', 'data:']);
 const ALLOWED_STATUSES = new Set<ProjectStatus>(['Outlining', 'Drafting', 'Revising', 'Complete']);
+const ALLOWED_CHAPTER_STATUSES = new Set<ChapterStatus>(['Outline', 'Draft', 'Revised', 'Final']);
 
 function isSafeUrl(raw: string, allowRelative: boolean, allowedProtocols: Set<string>): boolean {
   const trimmed = raw.trim();
@@ -353,11 +367,34 @@ function validateNode(raw: unknown): CodexNode | null {
             createdAt: typeof s.createdAt === 'string' ? s.createdAt : new Date().toISOString(),
           }))
       : undefined;
+    const chapterStatus =
+      typeof candidate.status === 'string' &&
+      ALLOWED_CHAPTER_STATUSES.has(candidate.status as ChapterStatus)
+        ? (candidate.status as ChapterStatus)
+        : undefined;
+    const wordTarget =
+      typeof candidate.wordTarget === 'number' &&
+      Number.isFinite(candidate.wordTarget) &&
+      candidate.wordTarget > 0
+        ? Math.round(candidate.wordTarget)
+        : undefined;
+    const synopsis =
+      typeof candidate.synopsis === 'string' && candidate.synopsis.trim()
+        ? candidate.synopsis.trim().slice(0, 600)
+        : undefined;
+    const povCharacterId =
+      typeof candidate.povCharacterId === 'string' && candidate.povCharacterId.trim()
+        ? candidate.povCharacterId.trim()
+        : undefined;
     return {
       id: candidate.id,
       name: safeName,
       type: 'file',
       content: typeof candidate.content === 'string' ? sanitizeHtml(candidate.content) : '',
+      ...(chapterStatus ? {status: chapterStatus} : {}),
+      ...(wordTarget ? {wordTarget} : {}),
+      ...(synopsis ? {synopsis} : {}),
+      ...(povCharacterId ? {povCharacterId} : {}),
       comments,
       ...(linkedNoteIds && linkedNoteIds.length > 0 ? {linkedNoteIds} : {}),
       ...(linkedWorldEntryIds && linkedWorldEntryIds.length > 0 ? {linkedWorldEntryIds} : {}),
@@ -560,6 +597,15 @@ function validateTimelineEvent(raw: unknown) {
     color: sanitizeColor(ev.color),
     characterIds: strList(ev.characterIds, 80),
     connectedEventIds: strList(ev.connectedEventIds, 80),
+    ...(typeof ev.linkedNoteId === 'string' && ev.linkedNoteId.trim()
+      ? {linkedNoteId: ev.linkedNoteId.trim()}
+      : {}),
+    ...(typeof ev.linkedMapId === 'string' && ev.linkedMapId.trim()
+      ? {linkedMapId: ev.linkedMapId.trim()}
+      : {}),
+    ...(typeof ev.linkedPinId === 'string' && ev.linkedPinId.trim()
+      ? {linkedPinId: ev.linkedPinId.trim()}
+      : {}),
     createdAt: typeof ev.createdAt === 'string' ? ev.createdAt : now,
     updatedAt: typeof ev.updatedAt === 'string' ? ev.updatedAt : now,
   };
@@ -678,6 +724,18 @@ function validateStoryMap(raw: unknown) {
   const now = new Date().toISOString();
   const clampPct = (v: unknown) =>
     typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 50;
+  const allowedPinIcons = new Set<MapPinIcon>([
+    'pin',
+    'city',
+    'castle',
+    'mountain',
+    'forest',
+    'port',
+    'temple',
+    'camp',
+    'danger',
+    'star',
+  ]);
   const locations = Array.isArray(m.locations)
     ? m.locations
         .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === 'object'))
@@ -686,6 +744,9 @@ function validateStoryMap(raw: unknown) {
           id: l.id as string,
           name: (l.name as string).trim().slice(0, 80) || 'Location',
           kind: typeof l.kind === 'string' ? l.kind.trim().slice(0, 40) : '',
+          ...(typeof l.icon === 'string' && allowedPinIcons.has(l.icon as MapPinIcon)
+            ? {icon: l.icon as MapPinIcon}
+            : {}),
           notes: typeof l.notes === 'string' ? l.notes.trim().slice(0, 1000) : '',
           x: clampPct(l.x),
           y: clampPct(l.y),
@@ -695,6 +756,29 @@ function validateStoryMap(raw: unknown) {
               ? l.linkedWorldEntryId
               : undefined,
         }))
+    : [];
+  const regions: MapRegion[] = Array.isArray(m.regions)
+    ? m.regions
+        .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+        .filter((r) => typeof r.id === 'string' && typeof r.name === 'string' && Array.isArray(r.points))
+        .map((r) => ({
+          id: r.id as string,
+          name: (r.name as string).trim().slice(0, 80) || 'Region',
+          color: sanitizeColor(r.color),
+          ...(typeof r.opacity === 'number' && Number.isFinite(r.opacity)
+            ? {opacity: Math.max(0.05, Math.min(0.85, r.opacity))}
+            : {}),
+          points: (r.points as unknown[])
+            .filter((pt): pt is Record<string, unknown> => Boolean(pt && typeof pt === 'object'))
+            .map((pt) => ({x: clampPct(pt.x), y: clampPct(pt.y)})),
+          ...(typeof r.notes === 'string' && r.notes.trim()
+            ? {notes: r.notes.trim().slice(0, 1000)}
+            : {}),
+          ...(typeof r.linkedWorldEntryId === 'string' && r.linkedWorldEntryId
+            ? {linkedWorldEntryId: r.linkedWorldEntryId}
+            : {}),
+        }))
+        .filter((r) => r.points.length >= 3)
     : [];
   const tokens = Array.isArray(m.tokens)
     ? m.tokens
@@ -797,7 +881,14 @@ function validateStoryMap(raw: unknown) {
     ...(subYearFormat ? {subYearFormat} : {}),
     ...(subYearDivisions ? {subYearDivisions} : {}),
     ...(subYearLabels && subYearLabels.length > 0 ? {subYearLabels} : {}),
+    ...(typeof m.scaleWidth === 'number' && Number.isFinite(m.scaleWidth) && m.scaleWidth > 0
+      ? {scaleWidth: m.scaleWidth}
+      : {}),
+    ...(m.scaleUnit === 'mi' || m.scaleUnit === 'km'
+      ? {scaleUnit: m.scaleUnit as 'mi' | 'km'}
+      : {}),
     locations,
+    ...(regions.length > 0 ? {regions} : {}),
     tokens,
     paths,
     createdAt: typeof m.createdAt === 'string' ? m.createdAt : now,
@@ -983,6 +1074,125 @@ function validateProject(raw: unknown): Project | null {
     timelines,
     mindMaps,
     maps,
+    ...(Array.isArray(candidate.corkboards)
+      ? {
+          corkboards: candidate.corkboards
+            .map((raw): Corkboard | null => {
+              if (!raw || typeof raw !== 'object') return null;
+              const b = raw as Record<string, unknown>;
+              if (typeof b.id !== 'string' || !b.id) return null;
+              const validColors = new Set<StickyNoteColor>([
+                'cream',
+                'butter',
+                'mint',
+                'sky',
+                'blush',
+                'lavender',
+              ]);
+              const pickColor = (v: unknown, fallback: StickyNoteColor): StickyNoteColor =>
+                typeof v === 'string' && validColors.has(v as StickyNoteColor)
+                  ? (v as StickyNoteColor)
+                  : fallback;
+              const cards: CorkboardCard[] = Array.isArray(b.cards)
+                ? b.cards
+                    .map((rc): CorkboardCard | null => {
+                      if (!rc || typeof rc !== 'object') return null;
+                      const c = rc as Record<string, unknown>;
+                      if (typeof c.id !== 'string' || !c.id) return null;
+                      return {
+                        id: c.id,
+                        ...(typeof c.noteId === 'string' && c.noteId ? {noteId: c.noteId} : {}),
+                        ...(typeof c.title === 'string' ? {title: c.title.slice(0, 120)} : {}),
+                        ...(typeof c.body === 'string' ? {body: c.body.slice(0, 1000)} : {}),
+                        color: pickColor(c.color, 'butter'),
+                        x: typeof c.x === 'number' && Number.isFinite(c.x) ? c.x : 40,
+                        y: typeof c.y === 'number' && Number.isFinite(c.y) ? c.y : 40,
+                        ...(typeof c.rotation === 'number' && Number.isFinite(c.rotation)
+                          ? {rotation: Math.max(-8, Math.min(8, c.rotation))}
+                          : {}),
+                      };
+                    })
+                    .filter((x): x is CorkboardCard => x !== null)
+                : [];
+              const groups: CorkboardGroup[] = Array.isArray(b.groups)
+                ? b.groups
+                    .map((rg): CorkboardGroup | null => {
+                      if (!rg || typeof rg !== 'object') return null;
+                      const g = rg as Record<string, unknown>;
+                      if (typeof g.id !== 'string' || !g.id) return null;
+                      return {
+                        id: g.id,
+                        label:
+                          typeof g.label === 'string' && g.label.trim()
+                            ? g.label.trim().slice(0, 60)
+                            : 'Group',
+                        color: pickColor(g.color, 'cream'),
+                        x: typeof g.x === 'number' && Number.isFinite(g.x) ? g.x : 20,
+                        y: typeof g.y === 'number' && Number.isFinite(g.y) ? g.y : 20,
+                        width:
+                          typeof g.width === 'number' && Number.isFinite(g.width)
+                            ? Math.max(220, Math.min(2600, g.width))
+                            : 420,
+                        height:
+                          typeof g.height === 'number' && Number.isFinite(g.height)
+                            ? Math.max(180, Math.min(2200, g.height))
+                            : 300,
+                      };
+                    })
+                    .filter((x): x is CorkboardGroup => x !== null)
+                : [];
+              const cardIds = new Set(cards.map((c) => c.id));
+              const links: CorkboardLink[] = Array.isArray(b.links)
+                ? b.links
+                    .map((rl): CorkboardLink | null => {
+                      if (!rl || typeof rl !== 'object') return null;
+                      const lk = rl as Record<string, unknown>;
+                      if (
+                        typeof lk.id !== 'string' ||
+                        typeof lk.fromCardId !== 'string' ||
+                        typeof lk.toCardId !== 'string' ||
+                        !cardIds.has(lk.fromCardId) ||
+                        !cardIds.has(lk.toCardId) ||
+                        lk.fromCardId === lk.toCardId
+                      ) {
+                        return null;
+                      }
+                      return {
+                        id: lk.id,
+                        fromCardId: lk.fromCardId,
+                        toCardId: lk.toCardId,
+                        ...(typeof lk.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(lk.color.trim())
+                          ? {color: lk.color.trim()}
+                          : {}),
+                        ...(typeof lk.label === 'string' && lk.label.trim()
+                          ? {label: lk.label.trim().slice(0, 60)}
+                          : {}),
+                      };
+                    })
+                    .filter((x): x is CorkboardLink => x !== null)
+                : [];
+              const texture =
+                b.texture === 'cork' || b.texture === 'linen' || b.texture === 'dots'
+                  ? b.texture
+                  : undefined;
+              const nowIso = new Date().toISOString();
+              return {
+                id: b.id,
+                name:
+                  typeof b.name === 'string' && b.name.trim()
+                    ? b.name.trim().slice(0, 60)
+                    : 'Main Board',
+                cards,
+                groups,
+                ...(links.length > 0 ? {links} : {}),
+                ...(texture ? {texture} : {}),
+                createdAt: typeof b.createdAt === 'string' ? b.createdAt : nowIso,
+                updatedAt: typeof b.updatedAt === 'string' ? b.updatedAt : nowIso,
+              };
+            })
+            .filter((b): b is Corkboard => b !== null),
+        }
+      : {}),
     markovLists,
     savedIdeas,
     worldEntries,
@@ -996,6 +1206,23 @@ function validateProject(raw: unknown): Project | null {
     Number.isFinite(candidate.dailyWordGoal) &&
     candidate.dailyWordGoal > 0
       ? {dailyWordGoal: Math.round(candidate.dailyWordGoal)}
+      : {}),
+    ...(typeof candidate.seriesName === 'string' && candidate.seriesName.trim()
+      ? {seriesName: candidate.seriesName.trim().slice(0, 80)}
+      : {}),
+    ...(Array.isArray(candidate.linkedProjectIds)
+      ? {
+          linkedProjectIds: Array.from(
+            new Set(
+              candidate.linkedProjectIds.filter(
+                (id): id is string => typeof id === 'string' && Boolean(id) && id !== candidate.id
+              )
+            )
+          ),
+        }
+      : {}),
+    ...(typeof candidate.scratchpad === 'string'
+      ? {scratchpad: candidate.scratchpad.slice(0, 40000)}
       : {}),
     createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : now,
     updatedAt: typeof candidate.updatedAt === 'string' ? candidate.updatedAt : now,
@@ -1025,11 +1252,19 @@ export function parseImportedState(jsonText: string): CodexState | null {
         const light = sanitizeCoverUrl(w.light);
         const dark = sanitizeCoverUrl(w.dark);
         if (light || dark) {
+          const opacityRaw =
+            typeof w.panelOpacity === 'number' && Number.isFinite(w.panelOpacity)
+              ? Math.max(20, Math.min(95, Math.round(w.panelOpacity)))
+              : undefined;
           wallpapers = {
             light: light ?? '/src/assets/images/author_hub_daylight_waves_1797776130499.jpg',
             dark: dark ?? '/src/assets/images/author_hub_dark_mesh_1797773204191.jpg',
             customLight: sanitizeCoverUrl(w.customLight),
             customDark: sanitizeCoverUrl(w.customDark),
+            ...(opacityRaw !== undefined ? {panelOpacity: opacityRaw} : {}),
+            ...(typeof w.autoContrastText === 'boolean'
+              ? {autoContrastText: w.autoContrastText}
+              : {}),
           };
         }
       }

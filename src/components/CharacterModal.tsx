@@ -1108,6 +1108,26 @@ export function CharacterModal({
                     </button>
                   </div>
                 )}
+                {linkableCharacters.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {['Ally', 'Rival', 'Sibling', 'Parent', 'Partner', 'Mentor', 'Student', 'Enemy', 'Betrayer'].map(
+                      (preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setLinkLabel(preset)}
+                          className={`rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition ${
+                            linkLabel === preset
+                              ? 'border-[#007AFF] bg-[#007AFF]/15 text-[#0058B8] dark:border-[#5AC8FA] dark:text-[#7DD3FC]'
+                              : 'border-zinc-900/10 bg-white/40 text-zinc-600 hover:bg-white/75 dark:border-white/10 dark:bg-white/[0.05] dark:text-zinc-300'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      )
+                    )}
+                  </div>
+                )}
 
                 {links.length > 0 && (
                   <ul className="mt-3 divide-y divide-zinc-900/[0.08] rounded-xl border border-zinc-900/10 bg-white/40 dark:divide-white/[0.08] dark:border-white/10 dark:bg-white/[0.04]">

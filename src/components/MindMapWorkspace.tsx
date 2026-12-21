@@ -74,11 +74,11 @@ const EDGE_STYLE_OPTIONS: {id: MindMapEdgeStyle; label: string}[] = [
 const NODE_HALF_W = 108;
 const NODE_HALF_H = 26;
 
-function estimateNodeHalfH(label: string): number {
+function estimateNodeHalfH(label: string, hasAvatar = false): number {
   const clean = (label || '').trim();
   if (!clean) return NODE_HALF_H;
-  // Approximate wrap width inside w-[216px] minus grip/dot/pin/connect buttons (~122px text column, ~17 chars/line at 12px)
-  const charsPerLine = 17;
+  // Approximate wrap width inside w-[216px] minus grip/icon/pin/connect buttons (~122px or ~108px with avatar)
+  const charsPerLine = hasAvatar ? 15 : 17;
   const words = clean.split(/\s+/);
   let lines = 1;
   let lineLen = 0;
@@ -155,21 +155,158 @@ function edgeDashArray(style: MindMapEdgeStyle): string | undefined {
   return undefined;
 }
 
-function trimLineToRect(
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  padX: number,
-  padY: number
+interface NodeBox {
+  halfW: number;
+  halfH: number;
+}
+
+function quadBezierPoint(
+  p0: Point2D,
+  cp: Point2D,
+  p2: Point2D,
+  t: number
 ): Point2D {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  if (dx === 0 && dy === 0) return {x: x2, y: y2};
-  const scaleX = Math.abs(dx) > 0.001 ? padX / Math.abs(dx) : Infinity;
-  const scaleY = Math.abs(dy) > 0.001 ? padY / Math.abs(dy) : Infinity;
-  const t = Math.min(scaleX, scaleY, 0.45);
-  return {x: x2 - dx * t, y: y2 - dy * t};
+  const mt = 1 - t;
+  return {
+    x: mt * mt * p0.x + 2 * mt * t * cp.x + t * t * p2.x,
+    y: mt * mt * p0.y + 2 * mt * t * cp.y + t * t * p2.y,
+  };
+}
+
+function quadBezierTangent(
+  p0: Point2D,
+  cp: Point2D,
+  p2: Point2D,
+  t: number
+): Point2D {
+  const mt = 1 - t;
+  return {
+    x: 2 * mt * (cp.x - p0.x) + 2 * t * (p2.x - cp.x),
+    y: 2 * mt * (cp.y - p0.y) + 2 * t * (p2.y - cp.y),
+  };
+}
+
+/**
+ * Signed distance test for a rounded-rect card boundary centered at (cx, cy)
+ * with half-extents (halfW, halfH) and corner radius r.
+ * Returns true if (px, py) lies strictly inside the card boundary.
+ */
+function isInsideRoundedRect(
+  px: number,
+  py: number,
+  cx: number,
+  cy: number,
+  halfW: number,
+  halfH: number,
+  radius = 16
+): boolean {
+  const r = Math.min(radius, halfW, halfH);
+  const dx = Math.abs(px - cx);
+  const dy = Math.abs(py - cy);
+  if (dx >= halfW || dy >= halfH) return false;
+  if (dx <= halfW - r || dy <= halfH - r) return true;
+  const cxDist = dx - (halfW - r);
+  const cyDist = dy - (halfH - r);
+  return cxDist * cxDist + cyDist * cyDist < r * r;
+}
+
+/**
+ * Finds the exact curve parameter t in [0, 1] where a quadratic Bezier leaves
+ * the source card (fromEnd=false) or enters the target card (fromEnd=true).
+ */
+function findBezierRectBoundaryT(
+  p0: Point2D,
+  cp: Point2D,
+  p2: Point2D,
+  center: Point2D,
+  halfW: number,
+  halfH: number,
+  fromEnd: boolean
+): number {
+  const samples = 24;
+  if (fromEnd) {
+    // March backward from target center (t=1) until we exit the card rect
+    let insideT = 1;
+    let outsideT = -1;
+    for (let i = 1; i <= samples; i++) {
+      const t = 1 - i / samples;
+      const pt = quadBezierPoint(p0, cp, p2, t);
+      if (isInsideRoundedRect(pt.x, pt.y, center.x, center.y, halfW, halfH)) {
+        insideT = t;
+      } else {
+        outsideT = t;
+        break;
+      }
+    }
+    if (outsideT < 0) return 0; // Entire curve stays inside target rect
+    let lo = outsideT;
+    let hi = insideT;
+    for (let iter = 0; iter < 14; iter++) {
+      const mid = (lo + hi) * 0.5;
+      const pt = quadBezierPoint(p0, cp, p2, mid);
+      if (isInsideRoundedRect(pt.x, pt.y, center.x, center.y, halfW, halfH)) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    return lo;
+  }
+  // March forward from source center (t=0) until we exit the card rect
+  let insideT = 0;
+  let outsideT = -1;
+  for (let i = 1; i <= samples; i++) {
+    const t = i / samples;
+    const pt = quadBezierPoint(p0, cp, p2, t);
+    if (isInsideRoundedRect(pt.x, pt.y, center.x, center.y, halfW, halfH)) {
+      insideT = t;
+    } else {
+      outsideT = t;
+      break;
+    }
+  }
+  if (outsideT < 0) return 1;
+  let lo = insideT;
+  let hi = outsideT;
+  for (let iter = 0; iter < 14; iter++) {
+    const mid = (lo + hi) * 0.5;
+    const pt = quadBezierPoint(p0, cp, p2, mid);
+    if (isInsideRoundedRect(pt.x, pt.y, center.x, center.y, halfW, halfH)) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return hi;
+}
+
+/**
+ * Splits a quadratic Bezier P0-CP-P2 onto sub-interval [tStart, tEnd] using De Casteljau
+ * so the clipped curve follows the exact same geometry with endpoints flush on card borders.
+ */
+function sliceQuadBezier(
+  p0: Point2D,
+  cp: Point2D,
+  p2: Point2D,
+  tStart: number,
+  tEnd: number
+): {p0: Point2D; cp: Point2D; p2: Point2D} {
+  const lerp = (a: Point2D, b: Point2D, t: number): Point2D => ({
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+  });
+  // First restrict to [0, tEnd]
+  const s0 = p0;
+  const s1 = lerp(p0, cp, tEnd);
+  const s2 = quadBezierPoint(p0, cp, p2, tEnd);
+  if (tEnd <= 1e-6) {
+    return {p0: s0, cp: s0, p2: s0};
+  }
+  // Then restrict [0, tEnd] to [u, 1] where u = tStart / tEnd
+  const u = Math.max(0, Math.min(1, tStart / tEnd));
+  const r0 = quadBezierPoint(s0, s1, s2, u);
+  const r1 = lerp(s1, s2, u);
+  return {p0: r0, cp: r1, p2: s2};
 }
 
 function orient2D(ax: number, ay: number, bx: number, by: number, cx: number, cy: number): number {
@@ -297,26 +434,43 @@ interface EdgeCurveGeom {
   d: string;
   labelX: number;
   labelY: number;
+  endX: number;
+  endY: number;
+  endAngle: number;
+}
+
+function getNodeBox(
+  node: MindMapNode,
+  measuredBoxes?: Map<string, NodeBox>
+): NodeBox {
+  const measured = measuredBoxes?.get(node.id);
+  if (measured && measured.halfW > 10 && measured.halfH > 10) {
+    return measured;
+  }
+  return {
+    halfW: NODE_HALF_W,
+    halfH: estimateNodeHalfH(node.label, Boolean(node.linkedCharacterId)),
+  };
 }
 
 function computeAllEdgeCurves(
   nodes: MindMapNode[],
   edges: MindMapEdge[],
-  posMap: Map<string, Point2D>
+  posMap: Map<string, Point2D>,
+  measuredBoxes?: Map<string, NodeBox>
 ): Map<string, EdgeCurveGeom> {
   const result = new Map<string, EdgeCurveGeom>();
-  const clearX = NODE_HALF_W + 24;
-  const clearY = NODE_HALF_H + 22;
+  const baseClearX = NODE_HALF_W + 24;
+  const baseClearY = NODE_HALF_H + 22;
 
-  // Precompute node coordinates & edge midpoints once (avoids repeated Map lookups in O(E*(N+E)))
-  const nodeHalfHMap = new Map<string, number>();
-  const nodePts: {id: string; x: number; y: number; halfH: number}[] = [];
+  const nodeBoxMap = new Map<string, NodeBox>();
+  const nodePts: {id: string; x: number; y: number; halfW: number; halfH: number}[] = [];
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i];
-    const halfH = estimateNodeHalfH(n.label);
-    nodeHalfHMap.set(n.id, halfH);
+    const box = getNodeBox(n, measuredBoxes);
+    nodeBoxMap.set(n.id, box);
     const p = posMap.get(n.id);
-    if (p) nodePts.push({id: n.id, x: p.x, y: p.y, halfH});
+    if (p) nodePts.push({id: n.id, x: p.x, y: p.y, halfW: box.halfW, halfH: box.halfH});
   }
 
   const edgeMeta: {
@@ -342,10 +496,10 @@ function computeAllEdgeCurves(
       to,
       midX: (from.x + to.x) * 0.5,
       midY: (from.y + to.y) * 0.5,
-      minX: Math.min(from.x, to.x) - clearX,
-      maxX: Math.max(from.x, to.x) + clearX,
-      minY: Math.min(from.y, to.y) - clearY,
-      maxY: Math.max(from.y, to.y) + clearY,
+      minX: Math.min(from.x, to.x) - baseClearX,
+      maxX: Math.max(from.x, to.x) + baseClearX,
+      minY: Math.min(from.y, to.y) - baseClearY - 30,
+      maxY: Math.max(from.y, to.y) + baseClearY + 30,
     });
   }
 
@@ -359,13 +513,15 @@ function computeAllEdgeCurves(
         d: `M ${from.x} ${from.y} L ${to.x} ${to.y}`,
         labelX: from.x,
         labelY: from.y,
+        endX: to.x,
+        endY: to.y,
+        endAngle: 0,
       });
       continue;
     }
 
     const nx = -dy / dist;
     const ny = dx / dist;
-    const projHalf = Math.abs(nx) * clearX + Math.abs(ny) * clearY;
     let maxPush = 0;
 
     // Bend smoothly away from any non-endpoint node cards close to this segment (AABB-pruned)
@@ -373,10 +529,11 @@ function computeAllEdgeCurves(
       const np = nodePts[j];
       if (np.id === edge.fromId || np.id === edge.toId) continue;
       if (np.x < minX || np.x > maxX || np.y < minY || np.y > maxY) continue;
+      const localClearX = np.halfW + 24;
       const localClearY = np.halfH + 20;
-      const localProjHalf = Math.abs(nx) * clearX + Math.abs(ny) * localClearY;
+      const localProjHalf = Math.abs(nx) * localClearX + Math.abs(ny) * localClearY;
       const info = pointToSegmentDistance(np.x, np.y, from.x, from.y, to.x, to.y);
-      if (info.t <= 0.08 || info.t >= 0.92) continue;
+      if (info.t <= 0.06 || info.t >= 0.94) continue;
       if (info.dist < localProjHalf) {
         const penetration = localProjHalf - info.dist;
         const sign = info.cross >= 0 ? -1 : 1;
@@ -415,24 +572,60 @@ function computeAllEdgeCurves(
     if (bend > maxBend) bend = maxBend;
     else if (bend < -maxBend) bend = -maxBend;
 
-    const cpX = midX + nx * bend;
-    const cpY = midY + ny * bend;
+    const cpFull: Point2D = {
+      x: midX + nx * bend,
+      y: midY + ny * bend,
+    };
 
-    const targetHalfH = nodeHalfHMap.get(edge.toId) ?? NODE_HALF_H;
-    const endPt =
-      edge.style === 'arrow'
-        ? trimLineToRect(cpX, cpY, to.x, to.y, NODE_HALF_W + 6, targetHalfH + 6)
-        : to;
+    const srcBox = nodeBoxMap.get(edge.fromId) ?? {halfW: NODE_HALF_W, halfH: NODE_HALF_H};
+    const dstBox = nodeBoxMap.get(edge.toId) ?? {halfW: NODE_HALF_W, halfH: NODE_HALF_H};
 
-    const labelX = 0.25 * from.x + 0.5 * cpX + 0.25 * endPt.x;
-    const labelY = 0.25 * from.y + 0.5 * cpY + 0.25 * endPt.y;
+    // Clip both ends flush against the exact rounded outer border of each card (0.5px crisp edge touch)
+    const padOut = 0.5;
+    const tStart = findBezierRectBoundaryT(
+      from,
+      cpFull,
+      to,
+      from,
+      srcBox.halfW + padOut,
+      srcBox.halfH + padOut,
+      false
+    );
+    const tEnd = findBezierRectBoundaryT(
+      from,
+      cpFull,
+      to,
+      to,
+      dstBox.halfW + padOut,
+      dstBox.halfH + padOut,
+      true
+    );
+
+    const safeStart = Math.min(tStart, tEnd);
+    const safeEnd = Math.max(safeStart, tEnd);
+    const sliced = sliceQuadBezier(from, cpFull, to, safeStart, safeEnd);
+
+    const tanEnd = quadBezierTangent(from, cpFull, to, safeEnd);
+    const endAngle =
+      Math.hypot(tanEnd.x, tanEnd.y) > 1e-4
+        ? Math.atan2(tanEnd.y, tanEnd.x)
+        : Math.atan2(dy, dx);
+
+    const labelPt = quadBezierPoint(sliced.p0, sliced.cp, sliced.p2, 0.5);
 
     const d =
       Math.abs(bend) < 1
-        ? `M ${from.x} ${from.y} L ${endPt.x} ${endPt.y}`
-        : `M ${from.x} ${from.y} Q ${cpX} ${cpY} ${endPt.x} ${endPt.y}`;
+        ? `M ${sliced.p0.x.toFixed(2)} ${sliced.p0.y.toFixed(2)} L ${sliced.p2.x.toFixed(2)} ${sliced.p2.y.toFixed(2)}`
+        : `M ${sliced.p0.x.toFixed(2)} ${sliced.p0.y.toFixed(2)} Q ${sliced.cp.x.toFixed(2)} ${sliced.cp.y.toFixed(2)} ${sliced.p2.x.toFixed(2)} ${sliced.p2.y.toFixed(2)}`;
 
-    result.set(edge.id, {d, labelX, labelY});
+    result.set(edge.id, {
+      d,
+      labelX: labelPt.x,
+      labelY: labelPt.y,
+      endX: sliced.p2.x,
+      endY: sliced.p2.y,
+      endAngle,
+    });
   }
 
   return result;
@@ -488,14 +681,77 @@ function resolveNodeOverlaps(
   }
 }
 
+function edgeLengthCV(posMap: Map<string, Point2D>, edges: MindMapEdge[]): number {
+  if (edges.length < 2) return 0;
+  let sum = 0;
+  let count = 0;
+  const lens: number[] = [];
+  for (const e of edges) {
+    if (e.fromId === e.toId) continue;
+    const a = posMap.get(e.fromId);
+    const b = posMap.get(e.toId);
+    if (!a || !b) continue;
+    const d = Math.hypot(b.x - a.x, b.y - a.y);
+    lens.push(d);
+    sum += d;
+    count++;
+  }
+  if (count < 2 || sum < 1) return 0;
+  const mean = sum / count;
+  let variance = 0;
+  for (const l of lens) {
+    const diff = l - mean;
+    variance += diff * diff;
+  }
+  return Math.sqrt(variance / count) / mean;
+}
+
+function scoreLayout(
+  posMap: Map<string, Point2D>,
+  nodes: MindMapNode[],
+  edges: MindMapEdge[],
+  boxMap?: Map<string, NodeBox>
+): {score: number; crossings: number; hits: number; lenSq: number} {
+  const crossings = countEdgeCrossings(posMap, edges);
+  const hits = countNodeEdgeObstructions(posMap, nodes, edges, boxMap);
+  const lenSq = sumEdgeLengthSq(posMap, edges);
+  const cv = edgeLengthCV(posMap, edges);
+  const score = crossings * 100000 + hits * 6500 + cv * 2200 + Math.sqrt(lenSq);
+  return {score, crossings, hits, lenSq};
+}
+
+function computeAllPairsDistances(
+  nodes: MindMapNode[],
+  adj: Map<string, Set<string>>
+): Map<string, Map<string, number>> {
+  const dist = new Map<string, Map<string, number>>();
+  for (const start of nodes) {
+    const d = new Map<string, number>();
+    d.set(start.id, 0);
+    const queue = [start.id];
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      const cd = d.get(cur)!;
+      for (const nb of adj.get(cur) ?? []) {
+        if (!d.has(nb)) {
+          d.set(nb, cd + 1);
+          queue.push(nb);
+        }
+      }
+    }
+    dist.set(start.id, d);
+  }
+  return dist;
+}
+
 function countNodeEdgeObstructions(
   posMap: Map<string, Point2D>,
   nodes: MindMapNode[],
-  edges: MindMapEdge[]
+  edges: MindMapEdge[],
+  boxMap?: Map<string, NodeBox>
 ): number {
   let hits = 0;
-  const clearX = NODE_HALF_W + 14;
-  const clearY = NODE_HALF_H + 12;
   for (let i = 0; i < edges.length; i++) {
     const e = edges[i];
     const from = posMap.get(e.fromId);
@@ -505,18 +761,26 @@ function countNodeEdgeObstructions(
     const dy = to.y - from.y;
     const dist = Math.hypot(dx, dy);
     if (dist < 1) continue;
-    const projHalf = Math.abs(-dy / dist) * clearX + Math.abs(dx / dist) * clearY;
-    const minX = Math.min(from.x, to.x) - clearX;
-    const maxX = Math.max(from.x, to.x) + clearX;
-    const minY = Math.min(from.y, to.y) - clearY;
-    const maxY = Math.max(from.y, to.y) + clearY;
+    const nx = Math.abs(-dy / dist);
+    const ny = Math.abs(dx / dist);
     for (let j = 0; j < nodes.length; j++) {
       const n = nodes[j];
       if (n.id === e.fromId || n.id === e.toId) continue;
+      const box = boxMap?.get(n.id);
+      const clearX = (box?.halfW ?? NODE_HALF_W) + 14;
+      const clearY = (box?.halfH ?? NODE_HALF_H) + 12;
       const p = posMap.get(n.id)!;
-      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+      if (
+        p.x < Math.min(from.x, to.x) - clearX ||
+        p.x > Math.max(from.x, to.x) + clearX ||
+        p.y < Math.min(from.y, to.y) - clearY ||
+        p.y > Math.max(from.y, to.y) + clearY
+      ) {
+        continue;
+      }
+      const projHalf = nx * clearX + ny * clearY;
       const info = pointToSegmentDistance(p.x, p.y, from.x, from.y, to.x, to.y);
-      if (info.t > 0.08 && info.t < 0.92 && info.dist < projHalf) {
+      if (info.t > 0.06 && info.t < 0.94 && info.dist < projHalf) {
         hits++;
       }
     }
@@ -556,7 +820,8 @@ function runForceRelaxation(
   maxSteps: number,
   swapPasses: number,
   minSepX: number,
-  minSepY: number
+  minSepY: number,
+  boxMap?: Map<string, NodeBox>
 ): {score: number; crossings: number; hits: number; lenSq: number} {
   const idealEdgeLen = 250;
   const repK = idealEdgeLen * idealEdgeLen * 0.88;
@@ -697,11 +962,12 @@ function runForceRelaxation(
     }
   }
 
-  // Fast incident-edge crossing reduction swap pass (strictly unpinned pairs)
+  // Incident-edge crossing & obstruction reduction swap pass (strictly unpinned pairs)
   if (unpinned.length >= 2 && edges.length >= 2 && swapPasses > 0) {
     let curCrossings = countEdgeCrossings(posMap, edges);
+    let curHits = countNodeEdgeObstructions(posMap, nodes, edges, boxMap);
     let curLen = sumEdgeLengthSq(posMap, edges);
-    for (let pass = 0; pass < swapPasses && curCrossings > 0; pass++) {
+    for (let pass = 0; pass < swapPasses && (curCrossings > 0 || curHits > 0); pass++) {
       let improved = false;
       for (let i = 0; i < unpinned.length; i++) {
         const aId = unpinned[i].id;
@@ -723,11 +989,14 @@ function runForceRelaxation(
 
           if (afterLocal < beforeLocal) {
             curCrossings += afterLocal - beforeLocal;
+            curHits = countNodeEdgeObstructions(posMap, nodes, edges, boxMap);
             curLen = sumEdgeLengthSq(posMap, edges);
             improved = true;
           } else if (afterLocal === beforeLocal) {
+            const nextHits = countNodeEdgeObstructions(posMap, nodes, edges, boxMap);
             const nextLen = sumEdgeLengthSq(posMap, edges);
-            if (nextLen < curLen * 0.94) {
+            if (nextHits < curHits || (nextHits === curHits && nextLen < curLen * 0.94)) {
+              curHits = nextHits;
               curLen = nextLen;
               improved = true;
             } else {
@@ -742,16 +1011,69 @@ function runForceRelaxation(
       }
       if (!improved) break;
     }
+
+    // Single-node centroid & perpendicular offset relocation pass for tangled hubs
+    if (curCrossings > 0 || curHits > 0) {
+      let bestTotal = scoreLayout(posMap, nodes, edges, boxMap).score;
+      const offsets: Point2D[] = [
+        {x: 0, y: 0},
+        {x: 0, y: -minSepY * 1.15},
+        {x: 0, y: minSepY * 1.15},
+        {x: -minSepX * 0.9, y: 0},
+        {x: minSepX * 0.9, y: 0},
+        {x: -minSepX * 0.65, y: -minSepY * 0.9},
+        {x: minSepX * 0.65, y: -minSepY * 0.9},
+        {x: -minSepX * 0.65, y: minSepY * 0.9},
+        {x: minSepX * 0.65, y: minSepY * 0.9},
+      ];
+      const relocPasses = unpinned.length > 40 ? 1 : 3;
+      for (let rp = 0; rp < relocPasses; rp++) {
+        let movedAny = false;
+        for (const u of unpinned) {
+          const nbs = Array.from(adj.get(u.id) ?? []);
+          if (nbs.length === 0) continue;
+          let cx = 0;
+          let cy = 0;
+          for (const nid of nbs) {
+            const p = posMap.get(nid)!;
+            cx += p.x;
+            cy += p.y;
+          }
+          cx /= nbs.length;
+          cy /= nbs.length;
+          const orig = posMap.get(u.id)!;
+          let bestPt = orig;
+          for (const off of offsets) {
+            const cand = {x: cx + off.x, y: cy + off.y};
+            let tooClose = false;
+            for (const other of nodes) {
+              if (other.id === u.id) continue;
+              const po = posMap.get(other.id)!;
+              if (Math.abs(cand.x - po.x) < minSepX * 0.85 && Math.abs(cand.y - po.y) < minSepY * 0.85) {
+                tooClose = true;
+                break;
+              }
+            }
+            if (tooClose) continue;
+            posMap.set(u.id, cand);
+            const s = scoreLayout(posMap, nodes, edges, boxMap).score;
+            if (s < bestTotal - 200) {
+              bestTotal = s;
+              bestPt = cand;
+              movedAny = true;
+            }
+          }
+          posMap.set(u.id, bestPt);
+        }
+        if (!movedAny) break;
+      }
+    }
   }
 
   // Strictly eliminate all card overlaps without moving pinned nodes
-  resolveNodeOverlaps(posMap, nodes, pinnedIds, minSepX, minSepY, 64);
+  resolveNodeOverlaps(posMap, nodes, pinnedIds, minSepX, minSepY, 72);
 
-  const crossings = countEdgeCrossings(posMap, edges);
-  const hits = countNodeEdgeObstructions(posMap, nodes, edges);
-  const lenSq = sumEdgeLengthSq(posMap, edges);
-  const score = crossings * 100000 + hits * 5000 + Math.sqrt(lenSq);
-  return {score, crossings, hits, lenSq};
+  return scoreLayout(posMap, nodes, edges, boxMap);
 }
 
 function buildBfsRadialSeed(
@@ -888,9 +1210,289 @@ function buildComponentClusterSeed(
   return seed;
 }
 
+/**
+ * Seeds a radial BFS layout starting from the graph's Jordan center (minimum eccentricity),
+ * which dramatically outperforms max-degree hubs on long chains and sprawling trees.
+ */
+function buildDiameterCenterSeed(
+  nodes: MindMapNode[],
+  pinnedIds: Set<string>,
+  adj: Map<string, Set<string>>,
+  apsp: Map<string, Map<string, number>>,
+  anchorX: number,
+  anchorY: number
+): Map<string, Point2D> {
+  const seed = new Map<string, Point2D>();
+  for (const n of nodes) seed.set(n.id, {x: n.x, y: n.y});
+
+  let bestRoot = nodes[0];
+  let bestEcc = Infinity;
+  let bestDeg = -1;
+  for (const n of nodes) {
+    const dists = apsp.get(n.id);
+    if (!dists || dists.size <= 1) continue;
+    let maxD = 0;
+    dists.forEach((v) => {
+      if (v > maxD) maxD = v;
+    });
+    const deg = adj.get(n.id)?.size ?? 0;
+    if (maxD < bestEcc || (maxD === bestEcc && deg > bestDeg)) {
+      bestEcc = maxD;
+      bestDeg = deg;
+      bestRoot = n;
+    }
+  }
+
+  const visited = new Set<string>([bestRoot.id]);
+  if (!pinnedIds.has(bestRoot.id)) seed.set(bestRoot.id, {x: anchorX, y: anchorY});
+  const layers: string[][] = [[bestRoot.id]];
+  while (layers[layers.length - 1].length > 0) {
+    const prev = layers[layers.length - 1];
+    const next: string[] = [];
+    for (const id of prev) {
+      for (const nb of adj.get(id) ?? []) {
+        if (!visited.has(nb)) {
+          visited.add(nb);
+          next.push(nb);
+        }
+      }
+    }
+    if (next.length === 0) break;
+    next.sort((a, b) => (adj.get(b)?.size ?? 0) - (adj.get(a)?.size ?? 0));
+    layers.push(next);
+  }
+
+  for (let d = 1; d < layers.length; d++) {
+    const ring = layers[d];
+    const rx = d * 265;
+    const ry = d * 145;
+    ring.forEach((nid, idx) => {
+      if (pinnedIds.has(nid)) return;
+      const a = (idx / ring.length) * Math.PI * 2 - Math.PI / 2;
+      seed.set(nid, {x: anchorX + Math.cos(a) * rx, y: anchorY + Math.sin(a) * ry});
+    });
+  }
+
+  const unvisited = nodes.filter((n) => !visited.has(n.id) && !pinnedIds.has(n.id));
+  if (unvisited.length > 0) {
+    const outerRx = Math.max(1, layers.length) * 270;
+    const outerRy = Math.max(1, layers.length) * 155;
+    unvisited.forEach((n, idx) => {
+      const a = (idx / unvisited.length) * Math.PI * 2 - Math.PI / 2;
+      seed.set(n.id, {x: anchorX + Math.cos(a) * outerRx, y: anchorY + Math.sin(a) * outerRy});
+    });
+  }
+  return seed;
+}
+
+/**
+ * Sugiyama-style layered seed using directed in-degree roots (or BFS fallback)
+ * and 8 alternating barycenter sweeps to untangle crossings before force refinement.
+ */
+function buildHierarchicalLayeredSeed(
+  nodes: MindMapNode[],
+  edges: MindMapEdge[],
+  pinnedIds: Set<string>,
+  adj: Map<string, Set<string>>,
+  anchorX: number,
+  anchorY: number,
+  minSepX: number,
+  minSepY: number
+): Map<string, Point2D> {
+  const seed = new Map<string, Point2D>();
+  for (const n of nodes) seed.set(n.id, {x: n.x, y: n.y});
+
+  const inDeg = new Map<string, number>();
+  const outMap = new Map<string, string[]>();
+  for (const n of nodes) {
+    inDeg.set(n.id, 0);
+    outMap.set(n.id, []);
+  }
+  for (const e of edges) {
+    if (e.fromId === e.toId || !inDeg.has(e.fromId) || !inDeg.has(e.toId)) continue;
+    inDeg.set(e.toId, (inDeg.get(e.toId) ?? 0) + 1);
+    outMap.get(e.fromId)!.push(e.toId);
+  }
+
+  const level = new Map<string, number>();
+  const roots = nodes
+    .filter((n) => (inDeg.get(n.id) ?? 0) === 0 && (adj.get(n.id)?.size ?? 0) > 0)
+    .sort((a, b) => (outMap.get(b.id)?.length ?? 0) - (outMap.get(a.id)?.length ?? 0));
+
+  const queue: string[] = [];
+  if (roots.length > 0) {
+    for (const r of roots) {
+      level.set(r.id, 0);
+      queue.push(r.id);
+    }
+  } else {
+    let hub = nodes[0];
+    let best = -1;
+    for (const n of nodes) {
+      const deg = adj.get(n.id)?.size ?? 0;
+      if (deg > best) {
+        best = deg;
+        hub = n;
+      }
+    }
+    level.set(hub.id, 0);
+    queue.push(hub.id);
+  }
+
+  let head = 0;
+  while (head < queue.length) {
+    const cur = queue[head++];
+    const cl = level.get(cur)!;
+    const nexts = outMap.get(cur)?.length ? outMap.get(cur)! : Array.from(adj.get(cur) ?? []);
+    for (const nb of nexts) {
+      if (!level.has(nb)) {
+        level.set(nb, cl + 1);
+        queue.push(nb);
+      }
+    }
+  }
+  // Attach any remaining nodes in cyclic components via undirected BFS
+  for (const n of nodes) {
+    if (level.has(n.id)) continue;
+    let bestNbLv: number | null = null;
+    for (const nb of adj.get(n.id) ?? []) {
+      const lv = level.get(nb);
+      if (lv !== undefined && (bestNbLv === null || lv + 1 < bestNbLv)) bestNbLv = lv + 1;
+    }
+    level.set(n.id, bestNbLv ?? 0);
+  }
+
+  let maxLv = 0;
+  level.forEach((lv) => {
+    if (lv > maxLv) maxLv = lv;
+  });
+  const layers: string[][] = Array.from({length: maxLv + 1}, () => []);
+  for (const n of nodes) {
+    layers[level.get(n.id) ?? 0].push(n.id);
+  }
+
+  const orderIndex = new Map<string, number>();
+  const syncOrder = () => {
+    layers.forEach((layer) => layer.forEach((id, idx) => orderIndex.set(id, idx)));
+  };
+  syncOrder();
+
+  // Alternating barycenter sweeps minimize edge crossings between adjacent layers
+  for (let sweep = 0; sweep < 8; sweep++) {
+    const forward = sweep % 2 === 0;
+    const start = forward ? 1 : layers.length - 2;
+    const end = forward ? layers.length : -1;
+    const step = forward ? 1 : -1;
+    for (let li = start; li !== end; li += step) {
+      const refLv = li - step;
+      const scored = layers[li].map((id, idx) => {
+        const refNbs = Array.from(adj.get(id) ?? []).filter((nb) => level.get(nb) === refLv);
+        if (refNbs.length === 0) return {id, bary: idx};
+        const avg = refNbs.reduce((s, nb) => s + (orderIndex.get(nb) ?? idx), 0) / refNbs.length;
+        return {id, bary: avg};
+      });
+      scored.sort((a, b) => a.bary - b.bary);
+      layers[li] = scored.map((s) => s.id);
+      syncOrder();
+    }
+  }
+
+  const rowGap = Math.max(minSepY + 34, 155);
+  const colGap = Math.max(minSepX + 16, 278);
+  const totalH = (layers.length - 1) * rowGap;
+  layers.forEach((layer, li) => {
+    const rowW = (layer.length - 1) * colGap;
+    layer.forEach((nid, ci) => {
+      if (pinnedIds.has(nid)) return;
+      seed.set(nid, {
+        x: anchorX - rowW * 0.5 + ci * colGap,
+        y: anchorY - totalH * 0.5 + li * rowGap,
+      });
+    });
+  });
+
+  return seed;
+}
+
+/**
+ * Deterministic Kamada-Kawai stress minimization seed using all-pairs shortest paths.
+ * Naturally untangles complex cycles, bridges, and multi-hub story webs.
+ */
+function buildStressMdsSeed(
+  nodes: MindMapNode[],
+  pinnedIds: Set<string>,
+  apsp: Map<string, Map<string, number>>,
+  anchorX: number,
+  anchorY: number
+): Map<string, Point2D> {
+  const seed = new Map<string, Point2D>();
+  const n = nodes.length;
+  const r0 = Math.max(180, n * 34);
+  // Deterministic circular initialization spaced cleanly on an ellipse
+  nodes.forEach((node, i) => {
+    if (pinnedIds.has(node.id)) {
+      seed.set(node.id, {x: node.x, y: node.y});
+    } else {
+      const angle = (i / Math.max(1, n)) * Math.PI * 2 - Math.PI / 2;
+      seed.set(node.id, {
+        x: anchorX + Math.cos(angle) * r0,
+        y: anchorY + Math.sin(angle) * r0 * 0.68,
+      });
+    }
+  });
+
+  const unitLenX = 250;
+  const unitLenY = 148;
+  const xs = new Float64Array(n);
+  const ys = new Float64Array(n);
+  const isPin = new Uint8Array(n);
+  nodes.forEach((node, i) => {
+    const p = seed.get(node.id)!;
+    xs[i] = p.x;
+    ys[i] = p.y;
+    isPin[i] = pinnedIds.has(node.id) ? 1 : 0;
+  });
+
+  // Stress majorization iterations (fast, deterministic, globally convergent)
+  const iters = n > 36 ? 35 : 65;
+  for (let iter = 0; iter < iters; iter++) {
+    for (let i = 0; i < n; i++) {
+      if (isPin[i]) continue;
+      const distRow = apsp.get(nodes[i].id)!;
+      let sumWX = 0;
+      let sumWY = 0;
+      let sumW = 0;
+      for (let j = 0; j < n; j++) {
+        if (i === j) continue;
+        const gDist = distRow.get(nodes[j].id);
+        if (gDist === undefined || gDist === 0) continue;
+        const w = 1 / (gDist * gDist);
+        const dx = xs[i] - xs[j];
+        const dy = ys[i] - ys[j];
+        const curDist = Math.hypot(dx, dy) || 1;
+        sumWX += w * (xs[j] + (gDist * unitLenX * dx) / curDist);
+        sumWY += w * (ys[j] + (gDist * unitLenY * dy) / curDist);
+        sumW += w;
+      }
+      if (sumW > 0) {
+        xs[i] = sumWX / sumW;
+        ys[i] = sumWY / sumW;
+      }
+    }
+  }
+
+  nodes.forEach((node, i) => {
+    if (!pinnedIds.has(node.id)) {
+      seed.set(node.id, {x: xs[i], y: ys[i]});
+    }
+  });
+  return seed;
+}
+
 function computeTidyPositions(
   nodes: MindMapNode[],
-  edges: MindMapEdge[]
+  edges: MindMapEdge[],
+  measuredBoxes?: Map<string, NodeBox>
 ): Record<string, Point2D> {
   const pinnedIds = new Set<string>();
   const unpinned: MindMapNode[] = [];
@@ -911,9 +1513,14 @@ function computeTidyPositions(
 
   const adj = new Map<string, Set<string>>();
   const incidentEdgeMap = new Map<string, number[]>();
+  const boxMap = new Map<string, NodeBox>();
+  let maxHalfH = NODE_HALF_H;
   for (const n of nodes) {
     adj.set(n.id, new Set());
     incidentEdgeMap.set(n.id, []);
+    const box = getNodeBox(n, measuredBoxes);
+    boxMap.set(n.id, box);
+    if (box.halfH > maxHalfH) maxHalfH = box.halfH;
   }
   edges.forEach((e, idx) => {
     if (adj.has(e.fromId) && adj.has(e.toId) && e.fromId !== e.toId) {
@@ -928,29 +1535,34 @@ function computeTidyPositions(
   const anchorX = anchorNodes.reduce((sum, n) => sum + n.x, 0) / anchorNodes.length;
   const anchorY = anchorNodes.reduce((sum, n) => sum + n.y, 0) / anchorNodes.length;
 
-  const minSepX = NODE_HALF_W * 2 + 46; // 262px
-  const minSepY = NODE_HALF_H * 2 + 56; // 108px — room for multi-line wrapped labels
+  const minSepX = NODE_HALF_W * 2 + 48;
+  const minSepY = Math.max(NODE_HALF_H * 2 + 56, maxHalfH * 2 + 42);
   const isLarge = unpinned.length > 55;
-  const maxSteps = isLarge ? 360 : 600;
-  const swapPasses = isLarge ? 4 : 10;
+  const maxSteps = isLarge ? 360 : 580;
+  const swapPasses = isLarge ? 5 : 12;
 
   // Candidate 1: current positions relaxed to full equilibrium (guarantees idempotence!)
   const currentSeed = new Map<string, Point2D>();
   for (const n of nodes) currentSeed.set(n.id, {x: n.x, y: n.y});
   const currentOverlapCount = countNodeOverlaps(currentSeed, nodes, minSepX, minSepY);
-  const currentScore =
-    currentOverlapCount > 0
-      ? Infinity
-      : countEdgeCrossings(currentSeed, edges) * 100000 +
-        countNodeEdgeObstructions(currentSeed, nodes, edges) * 5000 +
-        Math.sqrt(sumEdgeLengthSq(currentSeed, edges));
+  const currentEval =
+    currentOverlapCount > 0 ? null : scoreLayout(currentSeed, nodes, edges, boxMap);
+  const currentScore = currentEval ? currentEval.score : Infinity;
+
+  const apsp = !isLarge ? computeAllPairsDistances(nodes, adj) : null;
 
   const candidates: Map<string, Point2D>[] = [
     currentSeed,
     buildBfsRadialSeed(nodes, pinned, pinnedIds, adj, anchorX, anchorY),
+    buildHierarchicalLayeredSeed(nodes, edges, pinnedIds, adj, anchorX, anchorY, minSepX, minSepY),
   ];
+
   if (!isLarge && unpinned.length >= 2) {
     candidates.push(buildComponentClusterSeed(nodes, pinnedIds, adj, anchorX, anchorY));
+    if (apsp) {
+      candidates.push(buildDiameterCenterSeed(nodes, pinnedIds, adj, apsp, anchorX, anchorY));
+      candidates.push(buildStressMdsSeed(nodes, pinnedIds, apsp, anchorX, anchorY));
+    }
   }
 
   let bestMap = currentSeed;
@@ -970,7 +1582,8 @@ function computeTidyPositions(
       maxSteps,
       swapPasses,
       minSepX,
-      minSepY
+      minSepY,
+      boxMap
     );
     if (score < bestScore) {
       bestScore = score;
@@ -1034,7 +1647,7 @@ const MindMapEdgeItem = memo(function MindMapEdgeItem({
         stroke={edge.color}
         strokeWidth={edge.style === 'bold' ? 4 : 2.25}
         strokeDasharray={edgeDashArray(edge.style)}
-        strokeLinecap="round"
+        strokeLinecap={edge.style === 'arrow' ? 'butt' : 'round'}
         markerEnd={edge.style === 'arrow' ? `url(#mm-arrow-${edge.color.replace('#', '')})` : undefined}
         onClick={handleSelect}
       />
@@ -1079,6 +1692,7 @@ interface MindMapNodeCardProps {
   onBodyClick: (e: React.MouseEvent, nodeId: string) => void;
   onTogglePin: (e: React.MouseEvent, nodeId: string) => void;
   onConnectClick: (e: React.MouseEvent, nodeId: string) => void;
+  onMeasureBox?: (nodeId: string, halfW: number, halfH: number) => void;
 }
 
 const MindMapNodeCard = memo(function MindMapNodeCard({
@@ -1094,10 +1708,31 @@ const MindMapNodeCard = memo(function MindMapNodeCard({
   onBodyClick,
   onTogglePin,
   onConnectClick,
+  onMeasureBox,
 }: MindMapNodeCardProps) {
   const isPinned = Boolean(node.pinned);
+  const cardRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el || !onMeasureBox) return;
+    const report = () => {
+      const w = el.offsetWidth;
+      const h = el.offsetHeight;
+      if (w > 10 && h > 10) {
+        onMeasureBox(node.id, w / 2, h / 2);
+      }
+    };
+    report();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [node.id, node.label, linkedChar?.id, onMeasureBox]);
+
   return (
     <div
+      ref={cardRef}
       data-mm-interactive
       onPointerDown={(e) => onStartDrag(e, node, false)}
       onClick={(e) => onBodyClick(e, node.id)}
@@ -1241,6 +1876,23 @@ export function MindMapWorkspace({
   const [posOverrides, setPosOverrides] = useState<Record<string, Point2D> | null>(null);
   const [draggingNodeIds, setDraggingNodeIds] = useState<string[]>([]);
   const [isArranging, setIsArranging] = useState(false);
+  const [measuredBoxes, setMeasuredBoxes] = useState<Map<string, NodeBox>>(() => new Map());
+
+  const handleMeasureNodeBox = useCallback((nodeId: string, halfW: number, halfH: number) => {
+    setMeasuredBoxes((prev) => {
+      const existing = prev.get(nodeId);
+      if (
+        existing &&
+        Math.abs(existing.halfW - halfW) < 0.5 &&
+        Math.abs(existing.halfH - halfH) < 0.5
+      ) {
+        return prev;
+      }
+      const next = new Map(prev);
+      next.set(nodeId, {halfW, halfH});
+      return next;
+    });
+  }, []);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const worldLayerRef = useRef<HTMLDivElement>(null);
@@ -2137,7 +2789,7 @@ export function MindMapWorkspace({
       x: startPositions[n.id].x,
       y: startPositions[n.id].y,
     }));
-    const targets = computeTidyPositions(workingNodes, activeMap.edges);
+    const targets = computeTidyPositions(workingNodes, activeMap.edges, measuredBoxes);
 
     const movedAny = activeMap.nodes.some((n) => {
       if (n.pinned) return false;
@@ -2254,7 +2906,21 @@ export function MindMapWorkspace({
     ctx.save();
     ctx.translate(-minX + pad, -minY + pad);
 
-    const curves = computeAllEdgeCurves(activeMap.nodes, activeMap.edges, posMap);
+    // Precompute exact canvas node box heights so exported arrows kiss card borders cleanly
+    const drawNodeW = NODE_HALF_W * 2;
+    const lineHeight = 16;
+    const exportBoxes = new Map<string, NodeBox>();
+    const exportLines = new Map<string, string[]>();
+    ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    for (const node of activeMap.nodes) {
+      const maxTextW = drawNodeW - (node.linkedCharacterId ? 68 : 56);
+      const lines = wrapCanvasText(ctx, node.label, maxTextW);
+      exportLines.set(node.id, lines);
+      const drawNodeH = Math.max(52, lines.length * lineHeight + 22);
+      exportBoxes.set(node.id, {halfW: NODE_HALF_W, halfH: drawNodeH / 2});
+    }
+
+    const curves = computeAllEdgeCurves(activeMap.nodes, activeMap.edges, posMap, exportBoxes);
 
     // Edges
     for (const edge of activeMap.edges) {
@@ -2263,7 +2929,7 @@ export function MindMapWorkspace({
       ctx.save();
       ctx.strokeStyle = edge.color;
       ctx.lineWidth = edge.style === 'bold' ? 4 : 2.25;
-      ctx.lineCap = 'round';
+      ctx.lineCap = edge.style === 'arrow' ? 'butt' : 'round';
       if (edge.style === 'dashed') ctx.setLineDash([8, 6]);
       else if (edge.style === 'dotted') ctx.setLineDash([2, 6]);
       const path = new Path2D(geom.d);
@@ -2271,22 +2937,16 @@ export function MindMapWorkspace({
       ctx.setLineDash([]);
 
       if (edge.style === 'arrow') {
-        const matchEnd = geom.d.match(/([-\d.]+)\s+([-\d.]+)$/);
-        const matchPrev = geom.d.match(/[MQ]\s+([-\d.]+)\s+([-\d.]+)/);
-        if (matchEnd && matchPrev) {
-          const ex = Number(matchEnd[1]);
-          const ey = Number(matchEnd[2]);
-          const px = Number(matchPrev[1]);
-          const py = Number(matchPrev[2]);
-          const angle = Math.atan2(ey - py, ex - px);
-          ctx.fillStyle = edge.color;
-          ctx.beginPath();
-          ctx.moveTo(ex, ey);
-          ctx.lineTo(ex - Math.cos(angle - 0.4) * 10, ey - Math.sin(angle - 0.4) * 10);
-          ctx.lineTo(ex - Math.cos(angle + 0.4) * 10, ey - Math.sin(angle + 0.4) * 10);
-          ctx.closePath();
-          ctx.fill();
-        }
+        const angle = geom.endAngle;
+        const ex = geom.endX;
+        const ey = geom.endY;
+        ctx.fillStyle = edge.color;
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex - Math.cos(angle - 0.42) * 11, ey - Math.sin(angle - 0.42) * 11);
+        ctx.lineTo(ex - Math.cos(angle + 0.42) * 11, ey - Math.sin(angle + 0.42) * 11);
+        ctx.closePath();
+        ctx.fill();
       }
 
       if (edge.label) {
@@ -2312,15 +2972,13 @@ export function MindMapWorkspace({
     }
 
     // Nodes (multi-line wrapped labels — never truncated)
-    const drawNodeW = NODE_HALF_W * 2;
-    const lineHeight = 16;
     for (const node of activeMap.nodes) {
       const cat = categoryMap.get(node.categoryId);
       const color = cat?.color ?? '#0071e3';
       ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      const maxTextW = drawNodeW - 56;
-      const lines = wrapCanvasText(ctx, node.label, maxTextW);
-      const drawNodeH = Math.max(52, lines.length * lineHeight + 22);
+      const lines = exportLines.get(node.id) ?? [node.label];
+      const box = exportBoxes.get(node.id) ?? {halfW: NODE_HALF_W, halfH: NODE_HALF_H};
+      const drawNodeH = box.halfH * 2;
       const nx = node.x - NODE_HALF_W;
       const ny = node.y - drawNodeH / 2;
 
@@ -2432,8 +3090,8 @@ export function MindMapWorkspace({
 
   const edgeCurvesMap = useMemo(() => {
     if (!activeMap) return new Map<string, EdgeCurveGeom>();
-    return computeAllEdgeCurves(activeMap.nodes, activeMap.edges, displayPosMap);
-  }, [activeMap, displayPosMap]);
+    return computeAllEdgeCurves(activeMap.nodes, activeMap.edges, displayPosMap, measuredBoxes);
+  }, [activeMap, displayPosMap, measuredBoxes]);
 
   const uniqueArrowColors = useMemo(() => {
     if (!activeMap) return [];
@@ -2918,7 +3576,8 @@ export function MindMapWorkspace({
                   id={`mm-arrow-${color.replace('#', '')}`}
                   markerWidth="10"
                   markerHeight="10"
-                  refX="8"
+                  viewBox="0 0 10 8"
+                  refX="9"
                   refY="3.5"
                   orient="auto"
                   markerUnits="strokeWidth"
@@ -2984,6 +3643,7 @@ export function MindMapWorkspace({
                 onBodyClick={handleNodeBodyClick}
                 onTogglePin={handleTogglePin}
                 onConnectClick={handleConnectClick}
+                onMeasureBox={handleMeasureNodeBox}
               />
             );
           })}

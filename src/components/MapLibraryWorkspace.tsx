@@ -1,25 +1,37 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
+  Anchor,
   ArrowLeft,
+  Building2,
   CalendarPlus,
+  Castle,
   Check,
   Crosshair,
+  Download,
   ExternalLink,
+  Flame,
   GitFork,
+  Landmark,
   Link2,
   Map as MapIcon,
   MapPin,
   Minus,
+  Mountain,
   MousePointer2,
   Move,
   Pause,
   Pencil,
+  Pentagon,
   Play,
   Plus,
   Route,
+  Ruler,
   Settings2,
+  Skull,
   Square,
+  Star,
   Trash2,
+  Trees,
   Undo2,
   Unlink2,
   Upload,
@@ -32,6 +44,8 @@ import type {
   MapJourneyPath,
   MapJourneyPoint,
   MapLocationPin,
+  MapPinIcon,
+  MapRegion,
   StoryMap,
   WorldEntry,
 } from '../types.ts';
@@ -60,7 +74,31 @@ interface MapLibraryWorkspaceProps {
   onNotice: (text: string, tone?: 'info' | 'error') => void;
 }
 
-type MapTool = 'select' | 'location' | 'token' | 'path';
+type MapTool = 'select' | 'location' | 'token' | 'path' | 'region' | 'ruler';
+
+const PIN_ICON_OPTIONS: {id: MapPinIcon; label: string; Icon: typeof MapPin}[] = [
+  {id: 'pin', label: 'Pin', Icon: MapPin},
+  {id: 'city', label: 'City', Icon: Building2},
+  {id: 'castle', label: 'Castle', Icon: Castle},
+  {id: 'mountain', label: 'Peak', Icon: Mountain},
+  {id: 'forest', label: 'Woods', Icon: Trees},
+  {id: 'port', label: 'Port', Icon: Anchor},
+  {id: 'temple', label: 'Temple', Icon: Landmark},
+  {id: 'camp', label: 'Camp', Icon: Flame},
+  {id: 'danger', label: 'Danger', Icon: Skull},
+  {id: 'star', label: 'Star', Icon: Star},
+];
+
+function getPinIconComponent(icon?: MapPinIcon): typeof MapPin {
+  return PIN_ICON_OPTIONS.find((o) => o.id === icon)?.Icon ?? MapPin;
+}
+
+const TRAVEL_PACES: {id: string; label: string; miPerDay: number}[] = [
+  {id: 'walk', label: 'Walk (20 mi/d)', miPerDay: 20},
+  {id: 'horse', label: 'Horse (40 mi/d)', miPerDay: 40},
+  {id: 'ship', label: 'Ship (120 mi/d)', miPerDay: 120},
+  {id: 'flight', label: 'Flight (300 mi/d)', miPerDay: 300},
+];
 
 const LOCATION_KINDS = ['City', 'Fortress', 'Harbor', 'Ruins', 'Camp', 'Landmark', 'Custom'];
 const COLOR_SWATCHES = [
@@ -959,6 +997,12 @@ export function MapLibraryWorkspace({
     travelerIds: string[];
   } | null>(null);
   const [pickingReconnectForPathId, setPickingReconnectForPathId] = useState<string | null>(null);
+  const [rulerPoints, setRulerPoints] = useState<{x: number; y: number}[]>([]);
+  const [draftRegionPoints, setDraftRegionPoints] = useState<{x: number; y: number}[]>([]);
+  const [selectedRegionId, setSelectedRegionId] = useState<string | null>(null);
+  const [showRegions, setShowRegions] = useState(true);
+  const [travelPaceId, setTravelPaceId] = useState('walk');
+  const [mapAspect, setMapAspect] = useState(1.5);
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({x: 0, y: 0});
@@ -1055,6 +1099,8 @@ export function MapLibraryWorkspace({
     setSelectedLocId(null);
     setSelectedTokenId(null);
     setSelectedPathId(null);
+    setSelectedRegionId(null);
+    setDraftRegionPoints([]);
     setSelectedWaypointIdx(null);
     setMoveWholePath(false);
     setDraftPoints([]);
@@ -1320,17 +1366,51 @@ export function MapLibraryWorkspace({
       return;
     }
 
+    if (tool === 'region') {
+      setDraftRegionPoints((prev) => [...prev, pt]);
+      return;
+    }
+
+    if (tool === 'ruler') {
+      setRulerPoints((prev) => [...prev, pt]);
+      return;
+    }
+
     if (pickingReconnectForPathId) {
       setPickingReconnectForPathId(null);
       return;
     }
 
     setSelectedLocId(null);
+    setSelectedRegionId(null);
     setSelectedTokenId(null);
     setSelectedPathId(null);
     setSelectedWaypointIdx(null);
     setMoveWholePath(false);
     setEraPopoverOpen(false);
+  };
+
+  const handleFinishRegion = () => {
+    if (!activeMap || draftRegionPoints.length < 3) {
+      onNotice('Click at least 3 points on the map to create a region.', 'error');
+      return;
+    }
+    const count = (activeMap.regions ?? []).length;
+    const region: MapRegion = {
+      id: generateId('region'),
+      name: `Region ${count + 1}`,
+      color: COLOR_SWATCHES[count % COLOR_SWATCHES.length],
+      opacity: 0.24,
+      points: draftRegionPoints,
+    };
+    updateMap((m) => ({...m, regions: [...(m.regions ?? []), region]}));
+    setDraftRegionPoints([]);
+    setSelectedRegionId(region.id);
+    setSelectedLocId(null);
+    setSelectedTokenId(null);
+    setSelectedPathId(null);
+    setTool('select');
+    onNotice(`Created region "${region.name}".`);
   };
 
   const handleFinishPath = (rejoinTarget?: {pathId: string; pointIndex: number}) => {
@@ -1489,6 +1569,7 @@ export function MapLibraryWorkspace({
   };
 
   const selectedLoc = activeMap?.locations.find((l) => l.id === selectedLocId) ?? null;
+  const selectedRegion = activeMap?.regions?.find((r) => r.id === selectedRegionId) ?? null;
   const selectedToken = activeMap?.tokens.find((t) => t.id === selectedTokenId) ?? null;
   const selectedTokenChar = selectedToken ? characterMap.get(selectedToken.characterId) : undefined;
   const selectedPath = activeMap?.paths.find((p) => p.id === selectedPathId) ?? null;
@@ -1760,6 +1841,8 @@ export function MapLibraryWorkspace({
                 {id: 'location', label: 'Pin', Icon: MapPin},
                 {id: 'token', label: 'Character', Icon: UserPlus},
                 {id: 'path', label: 'New Path', Icon: Route},
+                {id: 'region', label: 'Region', Icon: Pentagon},
+                {id: 'ruler', label: 'Ruler', Icon: Ruler},
               ] as const
             ).map(({id, label, Icon}) => (
               <button
@@ -1772,6 +1855,12 @@ export function MapLibraryWorkspace({
                     setDraftPoints([]);
                     setDraftBranchMeta(null);
                   }
+                  if (id !== 'region') {
+                    setDraftRegionPoints([]);
+                  }
+                  if (id !== 'ruler') {
+                    setRulerPoints([]);
+                  }
                 }}
                 className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
                   tool === id
@@ -1783,6 +1872,20 @@ export function MapLibraryWorkspace({
                 <span className="hidden sm:inline">{label}</span>
               </button>
             ))}
+            {(activeMap.regions ?? []).length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowRegions((v) => !v)}
+                title={showRegions ? 'Hide regions' : 'Show regions'}
+                className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors ${
+                  showRegions
+                    ? 'text-[#0058B8] dark:text-[#5AC8FA]'
+                    : 'text-zinc-400 line-through'
+                }`}
+              >
+                Areas
+              </button>
+            )}
           </div>
 
           <div className="hidden items-center gap-0.5 rounded-full bg-zinc-900/[0.06] p-0.5 md:flex dark:bg-white/[0.08]">
@@ -1815,6 +1918,140 @@ export function MapLibraryWorkspace({
               className="glass-icon-btn h-6 w-6"
             >
               <Crosshair className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const img = new Image();
+                img.crossOrigin = 'anonymous';
+                img.onload = () => {
+                  const w = Math.min(2400, img.naturalWidth || 1600);
+                  const h = Math.round(w * ((img.naturalHeight || 1000) / (img.naturalWidth || 1600)));
+                  const canvas = document.createElement('canvas');
+                  canvas.width = w;
+                  canvas.height = h;
+                  const ctx = canvas.getContext('2d');
+                  if (!ctx) return;
+                  ctx.drawImage(img, 0, 0, w, h);
+
+                  // Polygon regions
+                  if (showRegions) {
+                    for (const reg of activeMap.regions ?? []) {
+                      if (reg.points.length < 3) continue;
+                      ctx.save();
+                      ctx.beginPath();
+                      reg.points.forEach((pt, i) => {
+                        const px = (pt.x / 100) * w;
+                        const py = (pt.y / 100) * h;
+                        if (i === 0) ctx.moveTo(px, py);
+                        else ctx.lineTo(px, py);
+                      });
+                      ctx.closePath();
+                      ctx.globalAlpha = reg.opacity ?? 0.24;
+                      ctx.fillStyle = reg.color;
+                      ctx.fill();
+                      ctx.globalAlpha = 0.85;
+                      ctx.strokeStyle = reg.color;
+                      ctx.lineWidth = Math.max(2, w * 0.0022);
+                      ctx.setLineDash([8, 6]);
+                      ctx.stroke();
+                      ctx.setLineDash([]);
+                      const cx =
+                        reg.points.reduce((acc, p) => acc + (p.x / 100) * w, 0) / reg.points.length;
+                      const cy =
+                        reg.points.reduce((acc, p) => acc + (p.y / 100) * h, 0) / reg.points.length;
+                      ctx.font = `700 ${Math.max(14, Math.round(w * 0.013))}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                      ctx.textAlign = 'center';
+                      ctx.textBaseline = 'middle';
+                      ctx.lineWidth = 4;
+                      ctx.strokeStyle = 'rgba(15,23,42,0.75)';
+                      ctx.strokeText(reg.name.toUpperCase(), cx, cy);
+                      ctx.fillStyle = '#ffffff';
+                      ctx.fillText(reg.name.toUpperCase(), cx, cy);
+                      ctx.restore();
+                    }
+                  }
+
+                  // Journey paths
+                  for (const path of activeMap.paths) {
+                    if (path.points.length < 2) continue;
+                    ctx.save();
+                    ctx.strokeStyle = path.color;
+                    ctx.lineWidth = Math.max(3, w * 0.003);
+                    ctx.lineCap = 'round';
+                    ctx.lineJoin = 'round';
+                    ctx.beginPath();
+                    path.points.forEach((pt, i) => {
+                      const px = (pt.x / 100) * w;
+                      const py = (pt.y / 100) * h;
+                      if (i === 0) ctx.moveTo(px, py);
+                      else ctx.lineTo(px, py);
+                    });
+                    ctx.stroke();
+                    ctx.restore();
+                  }
+
+                  // Location pins
+                  for (const loc of activeMap.locations) {
+                    const px = (loc.x / 100) * w;
+                    const py = (loc.y / 100) * h;
+                    const r = Math.max(7, w * 0.006);
+                    ctx.save();
+                    ctx.fillStyle = loc.color;
+                    ctx.strokeStyle = '#ffffff';
+                    ctx.lineWidth = Math.max(2, r * 0.3);
+                    ctx.beginPath();
+                    ctx.arc(px, py, r, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.stroke();
+
+                    ctx.font = `600 ${Math.max(13, Math.round(w * 0.011))}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                    const tw = ctx.measureText(loc.name).width;
+                    const lh = Math.max(20, Math.round(w * 0.017));
+                    ctx.fillStyle = 'rgba(15,23,42,0.78)';
+                    ctx.beginPath();
+                    ctx.roundRect(px - tw / 2 - 7, py + r + 4, tw + 14, lh, 8);
+                    ctx.fill();
+                    ctx.fillStyle = '#ffffff';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(loc.name, px, py + r + 4 + lh / 2);
+                    ctx.restore();
+                  }
+
+                  try {
+                    canvas.toBlob((blob) => {
+                      if (!blob) {
+                        onNotice('Could not export map PNG.', 'error');
+                        return;
+                      }
+                      const slug =
+                        activeMap.name
+                          .toLowerCase()
+                          .replace(/[^a-z0-9]+/g, '-')
+                          .replace(/^-|-$/g, '') || 'map';
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${slug}.png`;
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      URL.revokeObjectURL(url);
+                      onNotice(`Exported ${slug}.png.`);
+                    }, 'image/png');
+                  } catch {
+                    onNotice('External map image blocked PNG export. Try uploading the image directly.', 'error');
+                  }
+                };
+                img.onerror = () => onNotice('Could not load map image for PNG export.', 'error');
+                img.src = activeMap.imageUrl;
+              }}
+              title="Export map as PNG"
+              aria-label="Export map as PNG"
+              className="glass-icon-btn h-6 w-6"
+            >
+              <Download className="h-3 w-3" />
             </button>
           </div>
         </div>
@@ -1869,6 +2106,115 @@ export function MapLibraryWorkspace({
             )}
           </div>
         )}
+
+        {tool === 'region' && (
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#007AFF]/25 bg-white/85 px-3.5 py-2 text-xs shadow-sm backdrop-blur-md dark:border-[#5AC8FA]/25 dark:bg-zinc-900/85">
+            <span className="font-medium text-zinc-700 dark:text-zinc-200">
+              <Pentagon className="mr-1.5 inline h-3.5 w-3.5 text-[#007AFF]" />
+              Click map corners to draw a region ({draftRegionPoints.length} point
+              {draftRegionPoints.length === 1 ? '' : 's'})
+            </span>
+            <div className="flex items-center gap-1.5">
+              {draftRegionPoints.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setDraftRegionPoints((p) => p.slice(0, -1))}
+                  className="glass-btn px-2 py-1 text-[11px]"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  Undo
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleFinishRegion}
+                disabled={draftRegionPoints.length < 3}
+                className="btn-glass-primary px-2.5 py-1 text-[11px] font-semibold disabled:opacity-40"
+              >
+                <Check className="h-3 w-3" />
+                Finish Region
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftRegionPoints([]);
+                  setTool('select');
+                }}
+                className="glass-btn px-2 py-1 text-[11px]"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+        {tool === 'ruler' && (() => {
+          const scaleW = activeMap.scaleWidth ?? 1000;
+          const unit = activeMap.scaleUnit ?? 'mi';
+          let totalDist = 0;
+          for (let i = 1; i < rulerPoints.length; i++) {
+            const dx = ((rulerPoints[i].x - rulerPoints[i - 1].x) / 100) * scaleW;
+            const dy = ((rulerPoints[i].y - rulerPoints[i - 1].y) / 100) * (scaleW / Math.max(0.25, mapAspect));
+            totalDist += Math.hypot(dx, dy);
+          }
+          const pace = TRAVEL_PACES.find((p) => p.id === travelPaceId) ?? TRAVEL_PACES[0];
+          const distInMiles = unit === 'km' ? totalDist * 0.621371 : totalDist;
+          const days = distInMiles / pace.miPerDay;
+          const etaLabel =
+            days >= 1
+              ? `${days.toFixed(1)} days`
+              : `${Math.max(0.1, days * 12).toFixed(1)} hrs`;
+          return (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-700 dark:text-zinc-200">
+              <span className="font-medium">Click points to measure:</span>
+              <label className="flex items-center gap-1">
+                <span className="text-[11px] text-zinc-500">Map width</span>
+                <input
+                  type="number"
+                  min={1}
+                  value={scaleW}
+                  onChange={(e) => {
+                    const v = Math.max(1, Number(e.target.value) || 100);
+                    updateMap((m) => ({...m, scaleWidth: v}));
+                  }}
+                  className="glass-input w-20 px-2 py-0.5 text-xs tabular-nums outline-none"
+                />
+              </label>
+              <select
+                value={unit}
+                onChange={(e) => updateMap((m) => ({...m, scaleUnit: e.target.value as 'mi' | 'km'}))}
+                className="glass-input cursor-pointer px-2 py-0.5 text-xs outline-none"
+              >
+                <option value="mi" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">mi</option>
+                <option value="km" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">km</option>
+              </select>
+              <select
+                value={travelPaceId}
+                onChange={(e) => setTravelPaceId(e.target.value)}
+                className="glass-input cursor-pointer px-2 py-0.5 text-xs outline-none"
+              >
+                {TRAVEL_PACES.map((p) => (
+                  <option key={p.id} value={p.id} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+              {rulerPoints.length >= 2 && (
+                <span className="rounded-full bg-[#007AFF]/12 px-2.5 py-0.5 font-semibold tabular-nums text-[#0058B8] dark:bg-[#5AC8FA]/18 dark:text-[#7DD3FC]">
+                  {Math.round(totalDist).toLocaleString()} {unit} · ~{etaLabel}
+                </span>
+              )}
+              {rulerPoints.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setRulerPoints([])}
+                  className="glass-btn px-2 py-0.5 text-[11px]"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
         {tool === 'path' && (
           <div className="mt-2 space-y-2 text-xs text-zinc-600 dark:text-zinc-300">
@@ -1998,15 +2344,96 @@ export function MapLibraryWorkspace({
             src={activeMap.imageUrl}
             alt={activeMap.name}
             draggable={false}
+            onLoad={(e) => {
+              const el = e.currentTarget;
+              if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                setMapAspect(el.naturalWidth / el.naturalHeight);
+              }
+            }}
             className="block max-h-[calc(100vh-205px)] max-w-full rounded-xl object-contain"
           />
 
-          {/* SVG Paths Overlay */}
+          {/* SVG Paths, Regions & Ruler Overlay */}
           <svg
             viewBox="0 0 100 100"
             preserveAspectRatio="none"
             className="pointer-events-none absolute inset-0 h-full w-full"
           >
+            {showRegions &&
+              (activeMap.regions ?? []).map((reg) => {
+                if (reg.points.length < 3) return null;
+                const isSel = selectedRegionId === reg.id;
+                const ptsAttr = reg.points.map((p) => `${p.x},${p.y}`).join(' ');
+                return (
+                  <g key={reg.id} data-map-interactive className="pointer-events-auto cursor-pointer">
+                    <polygon
+                      points={ptsAttr}
+                      fill={reg.color}
+                      fillOpacity={reg.opacity ?? 0.24}
+                      stroke={reg.color}
+                      strokeWidth={isSel ? 0.85 : 0.45}
+                      strokeDasharray={isSel ? undefined : '1.4 0.9'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedRegionId(reg.id);
+                        setSelectedLocId(null);
+                        setSelectedTokenId(null);
+                        setSelectedPathId(null);
+                      }}
+                    />
+                  </g>
+                );
+              })}
+            {draftRegionPoints.length > 0 && (
+              <g>
+                {draftRegionPoints.length >= 2 && (
+                  <polygon
+                    points={draftRegionPoints.map((p) => `${p.x},${p.y}`).join(' ')}
+                    fill="#007AFF"
+                    fillOpacity={0.18}
+                    stroke="#007AFF"
+                    strokeWidth={0.55}
+                    strokeDasharray="1.4 1"
+                  />
+                )}
+                {draftRegionPoints.map((pt, idx) => (
+                  <circle
+                    key={`regdraft-${idx}`}
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={idx === 0 ? 1.05 : 0.75}
+                    fill={idx === 0 ? '#ffffff' : '#007AFF'}
+                    stroke="#007AFF"
+                    strokeWidth={0.35}
+                  />
+                ))}
+              </g>
+            )}
+            {rulerPoints.length > 0 && (
+              <g>
+                {rulerPoints.length >= 2 && (
+                  <polyline
+                    points={rulerPoints.map((p) => `${p.x},${p.y}`).join(' ')}
+                    fill="none"
+                    stroke="#007AFF"
+                    strokeWidth={0.7}
+                    strokeDasharray="1.8 1.2"
+                    strokeLinecap="round"
+                  />
+                )}
+                {rulerPoints.map((pt, idx) => (
+                  <circle
+                    key={`rp-${idx}`}
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={0.9}
+                    fill="#007AFF"
+                    stroke="#ffffff"
+                    strokeWidth={0.35}
+                  />
+                ))}
+              </g>
+            )}
             {activeMap.paths.map((path) => {
               if (path.points.length < 2) return null;
               const pointsAttr = path.points.map((p) => `${p.x},${p.y}`).join(' ');
@@ -2263,9 +2690,37 @@ export function MapLibraryWorkspace({
             </>
           )}
 
+          {/* Region Centroid Labels */}
+          {showRegions &&
+            (activeMap.regions ?? []).map((reg) => {
+              if (reg.points.length < 3) return null;
+              const cx = reg.points.reduce((acc, p) => acc + p.x, 0) / reg.points.length;
+              const cy = reg.points.reduce((acc, p) => acc + p.y, 0) / reg.points.length;
+              return (
+                <button
+                  key={`reglbl-${reg.id}`}
+                  type="button"
+                  data-map-interactive
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedRegionId(reg.id);
+                    setSelectedLocId(null);
+                    setSelectedTokenId(null);
+                    setSelectedPathId(null);
+                  }}
+                  style={{left: `${cx}%`, top: `${cy}%`}}
+                  className="absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-full bg-zinc-950/55 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white/95 shadow backdrop-blur-sm transition hover:bg-zinc-950/80"
+                >
+                  {reg.name}
+                </button>
+              );
+            })}
+
           {/* Key Location Pins */}
           {activeMap.locations.map((loc) => {
             const isSel = selectedLocId === loc.id;
+            const PinGlyph = getPinIconComponent(loc.icon);
+            const hasCustomIcon = Boolean(loc.icon && loc.icon !== 'pin');
             return (
               <button
                 key={loc.id}
@@ -2277,6 +2732,7 @@ export function MapLibraryWorkspace({
                   e.preventDefault();
                   dragRef.current = {kind: 'location', id: loc.id};
                   setSelectedLocId(loc.id);
+                  setSelectedRegionId(null);
                   setSelectedTokenId(null);
                   setSelectedPathId(null);
                   setSelectedWaypointIdx(null);
@@ -2284,6 +2740,7 @@ export function MapLibraryWorkspace({
                 onClick={(e) => {
                   e.stopPropagation();
                   setSelectedLocId(loc.id);
+                  setSelectedRegionId(null);
                   setSelectedTokenId(null);
                   setSelectedPathId(null);
                   setSelectedWaypointIdx(null);
@@ -2294,12 +2751,23 @@ export function MapLibraryWorkspace({
                   tool === 'select' ? 'cursor-grab active:cursor-grabbing' : ''
                 }`}
               >
-                <span
-                  className={`h-4 w-4 rounded-full border-2 border-white shadow-[0_2px_8px_rgba(0,0,0,0.45)] transition-transform ${
-                    isSel ? 'scale-125 ring-2 ring-white/80' : 'group-hover:scale-115'
-                  }`}
-                  style={{backgroundColor: loc.color}}
-                />
+                {hasCustomIcon ? (
+                  <span
+                    className={`flex h-6 w-6 items-center justify-center rounded-full border-2 border-white text-white shadow-[0_2px_10px_rgba(0,0,0,0.48)] transition-transform ${
+                      isSel ? 'scale-125 ring-2 ring-white/80' : 'group-hover:scale-110'
+                    }`}
+                    style={{backgroundColor: loc.color}}
+                  >
+                    <PinGlyph className="h-3.5 w-3.5" />
+                  </span>
+                ) : (
+                  <span
+                    className={`h-4 w-4 rounded-full border-2 border-white shadow-[0_2px_8px_rgba(0,0,0,0.45)] transition-transform ${
+                      isSel ? 'scale-125 ring-2 ring-white/80' : 'group-hover:scale-115'
+                    }`}
+                    style={{backgroundColor: loc.color}}
+                  />
+                )}
                 <span className="mt-1 whitespace-nowrap rounded-md bg-zinc-950/78 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow backdrop-blur-sm">
                   {loc.name}
                 </span>
@@ -2672,6 +3140,39 @@ export function MapLibraryWorkspace({
                   </option>
                 ))}
               </select>
+              <div>
+                <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                  Pin Icon
+                </span>
+                <div className="grid grid-cols-5 gap-1">
+                  {PIN_ICON_OPTIONS.map(({id: icId, label: icLabel, Icon: Ic}) => {
+                    const active = (selectedLoc.icon ?? 'pin') === icId;
+                    return (
+                      <button
+                        key={icId}
+                        type="button"
+                        title={icLabel}
+                        aria-label={`Icon ${icLabel}`}
+                        onClick={() =>
+                          updateMap((m) => ({
+                            ...m,
+                            locations: m.locations.map((l) =>
+                              l.id === selectedLoc.id ? {...l, icon: icId} : l
+                            ),
+                          }))
+                        }
+                        className={`flex h-7 items-center justify-center rounded-lg border transition ${
+                          active
+                            ? 'border-[#007AFF] bg-[#007AFF]/15 text-[#0058B8] dark:border-[#5AC8FA] dark:text-[#5AC8FA]'
+                            : 'border-zinc-900/10 bg-white/50 text-zinc-600 hover:bg-white dark:border-white/10 dark:bg-zinc-800/60 dark:text-zinc-300'
+                        }`}
+                      >
+                        <Ic className="h-3.5 w-3.5" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <div className="flex flex-wrap gap-1.5">
                 {COLOR_SWATCHES.map((swatch) => (
                   <button
@@ -2775,6 +3276,148 @@ export function MapLibraryWorkspace({
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Selected Region Inspector */}
+        {selectedRegion && (
+          <div
+            data-map-interactive
+            className="absolute right-3 top-3 z-20 w-64 rounded-2xl border border-white/60 bg-white/94 p-3.5 shadow-2xl backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
+                Region
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedRegionId(null)}
+                className="glass-icon-btn h-6 w-6"
+                aria-label="Close region inspector"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="space-y-2">
+              <input
+                type="text"
+                value={selectedRegion.name}
+                onChange={(e) =>
+                  updateMap((m) => ({
+                    ...m,
+                    regions: (m.regions ?? []).map((r) =>
+                      r.id === selectedRegion.id ? {...r, name: e.target.value} : r
+                    ),
+                  }))
+                }
+                className="glass-input w-full px-2.5 py-1.5 text-xs font-medium outline-none"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {COLOR_SWATCHES.map((swatch) => (
+                  <button
+                    key={swatch}
+                    type="button"
+                    onClick={() =>
+                      updateMap((m) => ({
+                        ...m,
+                        regions: (m.regions ?? []).map((r) =>
+                          r.id === selectedRegion.id ? {...r, color: swatch} : r
+                        ),
+                      }))
+                    }
+                    className={`h-5 w-5 rounded-full ${selectedRegion.color === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
+                    style={{backgroundColor: swatch}}
+                    aria-label={`Region color ${swatch}`}
+                  />
+                ))}
+              </div>
+              <label className="flex items-center justify-between gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
+                <span>Fill opacity</span>
+                <span className="tabular-nums font-semibold">
+                  {Math.round((selectedRegion.opacity ?? 0.24) * 100)}%
+                </span>
+              </label>
+              <input
+                type="range"
+                min={8}
+                max={70}
+                value={Math.round((selectedRegion.opacity ?? 0.24) * 100)}
+                onChange={(e) =>
+                  updateMap((m) => ({
+                    ...m,
+                    regions: (m.regions ?? []).map((r) =>
+                      r.id === selectedRegion.id
+                        ? {...r, opacity: Number(e.target.value) / 100}
+                        : r
+                    ),
+                  }))
+                }
+                className="w-full accent-[#007AFF]"
+              />
+              <textarea
+                rows={2}
+                value={selectedRegion.notes ?? ''}
+                onChange={(e) =>
+                  updateMap((m) => ({
+                    ...m,
+                    regions: (m.regions ?? []).map((r) =>
+                      r.id === selectedRegion.id ? {...r, notes: e.target.value} : r
+                    ),
+                  }))
+                }
+                placeholder="Region lore, borders, climate..."
+                className="glass-input w-full resize-none px-2.5 py-1.5 text-xs outline-none"
+              />
+              {worldEntries.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={selectedRegion.linkedWorldEntryId ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value || undefined;
+                      updateMap((m) => ({
+                        ...m,
+                        regions: (m.regions ?? []).map((r) =>
+                          r.id === selectedRegion.id ? {...r, linkedWorldEntryId: val} : r
+                        ),
+                      }));
+                    }}
+                    className="glass-input min-w-0 flex-1 px-2 py-1 text-[11px] outline-none"
+                  >
+                    <option value="">No World DB link</option>
+                    {worldEntries.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name} ({w.kind})
+                      </option>
+                    ))}
+                  </select>
+                  {selectedRegion.linkedWorldEntryId && onOpenWorldEntry && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenWorldEntry(selectedRegion.linkedWorldEntryId!)}
+                      className="glass-icon-btn h-7 w-7 shrink-0"
+                      title="Open in World DB"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  updateMap((m) => ({
+                    ...m,
+                    regions: (m.regions ?? []).filter((r) => r.id !== selectedRegion.id),
+                  }));
+                  setSelectedRegionId(null);
+                  onNotice('Deleted region.');
+                }}
+                className="glass-btn w-full justify-center py-1.5 text-xs font-medium text-red-600 dark:text-red-400"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete Region
+              </button>
             </div>
           </div>
         )}

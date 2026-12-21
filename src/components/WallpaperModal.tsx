@@ -3,7 +3,9 @@ import {Check, ImagePlus, Moon, Sun, Trash2, X} from 'lucide-react';
 import type {ThemeMode, WallpaperPreferences} from '../types.ts';
 import {
   DARK_WALLPAPER_PRESETS,
+  DEFAULT_DARK_PANEL_OPACITY,
   DEFAULT_DARK_WALLPAPER,
+  DEFAULT_LIGHT_PANEL_OPACITY,
   DEFAULT_LIGHT_WALLPAPER,
   LIGHT_WALLPAPER_PRESETS,
   resizeWallpaperToDataUrl,
@@ -13,6 +15,7 @@ interface WallpaperModalProps {
   open: boolean;
   theme: ThemeMode;
   wallpapers: WallpaperPreferences;
+  detectedContrast?: 'light' | 'dark' | null;
   onChangeTheme: (next: ThemeMode) => void;
   onChangeWallpapers: (next: WallpaperPreferences) => void;
   onClose: () => void;
@@ -23,6 +26,7 @@ export function WallpaperModal({
   open,
   theme,
   wallpapers,
+  detectedContrast,
   onChangeTheme,
   onChangeWallpapers,
   onClose,
@@ -51,6 +55,8 @@ export function WallpaperModal({
   const presets = isEditingDark ? DARK_WALLPAPER_PRESETS : LIGHT_WALLPAPER_PRESETS;
   const activeUrl = isEditingDark ? wallpapers.dark : wallpapers.light;
   const customUrl = isEditingDark ? wallpapers.customDark : wallpapers.customLight;
+  const defaultOpacity = isEditingDark ? DEFAULT_DARK_PANEL_OPACITY : DEFAULT_LIGHT_PANEL_OPACITY;
+  const panelOpacity = wallpapers.panelOpacity ?? defaultOpacity;
 
   const handleSelectMode = (mode: ThemeMode) => {
     setEditingMode(mode);
@@ -85,6 +91,7 @@ export function WallpaperModal({
   const handleUseCustomForBoth = () => {
     if (!customUrl) return;
     onChangeWallpapers({
+      ...wallpapers,
       light: customUrl,
       dark: customUrl,
       customLight: customUrl,
@@ -183,6 +190,96 @@ export function WallpaperModal({
                 Dark
               </button>
             </div>
+          </div>
+
+          {/* Panel Opacity readability slider */}
+          <div className="rounded-2xl border border-zinc-900/10 bg-zinc-900/[0.03] px-4 py-3 dark:border-white/10 dark:bg-white/[0.04]">
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  Panel opacity
+                </div>
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Raise this if a busy background makes text harder to read.
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="rounded-md bg-white/80 px-2 py-0.5 text-xs font-semibold tabular-nums text-zinc-800 shadow-sm dark:bg-zinc-800 dark:text-zinc-100">
+                  {panelOpacity}%
+                </span>
+                {wallpapers.panelOpacity !== undefined && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeWallpapers({...wallpapers, panelOpacity: undefined})}
+                    className="text-[11px] font-medium text-[#0058B8] hover:underline dark:text-[#5AC8FA]"
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">
+                Glass
+              </span>
+              <input
+                type="range"
+                min={20}
+                max={95}
+                step={1}
+                value={panelOpacity}
+                aria-label="Panel opacity"
+                onChange={(e) =>
+                  onChangeWallpapers({...wallpapers, panelOpacity: Number(e.target.value)})
+                }
+                className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-zinc-900/15 accent-[#007AFF] dark:bg-white/20 dark:accent-[#5AC8FA]"
+              />
+              <span className="text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">
+                Solid
+              </span>
+            </div>
+          </div>
+
+          {/* Toggleable Auto-contrast text (adapts readable UI ink to background brightness) */}
+          <div className="flex items-center justify-between gap-4 rounded-2xl border border-zinc-900/10 bg-zinc-900/[0.03] px-4 py-3 dark:border-white/10 dark:bg-white/[0.04]">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  Auto-contrast text
+                </span>
+                {wallpapers.autoContrastText && detectedContrast && (
+                  <span className="rounded-full bg-[#007AFF]/12 px-2 py-0.5 text-[10px] font-semibold text-[#0058B8] dark:bg-[#5AC8FA]/15 dark:text-[#7DD3FC]">
+                    {detectedContrast === 'dark' ? 'Bright bg → Dark text' : 'Dark bg → Light text'}
+                  </span>
+                )}
+              </div>
+              <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                Automatically flips interface text contrast based on your active background brightness.
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(wallpapers.autoContrastText)}
+              aria-label="Toggle auto-contrast text"
+              onClick={() =>
+                onChangeWallpapers({
+                  ...wallpapers,
+                  autoContrastText: !wallpapers.autoContrastText,
+                })
+              }
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+                wallpapers.autoContrastText
+                  ? 'border-[#007AFF] bg-[#007AFF]'
+                  : 'border-zinc-900/15 bg-zinc-300/80 dark:border-white/15 dark:bg-white/15'
+              }`}
+            >
+              <span
+                className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
+                  wallpapers.autoContrastText ? 'translate-x-5.5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
           </div>
 
           {/* Preset gallery */}

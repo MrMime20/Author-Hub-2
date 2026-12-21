@@ -257,7 +257,7 @@ body {
   position: relative;
   border-radius: 26px;
   border: 1px solid rgba(255, 255, 255, 0.48);
-  background-color: transparent;
+  background-color: var(--panel-bg-light, transparent);
   box-shadow:
     inset 0 1px 0.5px rgba(255, 255, 255, 0.65),
     inset 0 -1px 0 rgba(255, 255, 255, 0.2),
@@ -265,11 +265,13 @@ body {
     0 4px 12px -4px rgba(15, 23, 42, 0.08);
   transition:
     border-color 320ms var(--ease-sheet),
-    box-shadow 320ms var(--ease-sheet);
+    box-shadow 320ms var(--ease-sheet),
+    background-color 180ms ease;
 }
 
 .dark .glass-panel {
   border-color: rgba(255, 255, 255, 0.16);
+  background-color: var(--panel-bg-dark, transparent);
   box-shadow:
     inset 0 1px 0.5px rgba(255, 255, 255, 0.22),
     inset 0 -1px 0 rgba(255, 255, 255, 0.06),
@@ -283,13 +285,64 @@ body {
 
 /* CSS fallback only when WebGL2 is unavailable */
 [data-liquid-glass="fallback"] .glass-panel {
-  background: rgba(255, 255, 255, 0.56);
+  background: var(--panel-bg-fallback-light, rgba(255, 255, 255, 0.56));
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
 }
 
 .dark [data-liquid-glass="fallback"] .glass-panel {
-  background: rgba(18, 24, 42, 0.58);
+  background: var(--panel-bg-fallback-dark, rgba(18, 24, 42, 0.58));
+}
+
+/* ===========================
+   Opt-in Auto-Contrast Text
+   (active only when toggled on in Appearance & Background)
+   =========================== */
+[data-auto-contrast="light"] .glass-panel,
+[data-auto-contrast="light"] .glass-btn,
+[data-auto-contrast="light"] .glass-icon-btn {
+  color: #f8fafc;
+}
+
+[data-auto-contrast="light"] .glass-panel h1,
+[data-auto-contrast="light"] .glass-panel h2,
+[data-auto-contrast="light"] .glass-panel h3,
+[data-auto-contrast="light"] .glass-panel .text-zinc-900,
+[data-auto-contrast="light"] .glass-panel .text-zinc-800 {
+  color: #f8fafc;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+
+[data-auto-contrast="light"] .glass-panel .text-zinc-700,
+[data-auto-contrast="light"] .glass-panel .text-zinc-600 {
+  color: rgba(241, 245, 249, 0.9);
+}
+
+[data-auto-contrast="light"] .glass-panel .text-zinc-500,
+[data-auto-contrast="light"] .glass-panel .text-zinc-400 {
+  color: rgba(226, 232, 240, 0.78);
+}
+
+[data-auto-contrast="dark"] .glass-panel,
+[data-auto-contrast="dark"] .glass-btn,
+[data-auto-contrast="dark"] .glass-icon-btn {
+  color: #18181b;
+}
+
+[data-auto-contrast="dark"] .glass-panel h1,
+[data-auto-contrast="dark"] .glass-panel h2,
+[data-auto-contrast="dark"] .glass-panel h3,
+[data-auto-contrast="dark"] .glass-panel .dark\:text-zinc-50,
+[data-auto-contrast="dark"] .glass-panel .dark\:text-zinc-100,
+[data-auto-contrast="dark"] .glass-panel .dark\:text-zinc-200 {
+  color: #18181b;
+  text-shadow: 0 1px 1px rgba(255, 255, 255, 0.35);
+}
+
+[data-auto-contrast="dark"] .glass-panel .dark\:text-zinc-300,
+[data-auto-contrast="dark"] .glass-panel .dark\:text-zinc-400,
+[data-auto-contrast="dark"] .glass-panel .dark\:text-zinc-500 {
+  color: rgba(24, 24, 27, 0.76);
 }
 
 /* ===========================

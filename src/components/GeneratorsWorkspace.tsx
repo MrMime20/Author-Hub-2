@@ -6,8 +6,12 @@ import {
   Copy,
   Dices,
   Eye,
+  FilePlus2,
   Flame,
+  Gem,
+  Lock,
   MapPin,
+  PawPrint,
   Pencil,
   Plus,
   RefreshCw,
@@ -15,11 +19,22 @@ import {
   Shield,
   Sparkles,
   Trash2,
+  Unlock,
   UserPlus,
   Wand2,
   X,
 } from 'lucide-react';
-import type {MarkovList, MarkovListCategory} from '../types.ts';
+import type {MarkovList, MarkovListCategory, WorldEntry, WorldEntryKind} from '../types.ts';
+import {
+  FAUNA_BIOMES,
+  MATERIAL_CATEGORIES,
+  rollFauna,
+  rollMaterial,
+  type FaunaBiome,
+  type GeneratedFauna,
+  type GeneratedMaterial,
+  type MaterialCategory,
+} from '../utils/faunaMaterialData.ts';
 import {
   CHARACTER_SPARKS,
   FACTION_GENERATOR,
@@ -40,6 +55,8 @@ import {generateId} from '../utils/storage.ts';
 export type GeneratorTab =
   | 'markov'
   | 'places'
+  | 'fauna'
+  | 'materials'
   | 'scenes'
   | 'factions'
   | 'relics'
@@ -62,6 +79,10 @@ interface GeneratorsWorkspaceProps {
     personality?: string;
     backstory?: string;
   }) => void;
+  onCreateWorldEntryFromGenerator?: (
+    draft: Omit<WorldEntry, 'id' | 'createdAt' | 'updatedAt'>
+  ) => void;
+  onCreateNoteFromGenerator?: (title: string, htmlContent: string) => void;
   onNotice: (text: string, tone?: 'info' | 'error') => void;
 }
 
@@ -101,6 +122,55 @@ function rollPresetName(listId: string, fallback: string): string {
   return out[0] ?? pickRandom(list.entries);
 }
 
+function detectIdeaCategory(text: string): {
+  label: string;
+  kind?: WorldEntryKind;
+} {
+  const lower = text.toLowerCase();
+  if (lower.startsWith('fauna:') || lower.startsWith('creature:')) {
+    return {label: 'Fauna', kind: 'species'};
+  }
+  if (lower.startsWith('material:')) {
+    return {label: 'Material', kind: 'material'};
+  }
+  if (lower.startsWith('relic:') || lower.startsWith('relic (')) {
+    return {label: 'Relic', kind: 'spell'};
+  }
+  if (lower.startsWith('scene (')) return {label: 'Scene'};
+  if (
+    /^(custom \/ tradition|artifact \/ relic|local rumor|strange law|omen \/ sign):/.test(lower)
+  ) {
+    return {label: 'World'};
+  }
+  if (/^(forest|ocean|mountain|desert|city|tavern|library|ruins|castle|market)\b/.test(lower)) {
+    return {label: 'Sensory'};
+  }
+  if (text.includes(': ') && lower.includes('secret:')) return {label: 'Faction'};
+  if (text.includes(': ') && text.includes('·')) return {label: 'Place', kind: 'place'};
+  if (text.split(/\s+/).length <= 3 && !text.includes(':')) return {label: 'Name'};
+  return {label: 'Twist / Idea'};
+}
+
+function escapeHtmlBasic(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function parseSavedTitle(text: string): string {
+  const colonIdx = text.indexOf(':');
+  if (colonIdx > 0 && colonIdx <= 44) {
+    const lead = text.slice(0, colonIdx).trim();
+    if (!/^(fauna|material|relic|scene|twist)$/i.test(lead)) return lead;
+    const after = text.slice(colonIdx + 1).trim();
+    const dash = after.indexOf(' — ');
+    return (dash > 0 ? after.slice(0, dash) : after.slice(0, 42)).trim();
+  }
+  return text.slice(0, 42).trim() + (text.length > 42 ? '…' : '');
+}
+
 export function GeneratorsWorkspace({
   activeTab: controlledTab,
   onChangeTab,
@@ -109,6 +179,8 @@ export function GeneratorsWorkspace({
   onChangeMarkovLists,
   onChangeSavedIdeas,
   onCreateCharacterFromSpark,
+  onCreateWorldEntryFromGenerator,
+  onCreateNoteFromGenerator,
   onNotice,
 }: GeneratorsWorkspaceProps) {
   const [localTab, setLocalTab] = useState<GeneratorTab>('markov');
@@ -207,6 +279,23 @@ export function GeneratorsWorkspace({
     tell: pickRandom(RELIC_GENERATOR.tells),
     origin: pickRandom(RELIC_GENERATOR.origins),
   }));
+
+  // --- Fauna & Creatures State ---
+  const [faunaBiome, setFaunaBiome] = useState<FaunaBiome>('All');
+  const [faunaSpark, setFaunaSpark] = useState<GeneratedFauna>(() => rollFauna('All'));
+
+  // --- Materials & Resources State ---
+  const [materialCategory, setMaterialCategory] = useState<MaterialCategory>('All');
+  const [materialSpark, setMaterialSpark] = useState<GeneratedMaterial>(() => rollMaterial('All'));
+
+  // --- Field Locking (keeps traits you love when rerolling) ---
+  const [lockedFields, setLockedFields] = useState<Record<string, boolean>>({});
+  const toggleLock = (lockKey: string) =>
+    setLockedFields((prev) => ({...prev, [lockKey]: !prev[lockKey]}));
+
+  // --- Saved Ideas Vault Filters ---
+  const [savedSearch, setSavedSearch] = useState('');
+  const [savedCategory, setSavedCategory] = useState('All');
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -310,6 +399,8 @@ export function GeneratorsWorkspace({
             [
               {id: 'markov', label: 'Names'},
               {id: 'places', label: 'Places'},
+              {id: 'fauna', label: 'Fauna'},
+              {id: 'materials', label: 'Materials'},
               {id: 'scenes', label: 'Scenes'},
               {id: 'factions', label: 'Factions'},
               {id: 'relics', label: 'Relics'},
@@ -611,21 +702,71 @@ export function GeneratorsWorkspace({
                     <Bookmark className="h-3.5 w-3.5" />
                     Save
                   </button>
+                  {onCreateWorldEntryFromGenerator && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCreateWorldEntryFromGenerator({
+                          kind: 'place',
+                          name: placeSpark.name,
+                          subtype: placeSpark.type,
+                          rarity: 'Common',
+                          origin: placeSpark.atmosphere,
+                          summary: placeSpark.feature,
+                          properties: placeSpark.economy,
+                          costOrDrawback: placeSpark.tension,
+                          notes: placeSpark.hook,
+                          tags: ['Place', 'Generated'],
+                          color: '#b8761b',
+                          pinned: false,
+                        })
+                      }
+                      className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      World DB
+                    </button>
+                  )}
+                  {onCreateNoteFromGenerator && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCreateNoteFromGenerator(
+                          placeSpark.name,
+                          `<h2>${escapeHtmlBasic(placeSpark.name)}</h2><ul><li><strong>Type:</strong> ${escapeHtmlBasic(placeSpark.type)}</li><li><strong>Atmosphere:</strong> ${escapeHtmlBasic(placeSpark.atmosphere)}</li><li><strong>Feature:</strong> ${escapeHtmlBasic(placeSpark.feature)}</li><li><strong>Tension:</strong> ${escapeHtmlBasic(placeSpark.tension)}</li><li><strong>Economy:</strong> ${escapeHtmlBasic(placeSpark.economy)}</li><li><strong>Hook:</strong> ${escapeHtmlBasic(placeSpark.hook)}</li></ul>`
+                        )
+                      }
+                      className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+                    >
+                      <FilePlus2 className="h-3.5 w-3.5" />
+                      Note
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() =>
-                      setPlaceSpark({
-                        name: rollPresetName(
-                          Math.random() > 0.5 ? 'preset-cities' : 'preset-isles',
-                          'Saltport'
-                        ),
-                        type: pickRandom(PLACE_GENERATOR.types),
-                        atmosphere: pickRandom(PLACE_GENERATOR.atmospheres),
-                        feature: pickRandom(PLACE_GENERATOR.features),
-                        tension: pickRandom(PLACE_GENERATOR.tensions),
-                        economy: pickRandom(PLACE_GENERATOR.economies),
-                        hook: pickRandom(PLACE_GENERATOR.hooks),
-                      })
+                      setPlaceSpark((prev) => ({
+                        name: lockedFields['place-name']
+                          ? prev.name
+                          : rollPresetName(
+                              Math.random() > 0.5 ? 'preset-cities' : 'preset-isles',
+                              'Saltport'
+                            ),
+                        type: lockedFields['place-type'] ? prev.type : pickRandom(PLACE_GENERATOR.types),
+                        atmosphere: lockedFields['place-atmosphere']
+                          ? prev.atmosphere
+                          : pickRandom(PLACE_GENERATOR.atmospheres),
+                        feature: lockedFields['place-feature']
+                          ? prev.feature
+                          : pickRandom(PLACE_GENERATOR.features),
+                        tension: lockedFields['place-tension']
+                          ? prev.tension
+                          : pickRandom(PLACE_GENERATOR.tensions),
+                        economy: lockedFields['place-economy']
+                          ? prev.economy
+                          : pickRandom(PLACE_GENERATOR.economies),
+                        hook: lockedFields['place-hook'] ? prev.hook : pickRandom(PLACE_GENERATOR.hooks),
+                      }))
                     }
                     className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
                   >
@@ -668,6 +809,15 @@ export function GeneratorsWorkspace({
                         </button>
                         <button
                           type="button"
+                          onClick={() => toggleLock(`place-${item.key}`)}
+                          title={lockedFields[`place-${item.key}`] ? 'Unlock trait' : 'Lock trait when rolling'}
+                          aria-label={`Lock ${item.label}`}
+                          className={`glass-icon-btn h-6 w-6 ${lockedFields[`place-${item.key}`] ? '!text-[#007AFF] dark:!text-[#5AC8FA]' : ''}`}
+                        >
+                          {lockedFields[`place-${item.key}`] ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => toggleSaveIdea(`${placeSpark.name} (${item.label}): ${placeSpark[item.key]}`)}
                           aria-label={`Save ${item.label}`}
                           className="glass-icon-btn h-6 w-6"
@@ -678,6 +828,396 @@ export function GeneratorsWorkspace({
                     </div>
                     <p className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-50">
                       {placeSpark[item.key]}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ===== FAUNA & CREATURES GENERATOR ===== */}
+          {tab === 'fauna' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <PawPrint className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  <h3
+                    className="text-xl font-semibold text-zinc-900 dark:text-zinc-50"
+                    style={{fontFamily: 'var(--font-display)'}}
+                  >
+                    {faunaSpark.name}
+                  </h3>
+                  <span className="rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300">
+                    {faunaSpark.biome}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const summary = `${faunaSpark.name} (${faunaSpark.biome} · ${faunaSpark.classification}). Habitat: ${faunaSpark.habitat}. Diet: ${faunaSpark.diet}. Adaptation: ${faunaSpark.adaptation}. Role: ${faunaSpark.role}. Threat: ${faunaSpark.threat}. Harvest/Use: ${faunaSpark.harvest}.`;
+                      handleCopy(summary, 'fauna-all');
+                    }}
+                    className="glass-btn px-3 py-1.5 text-xs font-medium"
+                  >
+                    {copiedKey === 'fauna-all' ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                    Copy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      toggleSaveIdea(
+                        `Fauna: ${faunaSpark.name} — ${faunaSpark.biome} ${faunaSpark.classification} · ${faunaSpark.adaptation}`
+                      )
+                    }
+                    className="glass-btn px-3 py-1.5 text-xs font-medium"
+                  >
+                    <Bookmark className="h-3.5 w-3.5" />
+                    Save
+                  </button>
+                  {onCreateWorldEntryFromGenerator && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCreateWorldEntryFromGenerator({
+                          kind: 'species',
+                          name: faunaSpark.name,
+                          subtype: faunaSpark.classification,
+                          rarity: 'Uncommon',
+                          origin: `${faunaSpark.biome} — ${faunaSpark.habitat}`,
+                          summary: `${faunaSpark.diet}. ${faunaSpark.role}.`,
+                          properties: faunaSpark.adaptation,
+                          costOrDrawback: faunaSpark.threat,
+                          notes: `Harvest / Use: ${faunaSpark.harvest}`,
+                          tags: [faunaSpark.biome, 'Fauna', 'Generated'],
+                          color: '#2e8b67',
+                          pinned: false,
+                        })
+                      }
+                      className="glass-btn px-3 py-1.5 text-xs font-medium"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      World DB
+                    </button>
+                  )}
+                  {onCreateNoteFromGenerator && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCreateNoteFromGenerator(
+                          faunaSpark.name,
+                          `<h2>${escapeHtmlBasic(faunaSpark.name)}</h2><p><em>${escapeHtmlBasic(faunaSpark.biome)} · ${escapeHtmlBasic(faunaSpark.classification)}</em></p><ul><li><strong>Habitat:</strong> ${escapeHtmlBasic(faunaSpark.habitat)}</li><li><strong>Diet:</strong> ${escapeHtmlBasic(faunaSpark.diet)}</li><li><strong>Adaptation:</strong> ${escapeHtmlBasic(faunaSpark.adaptation)}</li><li><strong>Ecological Role:</strong> ${escapeHtmlBasic(faunaSpark.role)}</li><li><strong>Threat:</strong> ${escapeHtmlBasic(faunaSpark.threat)}</li><li><strong>Harvest / Use:</strong> ${escapeHtmlBasic(faunaSpark.harvest)}</li></ul>`
+                        )
+                      }
+                      className="glass-btn px-3 py-1.5 text-xs font-medium"
+                    >
+                      <FilePlus2 className="h-3.5 w-3.5" />
+                      Note
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rolled = rollFauna(faunaBiome);
+                      setFaunaSpark((prev) => ({
+                        name: lockedFields['fauna-name'] ? prev.name : rolled.name,
+                        biome: lockedFields['fauna-habitat'] ? prev.biome : rolled.biome,
+                        classification: lockedFields['fauna-classification']
+                          ? prev.classification
+                          : rolled.classification,
+                        habitat: lockedFields['fauna-habitat'] ? prev.habitat : rolled.habitat,
+                        diet: lockedFields['fauna-diet'] ? prev.diet : rolled.diet,
+                        adaptation: lockedFields['fauna-adaptation']
+                          ? prev.adaptation
+                          : rolled.adaptation,
+                        role: lockedFields['fauna-role'] ? prev.role : rolled.role,
+                        threat: lockedFields['fauna-threat'] ? prev.threat : rolled.threat,
+                        harvest: lockedFields['fauna-harvest'] ? prev.harvest : rolled.harvest,
+                      }));
+                    }}
+                    className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
+                  >
+                    <Dices className="h-3.5 w-3.5" />
+                    Roll Fauna
+                  </button>
+                </div>
+              </div>
+
+              {/* Biome Filter Pills */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {FAUNA_BIOMES.map((biome) => (
+                  <button
+                    key={biome}
+                    type="button"
+                    onClick={() => {
+                      setFaunaBiome(biome);
+                      const rolled = rollFauna(biome);
+                      setFaunaSpark(rolled);
+                    }}
+                    className={`rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors ${
+                      faunaBiome === biome
+                        ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
+                        : 'bg-zinc-900/[0.06] text-zinc-600 hover:bg-zinc-900/[0.1] dark:bg-white/[0.08] dark:text-zinc-300'
+                    }`}
+                  >
+                    {biome}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(
+                  [
+                    {key: 'classification', label: 'Classification'},
+                    {key: 'habitat', label: 'Habitat'},
+                    {key: 'diet', label: 'Diet & Behavior'},
+                    {key: 'adaptation', label: 'Distinctive Adaptation'},
+                    {key: 'role', label: 'Ecological Role'},
+                    {key: 'threat', label: 'Threat / Hazard'},
+                    {key: 'harvest', label: 'Harvest / Utility'},
+                  ] as const
+                ).map((item) => (
+                  <div
+                    key={item.key}
+                    className={`rounded-2xl border border-white/55 bg-white/64 p-4 dark:border-white/14 dark:bg-zinc-900/58 ${
+                      item.key === 'harvest' ? 'sm:col-span-2' : ''
+                    }`}
+                  >
+                    <div className="mb-1 flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                        {item.label}
+                      </span>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = rollFauna(faunaBiome);
+                            setFaunaSpark((prev) => ({
+                              ...prev,
+                              [item.key]: next[item.key],
+                              ...(item.key === 'habitat' ? {biome: next.biome} : {}),
+                            }));
+                          }}
+                          aria-label={`Reroll ${item.label}`}
+                          className="glass-icon-btn h-6 w-6"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleLock(`fauna-${item.key}`)}
+                          title={lockedFields[`fauna-${item.key}`] ? 'Unlock trait' : 'Lock trait'}
+                          aria-label={`Lock ${item.label}`}
+                          className={`glass-icon-btn h-6 w-6 ${lockedFields[`fauna-${item.key}`] ? '!text-[#007AFF] dark:!text-[#5AC8FA]' : ''}`}
+                        >
+                          {lockedFields[`fauna-${item.key}`] ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            toggleSaveIdea(`Fauna: ${faunaSpark.name} (${item.label}) — ${faunaSpark[item.key]}`)
+                          }
+                          aria-label={`Save ${item.label}`}
+                          className="glass-icon-btn h-6 w-6"
+                        >
+                          <Bookmark className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-50">
+                      {faunaSpark[item.key]}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ===== MATERIALS & RESOURCES GENERATOR ===== */}
+          {tab === 'materials' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Gem className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                  <h3
+                    className="text-xl font-semibold text-zinc-900 dark:text-zinc-50"
+                    style={{fontFamily: 'var(--font-display)'}}
+                  >
+                    {materialSpark.name}
+                  </h3>
+                  <span className="rounded-full bg-amber-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-400/15 dark:text-amber-300">
+                    {materialSpark.category} · {materialSpark.rarity}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const summary = `${materialSpark.name} (${materialSpark.category}, ${materialSpark.rarity}). Origin: ${materialSpark.origin}. Appearance: ${materialSpark.appearance}. Properties: ${materialSpark.properties}. Uses: ${materialSpark.uses}. Drawback: ${materialSpark.drawback}. Rumor: ${materialSpark.rumor}.`;
+                      handleCopy(summary, 'mat-all');
+                    }}
+                    className="glass-btn px-3 py-1.5 text-xs font-medium"
+                  >
+                    {copiedKey === 'mat-all' ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                    Copy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      toggleSaveIdea(
+                        `Material: ${materialSpark.name} — ${materialSpark.category} (${materialSpark.rarity}) · ${materialSpark.properties}`
+                      )
+                    }
+                    className="glass-btn px-3 py-1.5 text-xs font-medium"
+                  >
+                    <Bookmark className="h-3.5 w-3.5" />
+                    Save
+                  </button>
+                  {onCreateWorldEntryFromGenerator && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCreateWorldEntryFromGenerator({
+                          kind: 'material',
+                          name: materialSpark.name,
+                          subtype: materialSpark.category,
+                          rarity: materialSpark.rarity,
+                          origin: materialSpark.origin,
+                          summary: materialSpark.appearance,
+                          properties: `${materialSpark.properties}. Uses: ${materialSpark.uses}`,
+                          costOrDrawback: materialSpark.drawback,
+                          notes: materialSpark.rumor,
+                          tags: [materialSpark.category, materialSpark.rarity, 'Generated'],
+                          color: '#a16207',
+                          pinned: false,
+                        })
+                      }
+                      className="glass-btn px-3 py-1.5 text-xs font-medium"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      World DB
+                    </button>
+                  )}
+                  {onCreateNoteFromGenerator && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCreateNoteFromGenerator(
+                          materialSpark.name,
+                          `<h2>${escapeHtmlBasic(materialSpark.name)}</h2><p><em>${escapeHtmlBasic(materialSpark.category)} · ${escapeHtmlBasic(materialSpark.rarity)}</em></p><ul><li><strong>Origin:</strong> ${escapeHtmlBasic(materialSpark.origin)}</li><li><strong>Appearance:</strong> ${escapeHtmlBasic(materialSpark.appearance)}</li><li><strong>Properties:</strong> ${escapeHtmlBasic(materialSpark.properties)}</li><li><strong>Crafting Uses:</strong> ${escapeHtmlBasic(materialSpark.uses)}</li><li><strong>Drawback / Scarcity:</strong> ${escapeHtmlBasic(materialSpark.drawback)}</li><li><strong>Rumor:</strong> ${escapeHtmlBasic(materialSpark.rumor)}</li></ul>`
+                        )
+                      }
+                      className="glass-btn px-3 py-1.5 text-xs font-medium"
+                    >
+                      <FilePlus2 className="h-3.5 w-3.5" />
+                      Note
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rolled = rollMaterial(materialCategory);
+                      setMaterialSpark((prev) => ({
+                        name: lockedFields['mat-name'] ? prev.name : rolled.name,
+                        category: lockedFields['mat-origin'] ? prev.category : rolled.category,
+                        rarity: lockedFields['mat-rarity'] ? prev.rarity : rolled.rarity,
+                        origin: lockedFields['mat-origin'] ? prev.origin : rolled.origin,
+                        appearance: lockedFields['mat-appearance']
+                          ? prev.appearance
+                          : rolled.appearance,
+                        properties: lockedFields['mat-properties']
+                          ? prev.properties
+                          : rolled.properties,
+                        uses: lockedFields['mat-uses'] ? prev.uses : rolled.uses,
+                        drawback: lockedFields['mat-drawback'] ? prev.drawback : rolled.drawback,
+                        rumor: lockedFields['mat-rumor'] ? prev.rumor : rolled.rumor,
+                      }));
+                    }}
+                    className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
+                  >
+                    <Dices className="h-3.5 w-3.5" />
+                    Roll Material
+                  </button>
+                </div>
+              </div>
+
+              {/* Category Filter Pills */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {MATERIAL_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => {
+                      setMaterialCategory(cat);
+                      setMaterialSpark(rollMaterial(cat));
+                    }}
+                    className={`rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors ${
+                      materialCategory === cat
+                        ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
+                        : 'bg-zinc-900/[0.06] text-zinc-600 hover:bg-zinc-900/[0.1] dark:bg-white/[0.08] dark:text-zinc-300'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(
+                  [
+                    {key: 'origin', label: 'Source / Origin'},
+                    {key: 'appearance', label: 'Physical Appearance'},
+                    {key: 'properties', label: 'Key Properties'},
+                    {key: 'uses', label: 'Crafting Uses'},
+                    {key: 'drawback', label: 'Drawback / Scarcity'},
+                    {key: 'rumor', label: 'Trade Rumor'},
+                  ] as const
+                ).map((item) => (
+                  <div
+                    key={item.key}
+                    className="rounded-2xl border border-white/55 bg-white/64 p-4 dark:border-white/14 dark:bg-zinc-900/58"
+                  >
+                    <div className="mb-1 flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                        {item.label}
+                      </span>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = rollMaterial(materialCategory);
+                            setMaterialSpark((prev) => ({...prev, [item.key]: next[item.key]}));
+                          }}
+                          aria-label={`Reroll ${item.label}`}
+                          className="glass-icon-btn h-6 w-6"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleLock(`mat-${item.key}`)}
+                          title={lockedFields[`mat-${item.key}`] ? 'Unlock trait' : 'Lock trait'}
+                          aria-label={`Lock ${item.label}`}
+                          className={`glass-icon-btn h-6 w-6 ${lockedFields[`mat-${item.key}`] ? '!text-[#007AFF] dark:!text-[#5AC8FA]' : ''}`}
+                        >
+                          {lockedFields[`mat-${item.key}`] ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            toggleSaveIdea(
+                              `Material: ${materialSpark.name} (${item.label}) — ${materialSpark[item.key]}`
+                            )
+                          }
+                          aria-label={`Save ${item.label}`}
+                          className="glass-icon-btn h-6 w-6"
+                        >
+                          <Bookmark className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-50">
+                      {materialSpark[item.key]}
                     </p>
                   </div>
                 ))}
@@ -736,6 +1276,21 @@ export function GeneratorsWorkspace({
                     <Bookmark className="h-3.5 w-3.5" />
                     Save
                   </button>
+                  {onCreateNoteFromGenerator && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCreateNoteFromGenerator(
+                          `Scene — ${scenePrompt.tone}`,
+                          `<h2>${escapeHtmlBasic(scenePrompt.tone)} Scene Prompt</h2><p>${escapeHtmlBasic(scenePrompt.situation)}</p><ul><li><strong>Conflict:</strong> ${escapeHtmlBasic(scenePrompt.conflict)}</li><li><strong>Subtext:</strong> ${escapeHtmlBasic(scenePrompt.subtext)}</li><li><strong>Physical Beat:</strong> ${escapeHtmlBasic(scenePrompt.beat)}</li><li><strong>Complication:</strong> ${escapeHtmlBasic(scenePrompt.complication)}</li></ul>`
+                        )
+                      }
+                      className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+                    >
+                      <FilePlus2 className="h-3.5 w-3.5" />
+                      Note
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -844,21 +1399,50 @@ export function GeneratorsWorkspace({
                     <Bookmark className="h-3.5 w-3.5" />
                     Save
                   </button>
+                  {onCreateNoteFromGenerator && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCreateNoteFromGenerator(
+                          factionSpark.name,
+                          `<h2>${escapeHtmlBasic(factionSpark.name)}</h2><ul><li><strong>Archetype:</strong> ${escapeHtmlBasic(factionSpark.archetype)}</li><li><strong>Public Goal:</strong> ${escapeHtmlBasic(factionSpark.publicGoal)}</li><li><strong>Secret Agenda:</strong> ${escapeHtmlBasic(factionSpark.secretAgenda)}</li><li><strong>Emblem:</strong> ${escapeHtmlBasic(factionSpark.emblem)}</li><li><strong>Internal Rift:</strong> ${escapeHtmlBasic(factionSpark.rift)}</li><li><strong>Weakness:</strong> ${escapeHtmlBasic(factionSpark.weakness)}</li></ul>`
+                        )
+                      }
+                      className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+                    >
+                      <FilePlus2 className="h-3.5 w-3.5" />
+                      Note
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() =>
-                      setFactionSpark({
-                        name: rollPresetName(
-                          Math.random() > 0.35 ? 'preset-factions' : 'preset-houses',
-                          'Bellwardens'
-                        ),
-                        archetype: pickRandom(FACTION_GENERATOR.archetypes),
-                        publicGoal: pickRandom(FACTION_GENERATOR.publicGoals),
-                        secretAgenda: pickRandom(FACTION_GENERATOR.secretAgendas),
-                        emblem: pickRandom(FACTION_GENERATOR.emblems),
-                        rift: pickRandom(FACTION_GENERATOR.rifts),
-                        weakness: pickRandom(FACTION_GENERATOR.weaknesses),
-                      })
+                      setFactionSpark((prev) => ({
+                        name: lockedFields['faction-name']
+                          ? prev.name
+                          : rollPresetName(
+                              Math.random() > 0.35 ? 'preset-factions' : 'preset-houses',
+                              'Bellwardens'
+                            ),
+                        archetype: lockedFields['faction-archetype']
+                          ? prev.archetype
+                          : pickRandom(FACTION_GENERATOR.archetypes),
+                        publicGoal: lockedFields['faction-publicGoal']
+                          ? prev.publicGoal
+                          : pickRandom(FACTION_GENERATOR.publicGoals),
+                        secretAgenda: lockedFields['faction-secretAgenda']
+                          ? prev.secretAgenda
+                          : pickRandom(FACTION_GENERATOR.secretAgendas),
+                        emblem: lockedFields['faction-emblem']
+                          ? prev.emblem
+                          : pickRandom(FACTION_GENERATOR.emblems),
+                        rift: lockedFields['faction-rift']
+                          ? prev.rift
+                          : pickRandom(FACTION_GENERATOR.rifts),
+                        weakness: lockedFields['faction-weakness']
+                          ? prev.weakness
+                          : pickRandom(FACTION_GENERATOR.weaknesses),
+                      }))
                     }
                     className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
                   >
@@ -897,6 +1481,15 @@ export function GeneratorsWorkspace({
                           className="glass-icon-btn h-6 w-6"
                         >
                           <RefreshCw className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleLock(`faction-${item.key}`)}
+                          title={lockedFields[`faction-${item.key}`] ? 'Unlock trait' : 'Lock trait when rolling'}
+                          aria-label={lockedFields[`faction-${item.key}`] ? `Unlock ${item.label}` : `Lock ${item.label}`}
+                          className={`glass-icon-btn h-6 w-6 ${lockedFields[`faction-${item.key}`] ? '!text-[#007AFF] dark:!text-[#5AC8FA]' : ''}`}
+                        >
+                          {lockedFields[`faction-${item.key}`] ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
                         </button>
                         <button
                           type="button"
@@ -949,17 +1542,68 @@ export function GeneratorsWorkspace({
                     <Bookmark className="h-3.5 w-3.5" />
                     Save
                   </button>
+                  {onCreateWorldEntryFromGenerator && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCreateWorldEntryFromGenerator({
+                          kind: 'spell',
+                          name: relicSpark.form,
+                          subtype: 'Relic / Spell',
+                          rarity: 'Rare',
+                          origin: relicSpark.origin,
+                          summary: relicSpark.effect,
+                          properties: `Trigger: ${relicSpark.trigger}. Tell: ${relicSpark.tell}`,
+                          costOrDrawback: relicSpark.drawback,
+                          tags: ['Relic', 'Generated'],
+                          color: '#7c4a9c',
+                          pinned: false,
+                        })
+                      }
+                      className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      World DB
+                    </button>
+                  )}
+                  {onCreateNoteFromGenerator && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onCreateNoteFromGenerator(
+                          relicSpark.form,
+                          `<h2>${escapeHtmlBasic(relicSpark.form)}</h2><ul><li><strong>Effect:</strong> ${escapeHtmlBasic(relicSpark.effect)}</li><li><strong>Trigger:</strong> ${escapeHtmlBasic(relicSpark.trigger)}</li><li><strong>Cost / Drawback:</strong> ${escapeHtmlBasic(relicSpark.drawback)}</li><li><strong>Visual Tell:</strong> ${escapeHtmlBasic(relicSpark.tell)}</li><li><strong>Origin:</strong> ${escapeHtmlBasic(relicSpark.origin)}</li></ul>`
+                        )
+                      }
+                      className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+                    >
+                      <FilePlus2 className="h-3.5 w-3.5" />
+                      Note
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() =>
-                      setRelicSpark({
-                        form: pickRandom(RELIC_GENERATOR.forms),
-                        effect: pickRandom(RELIC_GENERATOR.effects),
-                        trigger: pickRandom(RELIC_GENERATOR.triggers),
-                        drawback: pickRandom(RELIC_GENERATOR.drawbacks),
-                        tell: pickRandom(RELIC_GENERATOR.tells),
-                        origin: pickRandom(RELIC_GENERATOR.origins),
-                      })
+                      setRelicSpark((prev) => ({
+                        form: lockedFields['relic-form']
+                          ? prev.form
+                          : pickRandom(RELIC_GENERATOR.forms),
+                        effect: lockedFields['relic-effect']
+                          ? prev.effect
+                          : pickRandom(RELIC_GENERATOR.effects),
+                        trigger: lockedFields['relic-trigger']
+                          ? prev.trigger
+                          : pickRandom(RELIC_GENERATOR.triggers),
+                        drawback: lockedFields['relic-drawback']
+                          ? prev.drawback
+                          : pickRandom(RELIC_GENERATOR.drawbacks),
+                        tell: lockedFields['relic-tell']
+                          ? prev.tell
+                          : pickRandom(RELIC_GENERATOR.tells),
+                        origin: lockedFields['relic-origin']
+                          ? prev.origin
+                          : pickRandom(RELIC_GENERATOR.origins),
+                      }))
                     }
                     className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
                   >
@@ -998,6 +1642,15 @@ export function GeneratorsWorkspace({
                           className="glass-icon-btn h-6 w-6"
                         >
                           <RefreshCw className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleLock(`relic-${item.key}`)}
+                          title={lockedFields[`relic-${item.key}`] ? 'Unlock trait' : 'Lock trait when rolling'}
+                          aria-label={lockedFields[`relic-${item.key}`] ? `Unlock ${item.label}` : `Lock ${item.label}`}
+                          className={`glass-icon-btn h-6 w-6 ${lockedFields[`relic-${item.key}`] ? '!text-[#007AFF] dark:!text-[#5AC8FA]' : ''}`}
+                        >
+                          {lockedFields[`relic-${item.key}`] ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
                         </button>
                         <button
                           type="button"
@@ -1365,45 +2018,207 @@ export function GeneratorsWorkspace({
             </div>
           )}
 
-          {/* ===== SAVED IDEAS ===== */}
-          {tab === 'saved' && (
-            <div className="space-y-2.5">
-              {savedIdeas.length === 0 ? (
-                <div className="py-16 text-center text-sm text-zinc-500 dark:text-zinc-400">
-                  Bookmark any generated name, plot twist, or sensory detail and it will appear here.
-                </div>
-              ) : (
-                savedIdeas.map((idea, idx) => (
-                  <div
-                    key={`${idea}-${idx}`}
-                    className="flex items-start justify-between gap-3 rounded-2xl border border-white/55 bg-white/64 px-4 py-3 dark:border-white/14 dark:bg-zinc-900/58"
-                  >
-                    <p className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-100">
-                      {idea}
-                    </p>
-                    <div className="flex shrink-0 gap-1">
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(idea, `sav-${idx}`)}
-                        aria-label="Copy saved idea"
-                        className="glass-icon-btn h-7 w-7"
-                      >
-                        {copiedKey === `sav-${idx}` ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onChangeSavedIdeas(savedIdeas.filter((_, i) => i !== idx))}
-                        aria-label="Remove saved idea"
-                        className="glass-icon-btn h-7 w-7 hover:!text-red-500"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+          {/* ===== SAVED IDEAS VAULT ===== */}
+          {tab === 'saved' && (() => {
+            const enrichedSaved = savedIdeas.map((text, idx) => ({
+              text,
+              idx,
+              meta: detectIdeaCategory(text),
+            }));
+            const cats = Array.from(new Set(enrichedSaved.map((e) => e.meta.label)));
+            const q = savedSearch.trim().toLowerCase();
+            const visibleSaved = enrichedSaved.filter(
+              (item) =>
+                (savedCategory === 'All' || item.meta.label === savedCategory) &&
+                (!q ||
+                  item.text.toLowerCase().includes(q) ||
+                  item.meta.label.toLowerCase().includes(q))
+            );
+            return (
+              <div className="space-y-4">
+                {savedIdeas.length > 0 && (
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="relative min-w-[200px] flex-1 max-w-sm">
+                        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                        <input
+                          type="text"
+                          value={savedSearch}
+                          onChange={(e) => setSavedSearch(e.target.value)}
+                          placeholder="Search saved ideas..."
+                          className="glass-input w-full py-1.5 pl-8 pr-6 text-xs outline-none"
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const md = visibleSaved
+                              .map((item) => `- **${item.meta.label}:** ${item.text}`)
+                              .join('\n');
+                            handleCopy(md, 'saved-md');
+                          }}
+                          className="glass-btn px-3 py-1.5 text-xs font-medium"
+                        >
+                          {copiedKey === 'saved-md' ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                          Copy Markdown
+                        </button>
+                        {onCreateNoteFromGenerator && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const items = visibleSaved
+                                .map(
+                                  (i) =>
+                                    `<li><strong>${escapeHtmlBasic(i.meta.label)}:</strong> ${escapeHtmlBasic(i.text)}</li>`
+                                )
+                                .join('');
+                              onCreateNoteFromGenerator(
+                                'Saved Ideas Collection',
+                                `<h2>Saved Ideas</h2><ul>${items}</ul>`
+                              );
+                            }}
+                            className="glass-btn px-3 py-1.5 text-xs font-medium"
+                          >
+                            <FilePlus2 className="h-3.5 w-3.5" />
+                            Export to Note
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {['All', ...cats].map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setSavedCategory(cat)}
+                          className={`rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
+                            savedCategory === cat
+                              ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
+                              : 'bg-zinc-900/[0.06] text-zinc-600 hover:bg-zinc-900/[0.1] dark:bg-white/[0.08] dark:text-zinc-300'
+                          }`}
+                        >
+                          {cat}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                ))
-              )}
-            </div>
-          )}
+                )}
+
+                {savedIdeas.length === 0 ? (
+                  <div className="py-16 text-center text-sm text-zinc-500 dark:text-zinc-400">
+                    Bookmark any generated name, fauna, material, place, or plot twist and convert it straight into your book here.
+                  </div>
+                ) : visibleSaved.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-zinc-500 dark:text-zinc-400">
+                    No saved ideas match that filter.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {visibleSaved.map(({text, idx, meta}) => (
+                      <div
+                        key={`${text}-${idx}`}
+                        className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-white/55 bg-white/64 px-4 py-3 dark:border-white/14 dark:bg-zinc-900/58"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <span className="mb-1 inline-block rounded-full bg-[#007AFF]/10 px-2 py-0.5 text-[10px] font-semibold text-[#0058B8] dark:bg-[#5AC8FA]/15 dark:text-[#7DD3FC]">
+                            {meta.label}
+                          </span>
+                          <p className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-100">
+                            {text}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(text, `sav-${idx}`)}
+                            title="Copy idea"
+                            aria-label="Copy saved idea"
+                            className="glass-icon-btn h-7 w-7"
+                          >
+                            {copiedKey === `sav-${idx}` ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                          </button>
+                          {onCreateNoteFromGenerator && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onCreateNoteFromGenerator(
+                                  parseSavedTitle(text),
+                                  `<h2>${escapeHtmlBasic(parseSavedTitle(text))}</h2><p>${escapeHtmlBasic(text)}</p>`
+                                )
+                              }
+                              title="Convert to Note"
+                              aria-label="Convert to Note"
+                              className="glass-icon-btn h-7 w-7"
+                            >
+                              <FilePlus2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {onCreateWorldEntryFromGenerator && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onCreateWorldEntryFromGenerator({
+                                  kind: meta.kind ?? 'place',
+                                  name: parseSavedTitle(text),
+                                  subtype: meta.label,
+                                  rarity: 'Uncommon',
+                                  summary: text,
+                                  tags: [meta.label, 'Saved Idea'],
+                                  color:
+                                    meta.kind === 'species'
+                                      ? '#2e8b67'
+                                      : meta.kind === 'material'
+                                        ? '#a16207'
+                                        : meta.kind === 'spell'
+                                          ? '#7c4a9c'
+                                          : '#b8761b',
+                                  pinned: false,
+                                })
+                              }
+                              title={`Send to World DB (${meta.kind ?? 'place'})`}
+                              aria-label="Send to World DB"
+                              className="glass-icon-btn h-7 w-7"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onCreateCharacterFromSpark({
+                                name: parseSavedTitle(text),
+                                backstory: text,
+                              })
+                            }
+                            title="Convert to Character"
+                            aria-label="Convert to Character"
+                            className="glass-icon-btn h-7 w-7"
+                          >
+                            <UserPlus className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onChangeSavedIdeas(savedIdeas.filter((_, i) => i !== idx))}
+                            title="Remove saved idea"
+                            aria-label="Remove saved idea"
+                            className="glass-icon-btn h-7 w-7 hover:!text-red-500"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
 

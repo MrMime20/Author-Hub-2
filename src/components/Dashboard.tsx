@@ -5,6 +5,7 @@ import {
   Download,
   Image as ImageIcon,
   LayoutGrid,
+  Link2,
   List,
   Moon,
   Pencil,
@@ -38,6 +39,7 @@ interface DashboardProps {
   onCreateProject: () => void;
   onEditProject: (project: Project) => void;
   onDuplicateProject: (project: Project) => void;
+  onLinkSeries: (project: Project) => void;
   onTogglePinProject: (id: string) => void;
   onDeleteProject: (project: Project) => void;
   onToggleTheme: () => void;
@@ -65,6 +67,7 @@ export function Dashboard({
   onCreateProject,
   onEditProject,
   onDuplicateProject,
+  onLinkSeries,
   onTogglePinProject,
   onDeleteProject,
   onToggleTheme,
@@ -457,6 +460,15 @@ export function Dashboard({
                             </button>
                             <button
                               type="button"
+                              onClick={() => onLinkSeries(project)}
+                              title="Link books in a series & carry over items"
+                              aria-label={`Series links for ${project.title}`}
+                              className="flex h-7 w-7 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md transition-colors hover:bg-black/72"
+                            >
+                              <Link2 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => onDuplicateProject(project)}
                               title="Duplicate book"
                               aria-label={`Duplicate ${project.title}`}
@@ -497,6 +509,14 @@ export function Dashboard({
                           <p className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300/75">
                             {project.subtitle}
                           </p>
+                        )}
+                        {(project.seriesName || (project.linkedProjectIds?.length ?? 0) > 0) && (
+                          <div className="mt-1.5 flex items-center gap-1 text-[10.5px] font-medium text-[#0058B8] dark:text-[#7DD3FC]">
+                            <Link2 className="h-3 w-3 shrink-0" />
+                            <span className="truncate">
+                              {project.seriesName || `${project.linkedProjectIds!.length} linked`}
+                            </span>
+                          </div>
                         )}
                         <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-3 text-[11.5px] text-zinc-600 tabular-nums dark:text-zinc-300/75">
                           <span>{project.category}</span>
@@ -592,6 +612,15 @@ export function Dashboard({
                           className="tree-icon-btn h-7 w-7"
                         >
                           <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onLinkSeries(project)}
+                          title="Link books in a series & carry over items"
+                          aria-label={`Series links for ${project.title}`}
+                          className="tree-icon-btn h-7 w-7"
+                        >
+                          <Link2 className="h-3.5 w-3.5" />
                         </button>
                         <button
                           type="button"

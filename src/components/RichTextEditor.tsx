@@ -1,4 +1,5 @@
-import {useEffect, useRef} from 'react';
+import {useEffect, useRef, useState} from 'react';
+import {ExternalLink, Unlink, X} from 'lucide-react';
 import tinymce, {type Editor as TinyMCEEditor} from 'tinymce';
 
 // Core model, theme, and icons
@@ -41,7 +42,7 @@ import 'tinymce/plugins/lists';
 import 'tinymce/plugins/pagebreak';
 import 'tinymce/plugins/table';
 
-import type {EditorSizeMode, ThemeMode} from '../types.ts';
+import type {EditorSizeMode, LoreLinkTarget, LoreLinkType, ThemeMode} from '../types.ts';
 import {sanitizeHtml} from '../utils/sanitize.ts';
 
 // Pre-register English keyboard navigation help content so TinyMCE's help plugin
@@ -147,7 +148,7 @@ const TINYMCE_TOOLBAR = [
   'bold italic underline strikethrough | forecolor backcolor removeformat',
   'alignleft aligncenter alignright alignjustify | ltr rtl',
   'bullist numlist outdent indent | accordion table pagebreak',
-  'link anchor image media codesample | charmap emoticons insertdatetime nonbreaking',
+  'lorelink link anchor image media codesample | charmap emoticons insertdatetime nonbreaking',
   'searchreplace | visualblocks visualchars | code preview fullscreen help',
 ].join(' | ');
 
@@ -163,10 +164,43 @@ export interface RichTextEditorActions {
   wrapSelectionWithComment: (commentId: string) => void;
   scrollToComment: (commentId: string) => void;
   unwrapComment: (commentId: string) => void;
-  captureNoteLinkSelection: () => void;
+  captureNoteLinkSelection: () => string;
   insertNoteLink: (targetNoteId: string, label: string) => void;
+  insertLoreLink: (target: LoreLinkTarget) => void;
   getPlainText: () => string;
   setContent: (html: string) => void;
+}
+
+const LORE_TYPE_LABEL: Record<LoreLinkType, string> = {
+  note: 'Note',
+  character: 'Character',
+  world: 'World DB',
+  map: 'Map',
+  pin: 'Location',
+  timeline: 'Timeline',
+  event: 'Event',
+  mindmap: 'Mind Map',
+};
+
+const LORE_TYPE_PREFIX: Record<LoreLinkType, string> = {
+  note: 'Open note',
+  character: 'Open character',
+  world: 'Open World DB entry',
+  map: 'Open map',
+  pin: 'Open location pin',
+  timeline: 'Open timeline',
+  event: 'Open event',
+  mindmap: 'Open mind map',
+};
+
+interface ActiveLinkPopover {
+  type: LoreLinkType;
+  id: string;
+  subId?: string;
+  label: string;
+  x: number;
+  y: number;
+  anchorEl: HTMLAnchorElement;
 }
 
 interface RichTextEditorProps {
@@ -178,8 +212,11 @@ interface RichTextEditorProps {
   actionsRef?: React.MutableRefObject<RichTextEditorActions | null>;
   onSelectComment?: (commentId: string) => void;
   onOpenNoteLink?: (targetNoteId: string) => void;
+  onOpenLoreLink?: (target: {type: LoreLinkType; id: string; subId?: string}) => void;
+  onRequestLoreLink?: (selectedText: string) => void;
+  loreLinkTargets?: LoreLinkTarget[];
   onTypingActivity?: (event: TypingActivityEvent) => void;
-  onShortcut?: (action: 'focus' | 'quickSwitcher' | 'escape') => void;
+  onShortcut?: (action: 'focus' | 'escape') => void;
   onChange: (noteId: string, html: string) => void;
   onSaveNow: (noteId: string, html: string) => void;
 }
@@ -193,6 +230,9 @@ export function RichTextEditor({
   actionsRef,
   onSelectComment,
   onOpenNoteLink,
+  onOpenLoreLink,
+  onRequestLoreLink,
+  loreLinkTargets = [],
   onTypingActivity,
   onShortcut,
   onChange,
@@ -209,13 +249,20 @@ export function RichTextEditor({
   const onSaveNowRef = useRef(onSaveNow);
   const onSelectCommentRef = useRef(onSelectComment);
   const onOpenNoteLinkRef = useRef(onOpenNoteLink);
+  const onOpenLoreLinkRef = useRef(onOpenLoreLink);
+  const onRequestLoreLinkRef = useRef(onRequestLoreLink);
+  const loreLinkTargetsRef = useRef(loreLinkTargets);
   const onTypingActivityRef = useRef(onTypingActivity);
   const onShortcutRef = useRef(onShortcut);
+  const [linkPopover, setLinkPopover] = useState<ActiveLinkPopover | null>(null);
 
   onChangeRef.current = onChange;
   onSaveNowRef.current = onSaveNow;
   onSelectCommentRef.current = onSelectComment;
   onOpenNoteLinkRef.current = onOpenNoteLink;
+  onOpenLoreLinkRef.current = onOpenLoreLink;
+  onRequestLoreLinkRef.current = onRequestLoreLink;
+  loreLinkTargetsRef.current = loreLinkTargets;
   onTypingActivityRef.current = onTypingActivity;
   onShortcutRef.current = onShortcut;
   initialContentRef.current = initialContent;
@@ -299,15 +346,21 @@ export function RichTextEditor({
         const editor = editorRef.current;
         if (!editor) {
           savedLinkRangeRef.current = null;
-          return;
+          return '';
         }
         try {
-          savedLinkRangeRef.current = editor.selection.getRng().cloneRange();
+          const rng = editor.selection.getRng().cloneRange();
+          savedLinkRangeRef.current = rng;
+          return rng.toString().trim();
         } catch {
           savedLinkRangeRef.current = null;
+          return '';
         }
       },
       insertNoteLink: (targetNoteId: string, label: string) => {
+        actionsRef.current?.insertLoreLink({type: 'note', id: targetNoteId, label});
+      },
+      insertLoreLink: (target: LoreLinkTarget) => {
         const editor = editorRef.current;
         if (!editor) return;
         editor.focus();
@@ -316,13 +369,23 @@ export function RichTextEditor({
         const rng = savedLinkRangeRef.current ?? sel.getRng();
         savedLinkRangeRef.current = null;
         const selectedText = rng.toString().trim();
-        const display = selectedText || label || 'Untitled Note';
+        const display = selectedText || target.label || 'Untitled';
+        const href = target.subId
+          ? `#lore:${target.type}:${target.id}:${target.subId}`
+          : `#lore:${target.type}:${target.id}`;
         editor.undoManager.transact(() => {
           const anchor = doc.createElement('a');
-          anchor.setAttribute('href', `#lore-note:${targetNoteId}`);
-          anchor.setAttribute('data-note-link', targetNoteId);
-          anchor.setAttribute('class', 'lore-note-link');
-          anchor.setAttribute('title', `Open note: ${label}`);
+          anchor.setAttribute('href', href);
+          anchor.setAttribute('data-lore-type', target.type);
+          anchor.setAttribute('data-lore-id', target.id);
+          if (target.subId) {
+            anchor.setAttribute('data-lore-sub-id', target.subId);
+          }
+          if (target.type === 'note') {
+            anchor.setAttribute('data-note-link', target.id);
+          }
+          anchor.setAttribute('class', `lore-link lore-link-${target.type}`);
+          anchor.setAttribute('title', `${LORE_TYPE_PREFIX[target.type]}: ${target.label}`);
           anchor.textContent = display;
           if (!rng.collapsed) {
             rng.deleteContents();
@@ -402,8 +465,26 @@ export function RichTextEditor({
       : [...BASE_TINYMCE_PLUGINS, 'autoresize'].join(' ');
 
     const commentStyles = isDark
-      ? `mark[data-comment-id] { background-color: rgba(251, 191, 36, 0.24); color: inherit; border-bottom: 1.5px solid rgba(251, 191, 36, 0.72); border-radius: 3px; padding: 0 1px; cursor: pointer; } mark[data-comment-id][data-comment-active="true"] { background-color: rgba(251, 191, 36, 0.44); border-bottom-color: #fbbf24; } a.lore-note-link, a[data-note-link] { color: #7dd3fc !important; background-color: rgba(56, 189, 248, 0.14); border-bottom: 1px dashed rgba(125, 211, 252, 0.75); border-radius: 5px; padding: 1px 5px; text-decoration: none !important; cursor: pointer; font-weight: 500; } a.lore-note-link:hover, a[data-note-link]:hover { background-color: rgba(56, 189, 248, 0.26); }`
-      : `mark[data-comment-id] { background-color: rgba(251, 191, 36, 0.28); color: inherit; border-bottom: 1.5px solid rgba(217, 119, 6, 0.72); border-radius: 3px; padding: 0 1px; cursor: pointer; } mark[data-comment-id][data-comment-active="true"] { background-color: rgba(251, 191, 36, 0.56); border-bottom-color: #d97706; } a.lore-note-link, a[data-note-link] { color: #0058b8 !important; background-color: rgba(0, 122, 255, 0.1); border-bottom: 1px dashed rgba(0, 113, 227, 0.65); border-radius: 5px; padding: 1px 5px; text-decoration: none !important; cursor: pointer; font-weight: 500; } a.lore-note-link:hover, a[data-note-link]:hover { background-color: rgba(0, 122, 255, 0.2); }`;
+      ? `mark[data-comment-id] { background-color: rgba(251, 191, 36, 0.24); color: inherit; border-bottom: 1.5px solid rgba(251, 191, 36, 0.72); border-radius: 3px; padding: 0 1px; cursor: pointer; }
+         mark[data-comment-id][data-comment-active="true"] { background-color: rgba(251, 191, 36, 0.44); border-bottom-color: #fbbf24; }
+         a.lore-link, a.lore-note-link, a[data-note-link], a[data-lore-type] { border-radius: 5px; padding: 1px 5px; text-decoration: none !important; cursor: pointer; font-weight: 500; border-bottom: 1.5px dashed currentColor; transition: filter 0.12s ease; }
+         a.lore-link:hover, a.lore-note-link:hover, a[data-note-link]:hover, a[data-lore-type]:hover { filter: brightness(1.18); }
+         a.lore-link-note, a.lore-note-link, a[data-note-link] { color: #7dd3fc !important; background-color: rgba(56, 189, 248, 0.16); }
+         a.lore-link-character { color: #c4b5fd !important; background-color: rgba(167, 139, 250, 0.18); }
+         a.lore-link-world { color: #6ee7b7 !important; background-color: rgba(52, 211, 153, 0.16); }
+         a.lore-link-map, a.lore-link-pin { color: #fcd34d !important; background-color: rgba(251, 191, 36, 0.16); }
+         a.lore-link-timeline, a.lore-link-event { color: #fda4af !important; background-color: rgba(251, 113, 133, 0.18); }
+         a.lore-link-mindmap { color: #a5b4fc !important; background-color: rgba(129, 140, 248, 0.18); }`
+      : `mark[data-comment-id] { background-color: rgba(251, 191, 36, 0.28); color: inherit; border-bottom: 1.5px solid rgba(217, 119, 6, 0.72); border-radius: 3px; padding: 0 1px; cursor: pointer; }
+         mark[data-comment-id][data-comment-active="true"] { background-color: rgba(251, 191, 36, 0.56); border-bottom-color: #d97706; }
+         a.lore-link, a.lore-note-link, a[data-note-link], a[data-lore-type] { border-radius: 5px; padding: 1px 5px; text-decoration: none !important; cursor: pointer; font-weight: 500; border-bottom: 1.5px dashed currentColor; transition: filter 0.12s ease; }
+         a.lore-link:hover, a.lore-note-link:hover, a[data-note-link]:hover, a[data-lore-type]:hover { filter: brightness(0.95); }
+         a.lore-link-note, a.lore-note-link, a[data-note-link] { color: #0058b8 !important; background-color: rgba(0, 122, 255, 0.11); }
+         a.lore-link-character { color: #6d28d9 !important; background-color: rgba(124, 58, 237, 0.11); }
+         a.lore-link-world { color: #047857 !important; background-color: rgba(16, 185, 129, 0.12); }
+         a.lore-link-map, a.lore-link-pin { color: #b45309 !important; background-color: rgba(245, 158, 11, 0.14); }
+         a.lore-link-timeline, a.lore-link-event { color: #be123c !important; background-color: rgba(244, 63, 94, 0.12); }
+         a.lore-link-mindmap { color: #4338ca !important; background-color: rgba(99, 102, 241, 0.12); }`;
 
     tinymce
       .init({
@@ -439,7 +520,7 @@ export function RichTextEditor({
         image_advtab: true,
         link_default_target: '_blank',
         nonbreaking_force_tab: true,
-        quickbars_selection_toolbar: 'bold italic underline | quicklink h2 h3 blockquote',
+        quickbars_selection_toolbar: 'bold italic underline | lorelink quicklink h2 h3 blockquote',
         quickbars_insert_toolbar: 'quickimage quicktable accordion pagebreak',
         insertdatetime_formats: ['%Y-%m-%d', '%H:%M:%S', '%B %d, %Y', '%A, %B %d, %Y'],
         save_enablewhendirty: false,
@@ -448,6 +529,80 @@ export function RichTextEditor({
           onSaveNowRef.current(noteIdRef.current, clean);
         },
         setup: (editor) => {
+          editor.ui.registry.addButton('lorelink', {
+            icon: 'bookmark',
+            tooltip: 'Link selected text to a character, location, event, timeline, mind map, World DB entry, or note',
+            onAction: () => {
+              const selected = actionsRef?.current?.captureNoteLinkSelection() ?? '';
+              onRequestLoreLinkRef.current?.(selected);
+            },
+          });
+
+          const registerLoreAutocompleter = (name: string, trigger: string) => {
+            editor.ui.registry.addAutocompleter(name, {
+              trigger,
+              minChars: 0,
+              columns: 1,
+              matches: (_rng, text) => !text.includes('\n'),
+              fetch: (pattern) => {
+                const q = pattern.trim().toLowerCase();
+                const all = loreLinkTargetsRef.current;
+                const filtered = all
+                  .filter((t) => {
+                    if (!q) return true;
+                    return (
+                      t.label.toLowerCase().includes(q) ||
+                      LORE_TYPE_LABEL[t.type].toLowerCase().includes(q)
+                    );
+                  })
+                  .slice(0, 12);
+                return Promise.resolve(
+                  filtered.map((t) => ({
+                    type: 'autocompleteitem' as const,
+                    value: JSON.stringify(t),
+                    text: `${t.label}  ·  ${LORE_TYPE_LABEL[t.type]}`,
+                  }))
+                );
+              },
+              onAction: (autocompleteApi, rng, value) => {
+                try {
+                  const target = JSON.parse(value) as LoreLinkTarget;
+                  editor.selection.setRng(rng);
+                  const doc = editor.getDoc();
+                  const href = target.subId
+                    ? `#lore:${target.type}:${target.id}:${target.subId}`
+                    : `#lore:${target.type}:${target.id}`;
+                  editor.undoManager.transact(() => {
+                    const anchor = doc.createElement('a');
+                    anchor.setAttribute('href', href);
+                    anchor.setAttribute('data-lore-type', target.type);
+                    anchor.setAttribute('data-lore-id', target.id);
+                    if (target.subId) anchor.setAttribute('data-lore-sub-id', target.subId);
+                    if (target.type === 'note') anchor.setAttribute('data-note-link', target.id);
+                    anchor.setAttribute('class', `lore-link lore-link-${target.type}`);
+                    anchor.setAttribute('title', `${LORE_TYPE_PREFIX[target.type]}: ${target.label}`);
+                    anchor.textContent = target.label;
+                    const activeRng = editor.selection.getRng();
+                    activeRng.deleteContents();
+                    activeRng.insertNode(anchor);
+                    const space = doc.createTextNode('\u00A0');
+                    anchor.parentNode?.insertBefore(space, anchor.nextSibling);
+                    const afterRng = doc.createRange();
+                    afterRng.setStartAfter(space);
+                    afterRng.collapse(true);
+                    editor.selection.setRng(afterRng);
+                  });
+                  onChangeRef.current(noteIdRef.current, sanitizeHtml(editor.getContent()));
+                } catch {
+                  // ignore malformed value
+                }
+                autocompleteApi.hide();
+              },
+            });
+          };
+          registerLoreAutocompleter('lorementions', '@');
+          registerLoreAutocompleter('lorebrackets', '[[');
+
           editor.on('init', () => {
             if (cancelled) {
               editor.remove();
@@ -466,29 +621,79 @@ export function RichTextEditor({
             }
           });
 
+          const parseLoreAnchor = (
+            el: HTMLAnchorElement
+          ): {type: LoreLinkType; id: string; subId?: string} | null => {
+            const loreType = el.getAttribute('data-lore-type') as LoreLinkType | null;
+            const loreId = el.getAttribute('data-lore-id');
+            if (loreType && loreId) {
+              return {
+                type: loreType,
+                id: loreId,
+                subId: el.getAttribute('data-lore-sub-id') || undefined,
+              };
+            }
+            const href = el.getAttribute('href') ?? '';
+            if (href.startsWith('#lore:')) {
+              const parts = href.slice('#lore:'.length).split(':');
+              if (parts.length >= 2 && parts[0] && parts[1]) {
+                return {type: parts[0] as LoreLinkType, id: parts[1], subId: parts[2] || undefined};
+              }
+            }
+            const legacyNoteId =
+              el.getAttribute('data-note-link') ||
+              (href.startsWith('#lore-note:') ? href.slice('#lore-note:'.length).trim() : '');
+            if (legacyNoteId) {
+              return {type: 'note', id: legacyNoteId};
+            }
+            return null;
+          };
+
           editor.on('click', (e: MouseEvent) => {
             const target = e.target as HTMLElement | null;
-            const noteLink = target?.closest?.(
-              'a[data-note-link], a[href^="#lore-note:"]'
+            const loreAnchor = target?.closest?.(
+              'a[data-lore-type], a[href^="#lore:"], a[data-note-link], a[href^="#lore-note:"]'
             ) as HTMLAnchorElement | null;
-            if (noteLink) {
-              const targetId =
-                noteLink.getAttribute('data-note-link') ||
-                (noteLink.getAttribute('href')?.startsWith('#lore-note:')
-                  ? noteLink.getAttribute('href')!.slice('#lore-note:'.length).trim()
-                  : '');
-              if (targetId && onOpenNoteLinkRef.current) {
-                e.preventDefault();
-                e.stopPropagation();
-                onOpenNoteLinkRef.current(targetId);
+            if (loreAnchor) {
+              const parsed = parseLoreAnchor(loreAnchor);
+              if (parsed) {
+                if (e.metaKey || e.ctrlKey) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setLinkPopover(null);
+                  if (onOpenLoreLinkRef.current) {
+                    onOpenLoreLinkRef.current(parsed);
+                  } else if (parsed.type === 'note' && onOpenNoteLinkRef.current) {
+                    onOpenNoteLinkRef.current(parsed.id);
+                  }
+                  return;
+                }
+                const iframe = editor.getContentAreaContainer()?.querySelector('iframe');
+                const iframeRect = iframe?.getBoundingClientRect();
+                const anchorRect = loreAnchor.getBoundingClientRect();
+                const x = (iframeRect?.left ?? 0) + anchorRect.left + anchorRect.width / 2;
+                const y = (iframeRect?.top ?? 0) + anchorRect.bottom + 8;
+                setLinkPopover({
+                  ...parsed,
+                  label: loreAnchor.textContent?.trim() || loreAnchor.getAttribute('title') || 'Link',
+                  x: Math.max(120, Math.min(window.innerWidth - 140, x)),
+                  y: Math.max(60, Math.min(window.innerHeight - 60, y)),
+                  anchorEl: loreAnchor,
+                });
                 return;
               }
             }
+            setLinkPopover(null);
             const mark = target?.closest?.('mark[data-comment-id]') as HTMLElement | null;
             const cid = mark?.getAttribute('data-comment-id');
             if (cid && onSelectCommentRef.current) {
               onSelectCommentRef.current(cid);
             }
+          });
+
+          editor.on('scroll blur', () => {
+            // Keep popover briefly when user clicks into it; hide on editor scroll
+            setLinkPopover(null);
           });
 
           const emit = () => {
@@ -550,12 +755,9 @@ export function RichTextEditor({
               onShortcutRef.current?.('focus');
               return;
             }
-            if (mod && !e.shiftKey && (e.code === 'KeyK' || key === 'k')) {
-              e.preventDefault();
-              onShortcutRef.current?.('quickSwitcher');
-              return;
-            }
+            // Leave Ctrl/Cmd+K unhandled so TinyMCE's native Insert/Edit Link shortcut works.
             if (e.key === 'Escape') {
+              setLinkPopover(null);
               onShortcutRef.current?.('escape');
             }
           });
@@ -609,10 +811,39 @@ export function RichTextEditor({
     }
   }, [noteId, initialContent]);
 
+  const handleOpenPopover = () => {
+    if (!linkPopover) return;
+    const {type, id, subId} = linkPopover;
+    setLinkPopover(null);
+    if (onOpenLoreLinkRef.current) {
+      onOpenLoreLinkRef.current({type, id, subId});
+    } else if (type === 'note' && onOpenNoteLinkRef.current) {
+      onOpenNoteLinkRef.current(id);
+    }
+  };
+
+  const handleUnlinkPopover = () => {
+    const editor = editorRef.current;
+    if (!editor || !linkPopover) return;
+    const el = linkPopover.anchorEl;
+    setLinkPopover(null);
+    if (el && el.parentNode) {
+      editor.undoManager.transact(() => {
+        const parent = el.parentNode!;
+        while (el.firstChild) {
+          parent.insertBefore(el.firstChild, el);
+        }
+        parent.removeChild(el);
+      });
+      const clean = sanitizeHtml(editor.getContent());
+      onChangeRef.current(noteIdRef.current, clean);
+    }
+  };
+
   return (
     <div
       ref={wrapRef}
-      className={`authorhub-tinymce-wrap min-h-0 flex-1 bg-transparent ${
+      className={`authorhub-tinymce-wrap relative min-h-0 flex-1 bg-transparent ${
         sizeMode === 'fit'
           ? 'authorhub-tinymce-fit h-full overflow-hidden'
           : 'overflow-y-auto'
@@ -622,6 +853,51 @@ export function RichTextEditor({
         ref={hostRef}
         className={sizeMode === 'fit' ? 'h-full w-full' : 'min-h-full w-full'}
       />
+
+      {linkPopover && (
+        <div
+          style={{
+            position: 'fixed',
+            left: `${linkPopover.x}px`,
+            top: `${linkPopover.y}px`,
+            transform: 'translateX(-50%)',
+          }}
+          onMouseDown={(e) => e.preventDefault()}
+          className="z-[65] flex items-center gap-1 rounded-xl border border-white/70 bg-white/95 px-2 py-1 text-[11px] shadow-xl backdrop-blur-2xl dark:border-white/20 dark:bg-zinc-900/95"
+        >
+          <span className="max-w-[140px] truncate px-1 font-medium text-zinc-700 dark:text-zinc-200">
+            <span className="mr-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+              {LORE_TYPE_LABEL[linkPopover.type] ?? 'Link'}
+            </span>
+            {linkPopover.label}
+          </span>
+          <button
+            type="button"
+            onClick={handleOpenPopover}
+            className="inline-flex items-center gap-1 rounded-lg bg-[#007AFF] px-2 py-0.5 text-[11px] font-medium text-white hover:bg-[#0066D6]"
+          >
+            <ExternalLink className="h-3 w-3" />
+            Open
+          </button>
+          <button
+            type="button"
+            onClick={handleUnlinkPopover}
+            title="Remove link (keep text)"
+            aria-label="Unlink text"
+            className="inline-flex items-center justify-center rounded-lg p-1 text-zinc-500 hover:bg-red-500/10 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
+          >
+            <Unlink className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setLinkPopover(null)}
+            aria-label="Dismiss link menu"
+            className="inline-flex items-center justify-center rounded-lg p-1 text-zinc-400 hover:bg-zinc-900/10 dark:hover:bg-white/10"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

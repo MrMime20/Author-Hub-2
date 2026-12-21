@@ -14,6 +14,26 @@ export type WorkspaceSection =
   | 'codex'
   | 'stats';
 
+export type LoreLinkType =
+  | 'note'
+  | 'character'
+  | 'world'
+  | 'map'
+  | 'pin'
+  | 'timeline'
+  | 'event'
+  | 'mindmap';
+
+export interface LoreLinkTarget {
+  type: LoreLinkType;
+  /** Primary entity ID (for pin: mapId, for event: timelineId) */
+  id: string;
+  /** Secondary ID (for pin: pinId, for event: eventId) */
+  subId?: string;
+  /** Human-readable label shown in titles and inserted when no text is selected */
+  label: string;
+}
+
 export type CharacterRole =
   | 'Protagonist'
   | 'Deuteragonist'
@@ -95,6 +115,9 @@ export interface TimelineEvent {
   color: string;
   characterIds: string[];
   connectedEventIds: string[];
+  linkedNoteId?: string;
+  linkedMapId?: string;
+  linkedPinId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -166,10 +189,33 @@ export interface MindMap {
   updatedAt: string;
 }
 
+export type MapPinIcon =
+  | 'pin'
+  | 'city'
+  | 'castle'
+  | 'mountain'
+  | 'forest'
+  | 'port'
+  | 'temple'
+  | 'camp'
+  | 'danger'
+  | 'star';
+
+export interface MapRegion {
+  id: string;
+  name: string;
+  color: string;
+  opacity?: number;
+  points: {x: number; y: number}[];
+  notes?: string;
+  linkedWorldEntryId?: string;
+}
+
 export interface MapLocationPin {
   id: string;
   name: string;
   kind?: string;
+  icon?: MapPinIcon;
   notes?: string;
   x: number; // percentage 0..100
   y: number; // percentage 0..100
@@ -229,7 +275,11 @@ export interface StoryMap {
   subYearDivisions?: number;
   /** Optional custom names for each part/month of the year */
   subYearLabels?: string[];
+  /** Optional physical width represented by the full map image (for travel ruler) */
+  scaleWidth?: number;
+  scaleUnit?: 'mi' | 'km';
   locations: MapLocationPin[];
+  regions?: MapRegion[];
   tokens: MapCharacterToken[];
   paths: MapJourneyPath[];
   createdAt: string;
@@ -291,11 +341,17 @@ export interface NoteSnapshot {
   createdAt: string;
 }
 
+export type ChapterStatus = 'Outline' | 'Draft' | 'Revised' | 'Final';
+
 export interface FileNode {
   id: string;
   name: string;
   type: 'file';
   content: string;
+  status?: ChapterStatus;
+  wordTarget?: number;
+  synopsis?: string;
+  povCharacterId?: string;
   comments?: DocumentComment[];
   linkedNoteIds?: string[];
   linkedWorldEntryIds?: string[];
@@ -315,6 +371,51 @@ export type CodexNode = FileNode | FolderNode;
 
 export type DropPosition = 'before' | 'inside' | 'after';
 
+export type StickyNoteColor = 'cream' | 'butter' | 'mint' | 'sky' | 'blush' | 'lavender';
+
+export interface CorkboardCard {
+  id: string;
+  /** Optional linked book note ID; omitted for standalone freeform sticky notes */
+  noteId?: string;
+  /** Standalone sticky note title (ignored when linked to a note) */
+  title?: string;
+  /** Standalone sticky note body (when linked to a note, edits note synopsis) */
+  body?: string;
+  color: StickyNoteColor;
+  x: number;
+  y: number;
+  rotation?: number;
+}
+
+export interface CorkboardGroup {
+  id: string;
+  label: string;
+  color: StickyNoteColor;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CorkboardLink {
+  id: string;
+  fromCardId: string;
+  toCardId: string;
+  color?: string;
+  label?: string;
+}
+
+export interface Corkboard {
+  id: string;
+  name: string;
+  cards: CorkboardCard[];
+  groups: CorkboardGroup[];
+  links?: CorkboardLink[];
+  texture?: 'cork' | 'linen' | 'dots';
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Project {
   id: string;
   title: string;
@@ -331,12 +432,16 @@ export interface Project {
   timelines?: Timeline[];
   mindMaps?: MindMap[];
   maps?: StoryMap[];
+  corkboards?: Corkboard[];
   markovLists?: MarkovList[];
   savedIdeas?: string[];
   worldEntries?: WorldEntry[];
   writingSessions?: WritingSession[];
   wordGoal?: number;
   dailyWordGoal?: number;
+  seriesName?: string;
+  linkedProjectIds?: string[];
+  scratchpad?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -346,6 +451,10 @@ export interface WallpaperPreferences {
   dark: string;
   customLight?: string;
   customDark?: string;
+  /** Panel opacity percentage (20..95) so busy custom backgrounds stay readable */
+  panelOpacity?: number;
+  /** Optional auto-contrast text mode that flips readable text colors from background brightness */
+  autoContrastText?: boolean;
 }
 
 export interface CodexState {

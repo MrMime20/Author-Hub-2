@@ -1,16 +1,23 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
+  Columns3,
   Copy,
+  Download,
+  FileText,
   GitBranch,
   GripVertical,
+  List,
+  MapPin,
   Pencil,
   Plus,
   Search,
   Trash2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
-import type {CharacterProfile, Timeline, TimelineEvent} from '../types.ts';
-import {generateId} from '../utils/storage.ts';
+import type {CharacterProfile, StoryMap, Timeline, TimelineEvent} from '../types.ts';
+import {generateId, type FlatNoteRef} from '../utils/storage.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
 import {
   TimelineEventModal,
@@ -23,6 +30,8 @@ interface TimelineWorkspaceProps {
   timelines: Timeline[];
   activeTimelineId: string | null;
   characters: CharacterProfile[];
+  bookNotes?: FlatNoteRef[];
+  maps?: StoryMap[];
   highlightedEventId: string | null;
   onClearHighlightedEvent: () => void;
   onSelectTimeline: (id: string) => void;
@@ -31,6 +40,8 @@ interface TimelineWorkspaceProps {
   onDuplicateTimeline: (timeline: Timeline) => void;
   onDeleteTimeline: (timeline: Timeline) => void;
   onOpenCharacter: (characterId: string) => void;
+  onOpenNote?: (noteId: string) => void;
+  onOpenMap?: (mapId: string) => void;
   onNotice: (text: string, tone?: 'info' | 'error') => void;
 }
 
@@ -59,6 +70,8 @@ export function TimelineWorkspace({
   timelines,
   activeTimelineId,
   characters,
+  bookNotes = [],
+  maps = [],
   highlightedEventId,
   onClearHighlightedEvent,
   onSelectTimeline,
@@ -67,10 +80,18 @@ export function TimelineWorkspace({
   onDuplicateTimeline,
   onDeleteTimeline,
   onOpenCharacter,
+  onOpenNote,
+  onOpenMap,
   onNotice,
 }: TimelineWorkspaceProps) {
   const [query, setQuery] = useState('');
   const [characterFilter, setCharacterFilter] = useState<string>('All');
+  const [viewMode, setViewMode] = useState<'list' | 'swimlanes'>('list');
+  const [timelineZoom, setTimelineZoom] = useState(1);
+  const [swimDragEventId, setSwimDragEventId] = useState<string | null>(null);
+  const [swimDropEventId, setSwimDropEventId] = useState<string | null>(null);
+  const [editingDateEventId, setEditingDateEventId] = useState<string | null>(null);
+  const [dateDraft, setDateDraft] = useState('');
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [eventModal, setEventModal] = useState<{
     open: boolean;
@@ -107,6 +128,9 @@ export function TimelineWorkspace({
     () => new Map(characters.map((c) => [c.id, c])),
     [characters]
   );
+
+  const noteMap = useMemo(() => new Map(bookNotes.map((n) => [n.id, n])), [bookNotes]);
+  const mapById = useMemo(() => new Map(maps.map((m) => [m.id, m])), [maps]);
 
   useEffect(() => {
     setCharacterFilter('All');
@@ -382,6 +406,9 @@ export function TimelineWorkspace({
         notes: draft.notes,
         color: draft.color,
         characterIds: draft.characterIds,
+        linkedNoteId: draft.linkedNoteId,
+        linkedMapId: draft.linkedMapId,
+        linkedPinId: draft.linkedPinId,
         periodId: defaultPeriodId,
         labels: [],
         connectedEventIds: [],
@@ -586,6 +613,169 @@ export function TimelineWorkspace({
               </button>
             )}
 
+            {/* View toggle: List | Swimlanes */}
+            <div className="flex items-center gap-0.5 rounded-xl bg-zinc-900/[0.06] p-0.5 dark:bg-white/[0.08]">
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                title="Vertical timeline list"
+                className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+                  viewMode === 'list'
+                    ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
+                    : 'text-zinc-600 dark:text-zinc-300'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">List</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('swimlanes')}
+                title="Horizontal character swimlanes"
+                className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+                  viewMode === 'swimlanes'
+                    ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
+                    : 'text-zinc-600 dark:text-zinc-300'
+                }`}
+              >
+                <Columns3 className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">Swimlanes</span>
+              </button>
+            </div>
+
+            {/* Zoom controls for Timeline / Era view */}
+            <div className="flex items-center gap-0.5 rounded-xl bg-zinc-900/[0.06] px-1 py-0.5 text-[11px] dark:bg-white/[0.08]">
+              <button
+                type="button"
+                onClick={() => setTimelineZoom((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))))}
+                title="Zoom out timeline"
+                aria-label="Zoom out timeline"
+                className="rounded-md p-1 text-zinc-600 hover:bg-white/70 dark:text-zinc-300 dark:hover:bg-white/15"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setTimelineZoom(1)}
+                title="Reset timeline zoom"
+                className="min-w-[38px] text-center font-medium tabular-nums text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white"
+              >
+                {Math.round(timelineZoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => setTimelineZoom((z) => Math.min(1.8, Number((z + 0.15).toFixed(2))))}
+                title="Zoom in timeline"
+                aria-label="Zoom in timeline"
+                className="rounded-md p-1 text-zinc-600 hover:bg-white/70 dark:text-zinc-300 dark:hover:bg-white/15"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!activeTimeline || visibleEvents.length === 0) {
+                  onNotice('Add at least one event before exporting.', 'error');
+                  return;
+                }
+                const dark = document.documentElement.classList.contains('dark');
+                const width = 1200;
+                const rowH = 104;
+                const topPad = 92;
+                const bottomPad = 48;
+                const height = Math.max(360, topPad + visibleEvents.length * rowH + bottomPad);
+                const canvas = document.createElement('canvas');
+                const scale = 2;
+                canvas.width = width * scale;
+                canvas.height = height * scale;
+                const ctx = canvas.getContext('2d');
+                if (!ctx) return;
+                ctx.scale(scale, scale);
+
+                ctx.fillStyle = dark ? '#0f1116' : '#f7f8fb';
+                ctx.fillRect(0, 0, width, height);
+
+                ctx.fillStyle = dark ? '#f4f4f5' : '#18181b';
+                ctx.font = '700 26px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+                ctx.fillText(activeTimeline.name, 56, 50);
+                ctx.fillStyle = dark ? '#a1a1aa' : '#64748b';
+                ctx.font = '500 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+                ctx.fillText(`${visibleEvents.length} ${visibleEvents.length === 1 ? 'event' : 'events'}`, 56, 72);
+
+                const spineX = 210;
+                ctx.strokeStyle = dark ? 'rgba(255,255,255,0.16)' : 'rgba(15,23,42,0.14)';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.moveTo(spineX, topPad + 20);
+                ctx.lineTo(spineX, topPad + (visibleEvents.length - 1) * rowH + 40);
+                ctx.stroke();
+
+                visibleEvents.forEach((ev, idx) => {
+                  const y = topPad + idx * rowH + 34;
+                  // Date
+                  ctx.fillStyle = dark ? '#a1a1aa' : '#52525b';
+                  ctx.font = '600 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+                  ctx.textAlign = 'right';
+                  ctx.fillText((ev.dateLabel || '').slice(0, 20), spineX - 24, y + 4);
+
+                  // Marker dot
+                  ctx.fillStyle = ev.color;
+                  ctx.beginPath();
+                  ctx.arc(spineX, y, 8, 0, Math.PI * 2);
+                  ctx.fill();
+
+                  // Card
+                  const cardX = spineX + 28;
+                  const cardW = width - cardX - 56;
+                  ctx.fillStyle = dark ? '#18181b' : '#ffffff';
+                  ctx.strokeStyle = dark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.12)';
+                  ctx.lineWidth = 1.25;
+                  ctx.beginPath();
+                  ctx.roundRect(cardX, y - 30, cardW, 74, 16);
+                  ctx.fill();
+                  ctx.stroke();
+
+                  // Accent stripe
+                  ctx.fillStyle = ev.color;
+                  ctx.beginPath();
+                  ctx.roundRect(cardX, y - 30, 5, 74, [16, 0, 0, 16]);
+                  ctx.fill();
+
+                  ctx.textAlign = 'left';
+                  ctx.fillStyle = dark ? '#f4f4f5' : '#18181b';
+                  ctx.font = '700 15px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+                  ctx.fillText(ev.title.slice(0, 74), cardX + 20, y - 4);
+
+                  if (ev.summary) {
+                    ctx.fillStyle = dark ? '#a1a1aa' : '#52525b';
+                    ctx.font = '400 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+                    ctx.fillText(ev.summary.replace(/\s+/g, ' ').slice(0, 108), cardX + 20, y + 18);
+                  }
+                });
+
+                canvas.toBlob((blob) => {
+                  if (!blob) return;
+                  const slug = activeTimeline.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'timeline';
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `${slug}.png`;
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  URL.revokeObjectURL(url);
+                  onNotice(`Exported ${slug}.png.`);
+                }, 'image/png');
+              }}
+              title="Export timeline as PNG image"
+              className="glass-btn px-2.5 py-1.5 text-xs font-medium"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">PNG</span>
+            </button>
+
             <button
               type="button"
               onClick={() =>
@@ -605,8 +795,219 @@ export function TimelineWorkspace({
         </div>
       </div>
 
-      {/* Scrollable Vertical Timeline Spine */}
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-8">
+      {/* Scrollable Timeline Content (Vertical List OR Horizontal Character Swimlanes) */}
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto px-6 py-8">
+        {viewMode === 'swimlanes' && visibleEvents.length > 0 ? (
+          <div className="min-w-max space-y-3">
+            {(() => {
+              const laneChars = characters.filter((c) =>
+                visibleEvents.some((ev) => ev.characterIds.includes(c.id))
+              );
+              const unassigned = visibleEvents.filter((ev) => ev.characterIds.length === 0);
+              const lanes = [
+                ...laneChars.map((c) => ({id: c.id, label: c.name, char: c})),
+                ...(unassigned.length > 0
+                  ? [{id: '__none__', label: 'Unassigned', char: undefined}]
+                  : []),
+              ];
+              return (
+                <div className="rounded-2xl border border-zinc-900/10 bg-white/50 p-3 backdrop-blur-md dark:border-white/10 dark:bg-zinc-950/35">
+                  {/* Column header strip */}
+                  <div className="mb-2 flex items-stretch gap-2">
+                    <div className="sticky left-0 z-10 w-44 shrink-0 rounded-xl bg-white/90 px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-500 backdrop-blur dark:bg-zinc-900/90 dark:text-zinc-400">
+                      Character
+                    </div>
+                    {visibleEvents.map((ev, idx) => {
+                      const colW = Math.round(192 * timelineZoom);
+                      const isDrop = swimDropEventId === ev.id && swimDragEventId !== ev.id;
+                      const isEditingDate = editingDateEventId === ev.id;
+                      return (
+                        <div
+                          key={`hdr-${ev.id}`}
+                          draggable={!isEditingDate}
+                          onDragStart={() => setSwimDragEventId(ev.id)}
+                          onDragOver={(e) => {
+                            if (!swimDragEventId || swimDragEventId === ev.id) return;
+                            e.preventDefault();
+                            setSwimDropEventId(ev.id);
+                          }}
+                          onDragLeave={() => {
+                            if (swimDropEventId === ev.id) setSwimDropEventId(null);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            if (!swimDragEventId || swimDragEventId === ev.id) return;
+                            updateTimeline((tl) => {
+                              const next = [...tl.events];
+                              const fromIdx = next.findIndex((x) => x.id === swimDragEventId);
+                              const toIdx = next.findIndex((x) => x.id === ev.id);
+                              if (fromIdx === -1 || toIdx === -1) return tl;
+                              const [moved] = next.splice(fromIdx, 1);
+                              next.splice(toIdx, 0, moved);
+                              return {...tl, events: next};
+                            });
+                            setSwimDragEventId(null);
+                            setSwimDropEventId(null);
+                            onNotice('Reordered event on timeline.');
+                          }}
+                          onDragEnd={() => {
+                            setSwimDragEventId(null);
+                            setSwimDropEventId(null);
+                          }}
+                          style={{width: colW}}
+                          title="Drag to reorder chronologically · Click date to edit"
+                          className={`shrink-0 cursor-grab rounded-xl px-2.5 py-1.5 text-center transition active:cursor-grabbing ${
+                            isDrop
+                              ? 'bg-[#007AFF]/15 ring-2 ring-[#007AFF]'
+                              : 'bg-zinc-900/[0.04] hover:bg-zinc-900/[0.08] dark:bg-white/[0.05] dark:hover:bg-white/[0.09]'
+                          }`}
+                        >
+                          <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400 tabular-nums">
+                            #{idx + 1} · drag
+                          </div>
+                          {isEditingDate ? (
+                            <input
+                              autoFocus
+                              value={dateDraft}
+                              onChange={(e) => setDateDraft(e.target.value)}
+                              onBlur={() => {
+                                updateTimeline((tl) => ({
+                                  ...tl,
+                                  events: tl.events.map((x) =>
+                                    x.id === ev.id ? {...x, dateLabel: dateDraft.trim()} : x
+                                  ),
+                                }));
+                                setEditingDateEventId(null);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  (e.target as HTMLInputElement).blur();
+                                } else if (e.key === 'Escape') {
+                                  setEditingDateEventId(null);
+                                }
+                              }}
+                              placeholder="Date label..."
+                              className="mt-0.5 w-full rounded bg-white px-1.5 py-0.5 text-center text-[11px] font-medium text-zinc-900 outline-none ring-1 ring-[#007AFF] dark:bg-zinc-900 dark:text-zinc-50"
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDateDraft(ev.dateLabel ?? '');
+                                setEditingDateEventId(ev.id);
+                              }}
+                              className="block w-full truncate text-[11px] font-medium text-zinc-700 hover:text-[#007AFF] dark:text-zinc-200 dark:hover:text-[#5AC8FA]"
+                            >
+                              {ev.dateLabel || ev.title}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Swimlane rows */}
+                  <div className="space-y-2">
+                    {lanes.map((lane) => (
+                      <div key={lane.id} className="flex items-stretch gap-2">
+                        <div className="sticky left-0 z-10 flex w-44 shrink-0 items-center gap-2 rounded-xl border border-zinc-900/10 bg-white/95 px-3 py-2.5 backdrop-blur dark:border-white/10 dark:bg-zinc-900/95">
+                          {lane.char ? (
+                            <CharacterAvatar
+                              name={lane.char.name}
+                              avatarUrl={lane.char.avatarUrl}
+                              accentColor={lane.char.accentColor}
+                              className="h-6 w-6 shrink-0 rounded-full"
+                              textClassName="text-[9px]"
+                            />
+                          ) : (
+                            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-zinc-400" />
+                          )}
+                          <span className="truncate text-xs font-semibold text-zinc-800 dark:text-zinc-100">
+                            {lane.label}
+                          </span>
+                        </div>
+                        {visibleEvents.map((ev) => {
+                          const present =
+                            lane.id === '__none__'
+                              ? ev.characterIds.length === 0
+                              : ev.characterIds.includes(lane.id);
+                          const colW = Math.round(192 * timelineZoom);
+                          return (
+                            <div
+                              key={`${lane.id}-${ev.id}`}
+                              style={{width: colW}}
+                              className="flex shrink-0 items-center"
+                            >
+                              {present ? (
+                                <button
+                                  type="button"
+                                  draggable
+                                  onDragStart={() => setSwimDragEventId(ev.id)}
+                                  onDragOver={(e) => {
+                                    if (!swimDragEventId || swimDragEventId === ev.id) return;
+                                    e.preventDefault();
+                                    setSwimDropEventId(ev.id);
+                                  }}
+                                  onDrop={(e) => {
+                                    e.preventDefault();
+                                    if (!swimDragEventId || swimDragEventId === ev.id) return;
+                                    updateTimeline((tl) => {
+                                      const next = [...tl.events];
+                                      const fromIdx = next.findIndex((x) => x.id === swimDragEventId);
+                                      const toIdx = next.findIndex((x) => x.id === ev.id);
+                                      if (fromIdx === -1 || toIdx === -1) return tl;
+                                      const [moved] = next.splice(fromIdx, 1);
+                                      next.splice(toIdx, 0, moved);
+                                      return {...tl, events: next};
+                                    });
+                                    setSwimDragEventId(null);
+                                    setSwimDropEventId(null);
+                                    onNotice('Reordered event on timeline.');
+                                  }}
+                                  onDragEnd={() => {
+                                    setSwimDragEventId(null);
+                                    setSwimDropEventId(null);
+                                  }}
+                                  onClick={() =>
+                                    setEventModal({
+                                      open: true,
+                                      mode: 'edit',
+                                      target: ev,
+                                      insertAtIndex: null,
+                                    })
+                                  }
+                                  className="w-full rounded-xl border bg-white/90 px-2.5 py-2 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md dark:bg-zinc-900/90"
+                                  style={{borderColor: `${ev.color}88`}}
+                                >
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className="h-2 w-2 shrink-0 rounded-full"
+                                      style={{backgroundColor: ev.color}}
+                                    />
+                                    <span className="truncate text-[11.5px] font-semibold text-zinc-900 dark:text-zinc-100">
+                                      {ev.title}
+                                    </span>
+                                  </div>
+                                  {ev.summary && (
+                                    <p className="mt-1 line-clamp-2 text-[10.5px] leading-snug text-zinc-500 dark:text-zinc-400">
+                                      {ev.summary}
+                                    </p>
+                                  )}
+                                </button>
+                              ) : (
+                                <div className="h-0.5 w-full rounded-full bg-zinc-900/[0.06] dark:bg-white/[0.06]" />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        ) : (
         <div className="mx-auto max-w-3xl">
           {activeTimeline.description && (
             <p className="mb-8 text-sm leading-relaxed text-zinc-600 dark:text-zinc-300/85">
@@ -824,8 +1225,10 @@ export function TimelineWorkspace({
                           </div>
                         </div>
 
-                        {/* Linked characters row */}
-                        {linkedChars.length > 0 && (
+                        {/* Linked characters, note & map pin row */}
+                        {(linkedChars.length > 0 ||
+                          (ev.linkedNoteId && noteMap.has(ev.linkedNoteId)) ||
+                          (ev.linkedMapId && mapById.has(ev.linkedMapId))) && (
                           <div
                             className="mt-3 flex flex-wrap items-center gap-1.5"
                             onClick={(e) => e.stopPropagation()}
@@ -848,6 +1251,34 @@ export function TimelineWorkspace({
                                 <span>{c.name}</span>
                               </button>
                             ))}
+                            {ev.linkedNoteId && noteMap.has(ev.linkedNoteId) && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenNote?.(ev.linkedNoteId!)}
+                                className="inline-flex items-center gap-1 rounded-full border border-[#007AFF]/25 bg-[#007AFF]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#0058B8] transition hover:bg-[#007AFF]/20 dark:border-[#5AC8FA]/30 dark:bg-[#5AC8FA]/15 dark:text-[#7DD3FC]"
+                                title="Open linked chapter/note"
+                              >
+                                <FileText className="h-3 w-3" />
+                                <span>{noteMap.get(ev.linkedNoteId)!.name}</span>
+                              </button>
+                            )}
+                            {ev.linkedMapId && mapById.has(ev.linkedMapId) && (() => {
+                              const linkedMap = mapById.get(ev.linkedMapId!)!;
+                              const pin = ev.linkedPinId
+                                ? linkedMap.locations.find((l) => l.id === ev.linkedPinId)
+                                : undefined;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenMap?.(linkedMap.id)}
+                                  className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800 transition hover:bg-emerald-500/20 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-200"
+                                  title="Open linked map"
+                                >
+                                  <MapPin className="h-3 w-3" />
+                                  <span>{pin ? `${pin.name}` : linkedMap.name}</span>
+                                </button>
+                              );
+                            })()}
                           </div>
                         )}
                       </article>
@@ -898,6 +1329,7 @@ export function TimelineWorkspace({
             </div>
           )}
         </div>
+        )}
       </div>
 
       {/* Floating Glass Drag Preview following cursor */}
@@ -938,6 +1370,8 @@ export function TimelineWorkspace({
         mode={eventModal.mode}
         initialEvent={eventModal.target}
         characters={characters}
+        bookNotes={bookNotes}
+        maps={maps}
         onSave={handleSaveEvent}
         onDelete={handleDeleteEvent}
         onCancel={() =>

@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
-import {Check, Trash2, Users, X} from 'lucide-react';
-import type {CharacterProfile, TimelineEvent} from '../types.ts';
+import {Check, FileText, MapPin, Trash2, Users, X} from 'lucide-react';
+import type {CharacterProfile, StoryMap, TimelineEvent} from '../types.ts';
+import type {FlatNoteRef} from '../utils/storage.ts';
 import {ACCENT_SWATCHES} from '../utils/coverPresets.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
 
@@ -11,6 +12,9 @@ export interface SimpleEventDraft {
   notes: string;
   color: string;
   characterIds: string[];
+  linkedNoteId?: string;
+  linkedMapId?: string;
+  linkedPinId?: string;
 }
 
 interface TimelineEventModalProps {
@@ -18,6 +22,8 @@ interface TimelineEventModalProps {
   mode: 'create' | 'edit';
   initialEvent?: TimelineEvent | null;
   characters: CharacterProfile[];
+  bookNotes?: FlatNoteRef[];
+  maps?: StoryMap[];
   onSave: (draft: SimpleEventDraft) => void;
   onDelete?: (eventId: string) => void;
   onCancel: () => void;
@@ -29,6 +35,8 @@ export function TimelineEventModal({
   mode,
   initialEvent,
   characters,
+  bookNotes = [],
+  maps = [],
   onSave,
   onDelete,
   onCancel,
@@ -40,6 +48,9 @@ export function TimelineEventModal({
   const [notes, setNotes] = useState('');
   const [color, setColor] = useState(ACCENT_SWATCHES[0]);
   const [characterIds, setCharacterIds] = useState<string[]>([]);
+  const [linkedNoteId, setLinkedNoteId] = useState('');
+  const [linkedMapId, setLinkedMapId] = useState('');
+  const [linkedPinId, setLinkedPinId] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const titleRef = useRef<HTMLInputElement>(null);
@@ -54,6 +65,9 @@ export function TimelineEventModal({
       setNotes(initialEvent.notes ?? '');
       setColor(initialEvent.color);
       setCharacterIds([...initialEvent.characterIds]);
+      setLinkedNoteId(initialEvent.linkedNoteId ?? '');
+      setLinkedMapId(initialEvent.linkedMapId ?? '');
+      setLinkedPinId(initialEvent.linkedPinId ?? '');
     } else {
       setTitle('');
       setDateLabel('');
@@ -61,6 +75,9 @@ export function TimelineEventModal({
       setNotes('');
       setColor(ACCENT_SWATCHES[0]);
       setCharacterIds([]);
+      setLinkedNoteId('');
+      setLinkedMapId('');
+      setLinkedPinId('');
     }
     const timer = window.setTimeout(() => titleRef.current?.focus(), 60);
     return () => window.clearTimeout(timer);
@@ -98,6 +115,9 @@ export function TimelineEventModal({
       notes: notes.trim(),
       color,
       characterIds,
+      linkedNoteId: linkedNoteId || undefined,
+      linkedMapId: linkedMapId || undefined,
+      linkedPinId: linkedPinId || undefined,
     });
   };
 
@@ -277,6 +297,80 @@ export function TimelineEventModal({
               </div>
             )}
           </div>
+
+          {/* Linked Note & Map Pin */}
+          {(bookNotes.length > 0 || maps.length > 0) && (
+            <div className="grid gap-3 border-t border-zinc-900/[0.08] pt-4 sm:grid-cols-2 dark:border-white/10">
+              {bookNotes.length > 0 && (
+                <div>
+                  <label htmlFor="ev-linked-note" className={`${labelCls} flex items-center gap-1.5`}>
+                    <FileText className="h-3.5 w-3.5 text-zinc-500" />
+                    Linked chapter / note
+                  </label>
+                  <select
+                    id="ev-linked-note"
+                    value={linkedNoteId}
+                    onChange={(e) => setLinkedNoteId(e.target.value)}
+                    className={`${fieldCls} cursor-pointer py-1.5 text-xs`}
+                  >
+                    <option value="" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                      None
+                    </option>
+                    {bookNotes.map((n) => (
+                      <option key={n.id} value={n.id} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                        {n.folderPath ? `${n.folderPath} / ${n.name}` : n.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {maps.length > 0 && (
+                <div>
+                  <label htmlFor="ev-linked-pin" className={`${labelCls} flex items-center gap-1.5`}>
+                    <MapPin className="h-3.5 w-3.5 text-zinc-500" />
+                    Linked map / pin
+                  </label>
+                  <select
+                    id="ev-linked-pin"
+                    value={linkedMapId ? `${linkedMapId}::${linkedPinId}` : ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) {
+                        setLinkedMapId('');
+                        setLinkedPinId('');
+                      } else {
+                        const [mId, pId] = val.split('::');
+                        setLinkedMapId(mId || '');
+                        setLinkedPinId(pId || '');
+                      }
+                    }}
+                    className={`${fieldCls} cursor-pointer py-1.5 text-xs`}
+                  >
+                    <option value="" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                      None
+                    </option>
+                    {maps.map((m) => (
+                      <optgroup key={m.id} label={m.name} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                        <option value={`${m.id}::`} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                          {m.name} (map)
+                        </option>
+                        {m.locations.map((loc) => (
+                          <option
+                            key={loc.id}
+                            value={`${m.id}::${loc.id}`}
+                            className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                          >
+                            📍 {loc.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Footer */}

@@ -87,6 +87,7 @@ export function CharacterDirectory({
 }: CharacterDirectoryProps) {
   const [query, setQuery] = useState('');
   const [selectedRole, setSelectedRole] = useState<string>('All');
+  const [selectedRelation, setSelectedRelation] = useState<string>('All');
   const [sortBy, setSortBy] = useState<SortOption>('updated');
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
 
@@ -107,7 +108,20 @@ export function CharacterDirectory({
     return hasPinned ? ['All', 'Pinned', ...ordered] : ['All', ...ordered];
   }, [characters]);
 
+  const relationLabels = useMemo(() => {
+    const labels = new Set<string>();
+    for (const c of characters) {
+      for (const l of c.links ?? []) {
+        if (l.targetType === 'character' && l.label?.trim()) {
+          labels.add(l.label.trim());
+        }
+      }
+    }
+    return Array.from(labels).sort((a, b) => a.localeCompare(b));
+  }, [characters]);
+
   const effectiveRole = roles.includes(selectedRole) ? selectedRole : 'All';
+  const effectiveRelation = relationLabels.includes(selectedRelation) ? selectedRelation : 'All';
 
   const visibleCharacters = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -115,6 +129,22 @@ export function CharacterDirectory({
       if (effectiveRole === 'Pinned' && !c.pinned) return false;
       if (effectiveRole !== 'All' && effectiveRole !== 'Pinned' && c.role !== effectiveRole) {
         return false;
+      }
+      if (effectiveRelation !== 'All') {
+        const hasOutgoing = (c.links ?? []).some(
+          (l) => l.targetType === 'character' && l.label?.trim().toLowerCase() === effectiveRelation.toLowerCase()
+        );
+        const hasIncoming = characters.some(
+          (other) =>
+            other.id !== c.id &&
+            (other.links ?? []).some(
+              (l) =>
+                l.targetType === 'character' &&
+                l.targetId === c.id &&
+                l.label?.trim().toLowerCase() === effectiveRelation.toLowerCase()
+            )
+        );
+        if (!hasOutgoing && !hasIncoming) return false;
       }
       if (!q) return true;
       const customTagValues = Object.values(c.customTags ?? {}).flat();
@@ -144,7 +174,7 @@ export function CharacterDirectory({
       if (sortBy === 'role') return (ROLE_ORDER[a.role] ?? 9) - (ROLE_ORDER[b.role] ?? 9);
       return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
     });
-  }, [characters, effectiveRole, query, sortBy]);
+  }, [characters, effectiveRole, effectiveRelation, query, sortBy]);
 
   // Compute bidirectional character links for the selected profile
   const selectedConnections = useMemo(() => {
@@ -893,23 +923,46 @@ export function CharacterDirectory({
           </div>
         </div>
 
-        {/* Role filter tabs */}
-        {roles.length > 1 && (
-          <div className="mt-3.5 flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            {roles.map((r) => (
-              <button
-                key={r}
-                type="button"
-                onClick={() => setSelectedRole(r)}
-                className={`whitespace-nowrap rounded-lg px-3 py-1 text-xs font-medium transition-all ${
-                  effectiveRole === r
-                    ? 'bg-white/85 text-zinc-950 shadow-sm dark:bg-white/18 dark:text-white'
-                    : 'text-zinc-600 hover:bg-zinc-900/[0.05] hover:text-zinc-900 dark:text-zinc-300/80 dark:hover:bg-white/[0.08] dark:hover:text-white'
-                }`}
+        {/* Role filter tabs + Relationship filter */}
+        {(roles.length > 1 || relationLabels.length > 0) && (
+          <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 pb-0.5">
+            <div className="flex items-center gap-1.5 overflow-x-auto">
+              {roles.map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setSelectedRole(r)}
+                  className={`whitespace-nowrap rounded-lg px-3 py-1 text-xs font-medium transition-all ${
+                    effectiveRole === r
+                      ? 'bg-white/85 text-zinc-950 shadow-sm dark:bg-white/18 dark:text-white'
+                      : 'text-zinc-600 hover:bg-zinc-900/[0.05] hover:text-zinc-900 dark:text-zinc-300/80 dark:hover:bg-white/[0.08] dark:hover:text-white'
+                  }`}
+                >
+                  {r}
+                </button>
+              ))}
+            </div>
+            {relationLabels.length > 0 && (
+              <select
+                value={effectiveRelation}
+                onChange={(e) => setSelectedRelation(e.target.value)}
+                aria-label="Filter by relationship label"
+                className="glass-input shrink-0 cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium outline-none"
               >
-                {r}
-              </button>
-            ))}
+                <option value="All" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                  All Relationships
+                </option>
+                {relationLabels.map((lbl) => (
+                  <option
+                    key={lbl}
+                    value={lbl}
+                    className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                  >
+                    {lbl}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         )}
       </div>
@@ -1023,6 +1076,33 @@ export function CharacterDirectory({
                         .filter(Boolean)
                         .join(' · ')}
                     </p>
+                    {(() => {
+                      const relTags = Array.from(
+                        new Set(
+                          (c.links ?? [])
+                            .filter((l) => l.targetType === 'character' && l.label?.trim())
+                            .map((l) => l.label.trim())
+                        )
+                      );
+                      if (relTags.length === 0) return null;
+                      return (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {relTags.slice(0, 2).map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded-md border border-[#007AFF]/20 bg-[#007AFF]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#0058B8] dark:border-[#5AC8FA]/25 dark:bg-[#5AC8FA]/12 dark:text-[#7DD3FC]"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                          {relTags.length > 2 && (
+                            <span className="rounded-md bg-zinc-900/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300">
+                              +{relTags.length - 2}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Quick hover actions */}

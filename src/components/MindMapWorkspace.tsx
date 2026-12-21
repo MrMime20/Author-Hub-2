@@ -6,6 +6,7 @@ import {
   GitBranch,
   GripVertical,
   Link2,
+  Maximize2,
   Minus,
   Palette,
   Pencil,
@@ -1164,6 +1165,7 @@ export function MindMapWorkspace({
   } | null>(null);
   const suppressClickRef = useRef(false);
   const animRafRef = useRef<number | null>(null);
+  const cameraRafRef = useRef<number | null>(null);
   const dragRafRef = useRef<number | null>(null);
   const previewRafRef = useRef<number | null>(null);
   const pendingCursorWorldRef = useRef<Point2D | null>(null);
@@ -1207,6 +1209,10 @@ export function MindMapWorkspace({
       cancelAnimationFrame(animRafRef.current);
       animRafRef.current = null;
     }
+    if (cameraRafRef.current !== null) {
+      cancelAnimationFrame(cameraRafRef.current);
+      cameraRafRef.current = null;
+    }
     if (dragRafRef.current !== null) {
       cancelAnimationFrame(dragRafRef.current);
       dragRafRef.current = null;
@@ -1226,6 +1232,9 @@ export function MindMapWorkspace({
     return () => {
       if (animRafRef.current !== null) {
         cancelAnimationFrame(animRafRef.current);
+      }
+      if (cameraRafRef.current !== null) {
+        cancelAnimationFrame(cameraRafRef.current);
       }
     };
   }, []);
@@ -1405,7 +1414,119 @@ export function MindMapWorkspace({
     }
   }, []);
 
+  const applyCameraImmediate = (px: number, py: number, z: number) => {
+    panRef.current = {x: px, y: py};
+    zoomRef.current = z;
+    if (worldLayerRef.current) {
+      worldLayerRef.current.style.transform = `translate3d(${px}px, ${py}px, 0) scale(${z})`;
+    }
+    if (stageRef.current) {
+      const dotSize = Math.max(8, Math.round(24 * z));
+      stageRef.current.style.backgroundSize = `${dotSize}px ${dotSize}px`;
+      stageRef.current.style.backgroundPosition = `${Math.round(px)}px ${Math.round(py)}px`;
+    }
+  };
+
+  const cancelCameraAnim = (commitState = false) => {
+    if (cameraRafRef.current !== null) {
+      cancelAnimationFrame(cameraRafRef.current);
+      cameraRafRef.current = null;
+      if (commitState) {
+        setPan({x: Math.round(panRef.current.x), y: Math.round(panRef.current.y)});
+        setZoom(Number(zoomRef.current.toFixed(2)));
+      }
+    }
+  };
+
+  const animateCameraTo = (targetPanX: number, targetPanY: number, targetZoom: number) => {
+    cancelCameraAnim(false);
+
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) {
+      applyCameraImmediate(targetPanX, targetPanY, targetZoom);
+      setPan({x: targetPanX, y: targetPanY});
+      setZoom(targetZoom);
+      return;
+    }
+
+    const startZoom = Math.max(0.05, zoomRef.current);
+    const startPanX = panRef.current.x;
+    const startPanY = panRef.current.y;
+    const startCX = -startPanX / startZoom;
+    const startCY = -startPanY / startZoom;
+    const targetCX = -targetPanX / targetZoom;
+    const targetCY = -targetPanY / targetZoom;
+    const worldDist = Math.hypot(targetCX - startCX, targetCY - startCY);
+    const zoomRatio = Math.max(startZoom / targetZoom, targetZoom / startZoom);
+
+    // If already practically framed, glide smoothly without an unnecessary pull-back dip
+    const skipDip = worldDist < 40 && zoomRatio < 1.12;
+    const duration = skipDip ? 360 : Math.min(1150, Math.max(760, 680 + worldDist * 0.2));
+
+    const startLogZ = Math.log(startZoom);
+    const targetLogZ = Math.log(targetZoom);
+    const minEndZoom = Math.min(startZoom, targetZoom);
+    const dipRatio = Math.min(0.55, Math.max(0.24, worldDist / 1400));
+    const midZoom = skipDip ? minEndZoom : Math.max(0.08, minEndZoom * (1 - dipRatio));
+    const midLogZ = Math.log(midZoom);
+
+    const smoothstep01 = (v: number) => {
+      const x = Math.max(0, Math.min(1, v));
+      return x * x * (3 - 2 * x);
+    };
+    const easeInOutCubic = (v: number) => {
+      const x = Math.max(0, Math.min(1, v));
+      return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+    };
+
+    const startTime = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - startTime) / duration);
+      if (t >= 1) {
+        applyCameraImmediate(targetPanX, targetPanY, targetZoom);
+        setPan({x: targetPanX, y: targetPanY});
+        setZoom(targetZoom);
+        cameraRafRef.current = null;
+        return;
+      }
+
+      let cx: number;
+      let cy: number;
+      let z: number;
+
+      if (skipDip) {
+        const u = easeInOutCubic(t);
+        cx = startCX + (targetCX - startCX) * u;
+        cy = startCY + (targetCY - startCY) * u;
+        z = Math.exp(startLogZ + (targetLogZ - startLogZ) * u);
+      } else {
+        // 1) Pull back to midZoom, 2) glide across canvas while zoomed out, 3) zoom back into target
+        const panU = easeInOutCubic((t - 0.14) / 0.72);
+        cx = startCX + (targetCX - startCX) * panU;
+        cy = startCY + (targetCY - startCY) * panU;
+
+        let logZ: number;
+        if (t < 0.4) {
+          logZ = startLogZ + (midLogZ - startLogZ) * smoothstep01(t / 0.4);
+        } else if (t < 0.56) {
+          logZ = midLogZ;
+        } else {
+          logZ = midLogZ + (targetLogZ - midLogZ) * smoothstep01((t - 0.56) / 0.44);
+        }
+        z = Math.exp(logZ);
+      }
+
+      applyCameraImmediate(-cx * z, -cy * z, z);
+      cameraRafRef.current = requestAnimationFrame(step);
+    };
+
+    cameraRafRef.current = requestAnimationFrame(step);
+  };
+
   const startPan = (e: React.PointerEvent) => {
+    cancelCameraAnim(true);
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if ((e.target as HTMLElement).closest('[data-mm-interactive]')) return;
     setSelectedNodeId(null);
@@ -1428,13 +1549,54 @@ export function MindMapWorkspace({
 
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
+    cancelCameraAnim(true);
     const factor = e.deltaY < 0 ? 1.09 : 0.92;
-    setZoom((prev) => Math.max(0.4, Math.min(2.2, Number((prev * factor).toFixed(2)))));
+    setZoom((prev) => Math.max(0.1, Math.min(2.2, Number((prev * factor).toFixed(2)))));
   };
 
   const resetView = () => {
+    cancelCameraAnim(false);
+    applyCameraImmediate(0, 0, 1);
     setPan({x: 0, y: 0});
     setZoom(1);
+  };
+
+  const fitToNodes = () => {
+    const nodes = activeMap?.nodes ?? [];
+    if (nodes.length === 0) {
+      animateCameraTo(0, 0, 1);
+      return;
+    }
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const node of nodes) {
+      minX = Math.min(minX, node.x - NODE_HALF_W);
+      maxX = Math.max(maxX, node.x + NODE_HALF_W);
+      minY = Math.min(minY, node.y - NODE_HALF_H);
+      maxY = Math.max(maxY, node.y + NODE_HALF_H);
+    }
+
+    const contentW = Math.max(1, maxX - minX);
+    const contentH = Math.max(1, maxY - minY);
+    const padX = Math.max(56, Math.min(96, rect.width * 0.08));
+    const padY = Math.max(56, Math.min(96, rect.height * 0.08));
+    const availW = Math.max(120, rect.width - padX * 2);
+    const availH = Math.max(120, rect.height - padY * 2);
+
+    const rawZoom = Math.min(availW / contentW, availH / contentH);
+    const nextZoom = Math.max(0.1, Math.min(1.25, Number(rawZoom.toFixed(2))));
+
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+    const nextPanX = Math.round(-centerX * nextZoom);
+    const nextPanY = Math.round(-centerY * nextZoom);
+
+    animateCameraTo(nextPanX, nextPanY, nextZoom);
   };
 
   const nextNodePosition = () => {
@@ -1995,10 +2157,22 @@ export function MindMapWorkspace({
               )}
             </div>
 
+            <button
+              type="button"
+              onClick={fitToNodes}
+              disabled={activeMap.nodes.length === 0}
+              title="Fit all nodes in view (finds lost nodes)"
+              aria-label="Fit all nodes in view"
+              className="glass-btn px-2.5 py-1.5 text-xs font-medium disabled:opacity-45"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Fit</span>
+            </button>
+
             <div className="hidden items-center gap-0.5 rounded-full bg-zinc-900/[0.06] p-0.5 md:flex dark:bg-white/[0.08]">
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.15).toFixed(2))))}
+                onClick={() => setZoom((z) => Math.max(0.1, Number((z - 0.15).toFixed(2))))}
                 aria-label="Zoom out"
                 className="glass-icon-btn h-6 w-6"
               >
@@ -2084,7 +2258,7 @@ export function MindMapWorkspace({
         style={{
           backgroundImage:
             'radial-gradient(circle, rgba(120,130,150,0.28) 1px, transparent 1px)',
-          backgroundSize: `${Math.round(24 * zoom)}px ${Math.round(24 * zoom)}px`,
+          backgroundSize: `${Math.max(8, Math.round(24 * zoom))}px ${Math.max(8, Math.round(24 * zoom))}px`,
           backgroundPosition: `${Math.round(pan.x)}px ${Math.round(pan.y)}px`,
           touchAction: 'none',
         }}

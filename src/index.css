@@ -1311,6 +1311,55 @@ body {
   background-color: rgba(129, 140, 248, 0.18);
 }
 
+@keyframes map-event-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -42%) scale(0.72);
+  }
+  65% {
+    opacity: 1;
+    transform: translate(-50%, -52%) scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes map-event-ring {
+  0% {
+    opacity: 0.85;
+    transform: scale(0.8);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.8);
+  }
+}
+
+@keyframes map-event-card-in {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.animate-map-event-pop {
+  animation: map-event-pop 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-map-event-ring {
+  animation: map-event-ring 1.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-map-event-card {
+  animation: map-event-card-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

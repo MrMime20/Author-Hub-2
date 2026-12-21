@@ -735,27 +735,103 @@ function validateStoryMap(raw: unknown) {
     'camp',
     'danger',
     'star',
+    'swords',
+    'shield',
+    'crown',
+    'flag',
+    'scroll',
+    'compass',
+    'eye',
+    'moon',
+    'sun',
+    'lightning',
+    'waves',
+    'gem',
+    'book',
+    'tent',
+    'wheat',
+    'tower',
+    'coins',
+    'sparkles',
+    'heart',
+    'ghost',
+    'feather',
+    'leaf',
+    'bug',
+    'droplet',
+    'snowflake',
+    'globe',
+    'key',
+    'scale',
+    'crosshair',
   ]);
   const locations = Array.isArray(m.locations)
     ? m.locations
         .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === 'object'))
         .filter((l) => typeof l.id === 'string' && typeof l.name === 'string')
-        .map((l) => ({
-          id: l.id as string,
-          name: (l.name as string).trim().slice(0, 80) || 'Location',
-          kind: typeof l.kind === 'string' ? l.kind.trim().slice(0, 40) : '',
-          ...(typeof l.icon === 'string' && allowedPinIcons.has(l.icon as MapPinIcon)
-            ? {icon: l.icon as MapPinIcon}
-            : {}),
-          notes: typeof l.notes === 'string' ? l.notes.trim().slice(0, 1000) : '',
-          x: clampPct(l.x),
-          y: clampPct(l.y),
-          color: sanitizeColor(l.color),
-          linkedWorldEntryId:
-            typeof l.linkedWorldEntryId === 'string' && l.linkedWorldEntryId
-              ? l.linkedWorldEntryId
-              : undefined,
-        }))
+        .map((l) => {
+          const customImageUrl = sanitizeCoverUrl(l.customImageUrl);
+          return {
+            id: l.id as string,
+            name: (l.name as string).trim().slice(0, 80) || 'Location',
+            kind: typeof l.kind === 'string' ? l.kind.trim().slice(0, 40) : '',
+            ...(typeof l.icon === 'string' && allowedPinIcons.has(l.icon as MapPinIcon)
+              ? {icon: l.icon as MapPinIcon}
+              : {}),
+            ...(typeof l.customEmoji === 'string' && l.customEmoji.trim()
+              ? {customEmoji: l.customEmoji.trim().slice(0, 16)}
+              : {}),
+            ...(customImageUrl ? {customImageUrl} : {}),
+            notes: typeof l.notes === 'string' ? l.notes.trim().slice(0, 1000) : '',
+            x: clampPct(l.x),
+            y: clampPct(l.y),
+            color: sanitizeColor(l.color),
+            linkedWorldEntryId:
+              typeof l.linkedWorldEntryId === 'string' && l.linkedWorldEntryId
+                ? l.linkedWorldEntryId
+                : undefined,
+          };
+        })
+    : [];
+  const events: import('../types.ts').MapEvent[] = Array.isArray(m.events)
+    ? m.events
+        .filter((ev): ev is Record<string, unknown> => Boolean(ev && typeof ev === 'object'))
+        .filter((ev) => typeof ev.id === 'string' && typeof ev.title === 'string')
+        .map((ev) => {
+          const customImageUrl = sanitizeCoverUrl(ev.customImageUrl);
+          const year =
+            typeof ev.year === 'number' && Number.isFinite(ev.year) ? Math.round(ev.year) : 0;
+          const yearOffset =
+            typeof ev.yearOffset === 'number' && Number.isFinite(ev.yearOffset)
+              ? Math.max(0, Math.min(0.9999, ev.yearOffset))
+              : undefined;
+          return {
+            id: ev.id as string,
+            title: (ev.title as string).trim().slice(0, 100) || 'Map Event',
+            ...(typeof ev.kind === 'string' && ev.kind.trim()
+              ? {kind: ev.kind.trim().slice(0, 40)}
+              : {}),
+            year,
+            ...(yearOffset !== undefined && yearOffset > 0 ? {yearOffset} : {}),
+            x: clampPct(ev.x),
+            y: clampPct(ev.y),
+            color: sanitizeColor(ev.color),
+            ...(typeof ev.icon === 'string' && allowedPinIcons.has(ev.icon as MapPinIcon)
+              ? {icon: ev.icon as MapPinIcon}
+              : {}),
+            ...(typeof ev.customEmoji === 'string' && ev.customEmoji.trim()
+              ? {customEmoji: ev.customEmoji.trim().slice(0, 16)}
+              : {}),
+            ...(customImageUrl ? {customImageUrl} : {}),
+            ...(typeof ev.notes === 'string' && ev.notes.trim()
+              ? {notes: ev.notes.trim().slice(0, 1000)}
+              : {}),
+            ...(typeof ev.pauseOnEvent === 'boolean' ? {pauseOnEvent: ev.pauseOnEvent} : {}),
+            ...(typeof ev.linkedWorldEntryId === 'string' && ev.linkedWorldEntryId
+              ? {linkedWorldEntryId: ev.linkedWorldEntryId}
+              : {}),
+          };
+        })
     : [];
   const regions: MapRegion[] = Array.isArray(m.regions)
     ? m.regions
@@ -888,6 +964,7 @@ function validateStoryMap(raw: unknown) {
       ? {scaleUnit: m.scaleUnit as 'mi' | 'km'}
       : {}),
     locations,
+    ...(events.length > 0 ? {events} : {}),
     ...(regions.length > 0 ? {regions} : {}),
     tokens,
     paths,

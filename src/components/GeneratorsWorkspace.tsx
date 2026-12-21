@@ -2,6 +2,7 @@ import {useMemo, useState} from 'react';
 import {
   Bookmark,
   BookmarkCheck,
+  Bug,
   Check,
   Copy,
   Dices,
@@ -9,6 +10,7 @@ import {
   FilePlus2,
   Flame,
   Gem,
+  Leaf,
   Lock,
   MapPin,
   PawPrint,
@@ -18,6 +20,7 @@ import {
   Search,
   Shield,
   Sparkles,
+  Sprout,
   Trash2,
   Unlock,
   UserPlus,
@@ -26,14 +29,19 @@ import {
 } from 'lucide-react';
 import type {MarkovList, MarkovListCategory, WorldEntry, WorldEntryKind} from '../types.ts';
 import {
-  FAUNA_BIOMES,
   MATERIAL_CATEGORIES,
-  rollFauna,
+  NATURE_BIOMES,
+  NATURE_FIELD_LABELS,
+  NATURE_KINDS,
+  NATURE_RARITIES,
   rollMaterial,
+  rollNature,
   type FaunaBiome,
-  type GeneratedFauna,
   type GeneratedMaterial,
+  type GeneratedNatureEntry,
   type MaterialCategory,
+  type NatureKind,
+  type NatureRarity,
 } from '../utils/faunaMaterialData.ts';
 import {
   CHARACTER_SPARKS,
@@ -130,6 +138,18 @@ function detectIdeaCategory(text: string): {
   if (lower.startsWith('fauna:') || lower.startsWith('creature:')) {
     return {label: 'Fauna', kind: 'species'};
   }
+  if (lower.startsWith('flora:') || lower.startsWith('plant:')) {
+    return {label: 'Flora', kind: 'species'};
+  }
+  if (lower.startsWith('fungi:') || lower.startsWith('fungus:')) {
+    return {label: 'Fungi', kind: 'species'};
+  }
+  if (lower.startsWith('insects:') || lower.startsWith('insect:')) {
+    return {label: 'Insects', kind: 'species'};
+  }
+  if (lower.startsWith('nature:')) {
+    return {label: 'Nature', kind: 'species'};
+  }
   if (lower.startsWith('material:')) {
     return {label: 'Material', kind: 'material'};
   }
@@ -163,7 +183,7 @@ function parseSavedTitle(text: string): string {
   const colonIdx = text.indexOf(':');
   if (colonIdx > 0 && colonIdx <= 44) {
     const lead = text.slice(0, colonIdx).trim();
-    if (!/^(fauna|material|relic|scene|twist)$/i.test(lead)) return lead;
+    if (!/^(fauna|flora|fungi|insects|insect|nature|material|relic|scene|twist)$/i.test(lead)) return lead;
     const after = text.slice(colonIdx + 1).trim();
     const dash = after.indexOf(' — ');
     return (dash > 0 ? after.slice(0, dash) : after.slice(0, 42)).trim();
@@ -280,9 +300,13 @@ export function GeneratorsWorkspace({
     origin: pickRandom(RELIC_GENERATOR.origins),
   }));
 
-  // --- Fauna & Creatures State ---
-  const [faunaBiome, setFaunaBiome] = useState<FaunaBiome>('All');
-  const [faunaSpark, setFaunaSpark] = useState<GeneratedFauna>(() => rollFauna('All'));
+  // --- Nature Generator State (Fauna, Flora, Fungi, Insects) ---
+  const [natureKind, setNatureKind] = useState<NatureKind>('All');
+  const [natureBiome, setNatureBiome] = useState<FaunaBiome>('All');
+  const [natureRarity, setNatureRarity] = useState<NatureRarity>('All');
+  const [natureSpark, setNatureSpark] = useState<GeneratedNatureEntry>(() =>
+    rollNature('All', 'All', 'All')
+  );
 
   // --- Materials & Resources State ---
   const [materialCategory, setMaterialCategory] = useState<MaterialCategory>('All');
@@ -399,7 +423,7 @@ export function GeneratorsWorkspace({
             [
               {id: 'markov', label: 'Names'},
               {id: 'places', label: 'Places'},
-              {id: 'fauna', label: 'Fauna'},
+              {id: 'fauna', label: 'Nature'},
               {id: 'materials', label: 'Materials'},
               {id: 'scenes', label: 'Scenes'},
               {id: 'factions', label: 'Factions'},
@@ -835,203 +859,310 @@ export function GeneratorsWorkspace({
             </div>
           )}
 
-          {/* ===== FAUNA & CREATURES GENERATOR ===== */}
-          {tab === 'fauna' && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <PawPrint className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                  <h3
-                    className="text-xl font-semibold text-zinc-900 dark:text-zinc-50"
-                    style={{fontFamily: 'var(--font-display)'}}
-                  >
-                    {faunaSpark.name}
-                  </h3>
-                  <span className="rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300">
-                    {faunaSpark.biome}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const summary = `${faunaSpark.name} (${faunaSpark.biome} · ${faunaSpark.classification}). Habitat: ${faunaSpark.habitat}. Diet: ${faunaSpark.diet}. Adaptation: ${faunaSpark.adaptation}. Role: ${faunaSpark.role}. Threat: ${faunaSpark.threat}. Harvest/Use: ${faunaSpark.harvest}.`;
-                      handleCopy(summary, 'fauna-all');
-                    }}
-                    className="glass-btn px-3 py-1.5 text-xs font-medium"
-                  >
-                    {copiedKey === 'fauna-all' ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-                    Copy
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      toggleSaveIdea(
-                        `Fauna: ${faunaSpark.name} — ${faunaSpark.biome} ${faunaSpark.classification} · ${faunaSpark.adaptation}`
-                      )
+          {/* ===== NATURE GENERATOR (FAUNA, FLORA, FUNGI, INSECTS) ===== */}
+          {tab === 'fauna' && (() => {
+            const labels = NATURE_FIELD_LABELS[natureSpark.kind];
+            const kindStyle =
+              natureSpark.kind === 'Flora'
+                ? {
+                    Icon: Leaf,
+                    iconCls: 'text-green-600 dark:text-green-400',
+                    badgeCls: 'bg-green-500/12 text-green-700 dark:bg-green-400/15 dark:text-green-300',
+                    color: '#1f8a4c',
+                  }
+                : natureSpark.kind === 'Fungi'
+                  ? {
+                      Icon: Sprout,
+                      iconCls: 'text-purple-600 dark:text-purple-400',
+                      badgeCls: 'bg-purple-500/12 text-purple-700 dark:bg-purple-400/15 dark:text-purple-300',
+                      color: '#7c3aed',
                     }
-                    className="glass-btn px-3 py-1.5 text-xs font-medium"
-                  >
-                    <Bookmark className="h-3.5 w-3.5" />
-                    Save
-                  </button>
-                  {onCreateWorldEntryFromGenerator && (
+                  : natureSpark.kind === 'Insects'
+                    ? {
+                        Icon: Bug,
+                        iconCls: 'text-amber-600 dark:text-amber-400',
+                        badgeCls: 'bg-amber-500/14 text-amber-800 dark:bg-amber-400/18 dark:text-amber-300',
+                        color: '#d97706',
+                      }
+                    : {
+                        Icon: PawPrint,
+                        iconCls: 'text-emerald-600 dark:text-emerald-400',
+                        badgeCls: 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300',
+                        color: '#2e8b67',
+                      };
+            const KindIcon = kindStyle.Icon;
+
+            const rollRespectingLocks = (
+              nextKind: NatureKind = natureKind,
+              nextBiome: FaunaBiome = natureBiome,
+              nextRarity: NatureRarity = natureRarity
+            ) => {
+              const rolled = rollNature(nextKind, nextBiome, nextRarity);
+              setNatureSpark((prev) => ({
+                name: lockedFields['nature-name'] ? prev.name : rolled.name,
+                kind: nextKind === 'All' ? rolled.kind : nextKind,
+                biome: lockedFields['nature-habitat'] ? prev.biome : rolled.biome,
+                rarity: nextRarity === 'All' ? rolled.rarity : nextRarity,
+                classification: lockedFields['nature-classification']
+                  ? prev.classification
+                  : rolled.classification,
+                habitat: lockedFields['nature-habitat'] ? prev.habitat : rolled.habitat,
+                behavior: lockedFields['nature-behavior'] ? prev.behavior : rolled.behavior,
+                adaptation: lockedFields['nature-adaptation'] ? prev.adaptation : rolled.adaptation,
+                role: lockedFields['nature-role'] ? prev.role : rolled.role,
+                threat: lockedFields['nature-threat'] ? prev.threat : rolled.threat,
+                harvest: lockedFields['nature-harvest'] ? prev.harvest : rolled.harvest,
+              }));
+            };
+
+            return (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <KindIcon className={`h-4 w-4 ${kindStyle.iconCls}`} />
+                    <h3
+                      className="text-xl font-semibold text-zinc-900 dark:text-zinc-50"
+                      style={{fontFamily: 'var(--font-display)'}}
+                    >
+                      {natureSpark.name}
+                    </h3>
+                    <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${kindStyle.badgeCls}`}>
+                      {natureSpark.kind}
+                    </span>
+                    <span className="rounded-full bg-zinc-900/[0.07] px-2.5 py-0.5 text-[11px] font-semibold text-zinc-700 dark:bg-white/[0.12] dark:text-zinc-200">
+                      {natureSpark.biome}
+                    </span>
+                    <span className="rounded-full bg-sky-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-sky-700 dark:bg-sky-400/15 dark:text-sky-300">
+                      {natureSpark.rarity}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() =>
-                        onCreateWorldEntryFromGenerator({
-                          kind: 'species',
-                          name: faunaSpark.name,
-                          subtype: faunaSpark.classification,
-                          rarity: 'Uncommon',
-                          origin: `${faunaSpark.biome} — ${faunaSpark.habitat}`,
-                          summary: `${faunaSpark.diet}. ${faunaSpark.role}.`,
-                          properties: faunaSpark.adaptation,
-                          costOrDrawback: faunaSpark.threat,
-                          notes: `Harvest / Use: ${faunaSpark.harvest}`,
-                          tags: [faunaSpark.biome, 'Fauna', 'Generated'],
-                          color: '#2e8b67',
-                          pinned: false,
-                        })
-                      }
+                      onClick={() => {
+                        const summary = `${natureSpark.name} (${natureSpark.kind} · ${natureSpark.biome} · ${natureSpark.rarity}). ${labels.classification}: ${natureSpark.classification}. Habitat: ${natureSpark.habitat}. ${labels.behavior}: ${natureSpark.behavior}. Adaptation: ${natureSpark.adaptation}. Ecological Role: ${natureSpark.role}. ${labels.threat}: ${natureSpark.threat}. Harvest/Use: ${natureSpark.harvest}.`;
+                        handleCopy(summary, 'nature-all');
+                      }}
                       className="glass-btn px-3 py-1.5 text-xs font-medium"
                     >
-                      <Plus className="h-3.5 w-3.5" />
-                      World DB
+                      {copiedKey === 'nature-all' ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                      Copy
                     </button>
-                  )}
-                  {onCreateNoteFromGenerator && (
                     <button
                       type="button"
                       onClick={() =>
-                        onCreateNoteFromGenerator(
-                          faunaSpark.name,
-                          `<h2>${escapeHtmlBasic(faunaSpark.name)}</h2><p><em>${escapeHtmlBasic(faunaSpark.biome)} · ${escapeHtmlBasic(faunaSpark.classification)}</em></p><ul><li><strong>Habitat:</strong> ${escapeHtmlBasic(faunaSpark.habitat)}</li><li><strong>Diet:</strong> ${escapeHtmlBasic(faunaSpark.diet)}</li><li><strong>Adaptation:</strong> ${escapeHtmlBasic(faunaSpark.adaptation)}</li><li><strong>Ecological Role:</strong> ${escapeHtmlBasic(faunaSpark.role)}</li><li><strong>Threat:</strong> ${escapeHtmlBasic(faunaSpark.threat)}</li><li><strong>Harvest / Use:</strong> ${escapeHtmlBasic(faunaSpark.harvest)}</li></ul>`
+                        toggleSaveIdea(
+                          `${natureSpark.kind}: ${natureSpark.name} — ${natureSpark.biome} ${natureSpark.rarity} ${natureSpark.classification} · ${natureSpark.adaptation}`
                         )
                       }
                       className="glass-btn px-3 py-1.5 text-xs font-medium"
                     >
-                      <FilePlus2 className="h-3.5 w-3.5" />
-                      Note
+                      <Bookmark className="h-3.5 w-3.5" />
+                      Save
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const rolled = rollFauna(faunaBiome);
-                      setFaunaSpark((prev) => ({
-                        name: lockedFields['fauna-name'] ? prev.name : rolled.name,
-                        biome: lockedFields['fauna-habitat'] ? prev.biome : rolled.biome,
-                        classification: lockedFields['fauna-classification']
-                          ? prev.classification
-                          : rolled.classification,
-                        habitat: lockedFields['fauna-habitat'] ? prev.habitat : rolled.habitat,
-                        diet: lockedFields['fauna-diet'] ? prev.diet : rolled.diet,
-                        adaptation: lockedFields['fauna-adaptation']
-                          ? prev.adaptation
-                          : rolled.adaptation,
-                        role: lockedFields['fauna-role'] ? prev.role : rolled.role,
-                        threat: lockedFields['fauna-threat'] ? prev.threat : rolled.threat,
-                        harvest: lockedFields['fauna-harvest'] ? prev.harvest : rolled.harvest,
-                      }));
-                    }}
-                    className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
-                  >
-                    <Dices className="h-3.5 w-3.5" />
-                    Roll Fauna
-                  </button>
+                    {onCreateWorldEntryFromGenerator && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onCreateWorldEntryFromGenerator({
+                            kind: 'species',
+                            name: natureSpark.name,
+                            subtype: `${natureSpark.kind} · ${natureSpark.classification}`,
+                            rarity: natureSpark.rarity,
+                            origin: `${natureSpark.biome} — ${natureSpark.habitat}`,
+                            summary: `${natureSpark.behavior}. ${natureSpark.role}.`,
+                            properties: natureSpark.adaptation,
+                            costOrDrawback: natureSpark.threat,
+                            notes: `Harvest / Use: ${natureSpark.harvest}`,
+                            tags: [natureSpark.kind, natureSpark.biome, natureSpark.rarity, 'Generated'],
+                            color: kindStyle.color,
+                            pinned: false,
+                          })
+                        }
+                        className="glass-btn px-3 py-1.5 text-xs font-medium"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        World DB
+                      </button>
+                    )}
+                    {onCreateNoteFromGenerator && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onCreateNoteFromGenerator(
+                            natureSpark.name,
+                            `<h2>${escapeHtmlBasic(natureSpark.name)}</h2><p><em>${escapeHtmlBasic(natureSpark.kind)} · ${escapeHtmlBasic(natureSpark.biome)} · ${escapeHtmlBasic(natureSpark.rarity)}</em></p><ul><li><strong>${escapeHtmlBasic(labels.classification)}:</strong> ${escapeHtmlBasic(natureSpark.classification)}</li><li><strong>Habitat:</strong> ${escapeHtmlBasic(natureSpark.habitat)}</li><li><strong>${escapeHtmlBasic(labels.behavior)}:</strong> ${escapeHtmlBasic(natureSpark.behavior)}</li><li><strong>Adaptation:</strong> ${escapeHtmlBasic(natureSpark.adaptation)}</li><li><strong>Ecological Role:</strong> ${escapeHtmlBasic(natureSpark.role)}</li><li><strong>${escapeHtmlBasic(labels.threat)}:</strong> ${escapeHtmlBasic(natureSpark.threat)}</li><li><strong>Harvest / Use:</strong> ${escapeHtmlBasic(natureSpark.harvest)}</li></ul>`
+                          )
+                        }
+                        className="glass-btn px-3 py-1.5 text-xs font-medium"
+                      >
+                        <FilePlus2 className="h-3.5 w-3.5" />
+                        Note
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => rollRespectingLocks()}
+                      className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
+                    >
+                      <Dices className="h-3.5 w-3.5" />
+                      Roll {natureKind === 'All' ? 'Nature' : natureKind}
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              {/* Biome Filter Pills */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                {FAUNA_BIOMES.map((biome) => (
-                  <button
-                    key={biome}
-                    type="button"
-                    onClick={() => {
-                      setFaunaBiome(biome);
-                      const rolled = rollFauna(biome);
-                      setFaunaSpark(rolled);
-                    }}
-                    className={`rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors ${
-                      faunaBiome === biome
-                        ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
-                        : 'bg-zinc-900/[0.06] text-zinc-600 hover:bg-zinc-900/[0.1] dark:bg-white/[0.08] dark:text-zinc-300'
-                    }`}
-                  >
-                    {biome}
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {(
-                  [
-                    {key: 'classification', label: 'Classification'},
-                    {key: 'habitat', label: 'Habitat'},
-                    {key: 'diet', label: 'Diet & Behavior'},
-                    {key: 'adaptation', label: 'Distinctive Adaptation'},
-                    {key: 'role', label: 'Ecological Role'},
-                    {key: 'threat', label: 'Threat / Hazard'},
-                    {key: 'harvest', label: 'Harvest / Utility'},
-                  ] as const
-                ).map((item) => (
-                  <div
-                    key={item.key}
-                    className={`rounded-2xl border border-white/55 bg-white/64 p-4 dark:border-white/14 dark:bg-zinc-900/58 ${
-                      item.key === 'harvest' ? 'sm:col-span-2' : ''
-                    }`}
-                  >
-                    <div className="mb-1 flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
-                        {item.label}
-                      </span>
-                      <div className="flex gap-1">
+                {/* Filters: Kingdom, Biome, Rarity */}
+                <div className="space-y-2 rounded-2xl border border-white/50 bg-white/50 p-3 dark:border-white/12 dark:bg-zinc-900/45">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 w-14 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                      Type
+                    </span>
+                    {NATURE_KINDS.map((k) => {
+                      const active = natureKind === k;
+                      const PillIcon =
+                        k === 'Fauna'
+                          ? PawPrint
+                          : k === 'Flora'
+                            ? Leaf
+                            : k === 'Fungi'
+                              ? Sprout
+                              : k === 'Insects'
+                                ? Bug
+                                : Dices;
+                      return (
                         <button
+                          key={k}
                           type="button"
                           onClick={() => {
-                            const next = rollFauna(faunaBiome);
-                            setFaunaSpark((prev) => ({
-                              ...prev,
-                              [item.key]: next[item.key],
-                              ...(item.key === 'habitat' ? {biome: next.biome} : {}),
-                            }));
+                            setNatureKind(k);
+                            setNatureSpark(rollNature(k, natureBiome, natureRarity));
                           }}
-                          aria-label={`Reroll ${item.label}`}
-                          className="glass-icon-btn h-6 w-6"
+                          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors ${
+                            active
+                              ? 'bg-[#007AFF] text-white shadow-sm dark:bg-[#0A84FF]'
+                              : 'bg-zinc-900/[0.06] text-zinc-600 hover:bg-zinc-900/[0.1] dark:bg-white/[0.08] dark:text-zinc-300'
+                          }`}
                         >
-                          <RefreshCw className="h-3 w-3" />
+                          <PillIcon className="h-3 w-3" />
+                          {k}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => toggleLock(`fauna-${item.key}`)}
-                          title={lockedFields[`fauna-${item.key}`] ? 'Unlock trait' : 'Lock trait'}
-                          aria-label={`Lock ${item.label}`}
-                          className={`glass-icon-btn h-6 w-6 ${lockedFields[`fauna-${item.key}`] ? '!text-[#007AFF] dark:!text-[#5AC8FA]' : ''}`}
-                        >
-                          {lockedFields[`fauna-${item.key}`] ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            toggleSaveIdea(`Fauna: ${faunaSpark.name} (${item.label}) — ${faunaSpark[item.key]}`)
-                          }
-                          aria-label={`Save ${item.label}`}
-                          className="glass-icon-btn h-6 w-6"
-                        >
-                          <Bookmark className="h-3 w-3" />
-                        </button>
-                      </div>
-                    </div>
-                    <p className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-50">
-                      {faunaSpark[item.key]}
-                    </p>
+                      );
+                    })}
                   </div>
-                ))}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 w-14 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                      Biome
+                    </span>
+                    {NATURE_BIOMES.map((biome) => (
+                      <button
+                        key={biome}
+                        type="button"
+                        onClick={() => {
+                          setNatureBiome(biome);
+                          setNatureSpark(rollNature(natureKind, biome, natureRarity));
+                        }}
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                          natureBiome === biome
+                            ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
+                            : 'bg-zinc-900/[0.06] text-zinc-600 hover:bg-zinc-900/[0.1] dark:bg-white/[0.08] dark:text-zinc-300'
+                        }`}
+                      >
+                        {biome}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 w-14 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                      Rarity
+                    </span>
+                    {NATURE_RARITIES.map((rarity) => (
+                      <button
+                        key={rarity}
+                        type="button"
+                        onClick={() => {
+                          setNatureRarity(rarity);
+                          setNatureSpark(rollNature(natureKind, natureBiome, rarity));
+                        }}
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                          natureRarity === rarity
+                            ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-900'
+                            : 'bg-zinc-900/[0.06] text-zinc-600 hover:bg-zinc-900/[0.1] dark:bg-white/[0.08] dark:text-zinc-300'
+                        }`}
+                      >
+                        {rarity}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {(
+                    [
+                      {key: 'classification', label: labels.classification},
+                      {key: 'habitat', label: 'Habitat'},
+                      {key: 'behavior', label: labels.behavior},
+                      {key: 'adaptation', label: 'Distinctive Adaptation'},
+                      {key: 'role', label: 'Ecological Role'},
+                      {key: 'threat', label: labels.threat},
+                      {key: 'harvest', label: 'Harvest / Utility'},
+                    ] as const
+                  ).map((item) => (
+                    <div
+                      key={item.key}
+                      className={`rounded-2xl border border-white/55 bg-white/64 p-4 dark:border-white/14 dark:bg-zinc-900/58 ${
+                        item.key === 'harvest' ? 'sm:col-span-2' : ''
+                      }`}
+                    >
+                      <div className="mb-1 flex items-center justify-between">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                          {item.label}
+                        </span>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = rollNature(natureSpark.kind, natureBiome, natureRarity);
+                              setNatureSpark((prev) => ({
+                                ...prev,
+                                [item.key]: next[item.key],
+                                ...(item.key === 'habitat' ? {biome: next.biome} : {}),
+                              }));
+                            }}
+                            aria-label={`Reroll ${item.label}`}
+                            className="glass-icon-btn h-6 w-6"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleLock(`nature-${item.key}`)}
+                            title={lockedFields[`nature-${item.key}`] ? 'Unlock trait' : 'Lock trait'}
+                            aria-label={`Lock ${item.label}`}
+                            className={`glass-icon-btn h-6 w-6 ${lockedFields[`nature-${item.key}`] ? '!text-[#007AFF] dark:!text-[#5AC8FA]' : ''}`}
+                          >
+                            {lockedFields[`nature-${item.key}`] ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              toggleSaveIdea(`${natureSpark.kind}: ${natureSpark.name} (${item.label}) — ${natureSpark[item.key]}`)
+                            }
+                            aria-label={`Save ${item.label}`}
+                            className="glass-icon-btn h-6 w-6"
+                          >
+                            <Bookmark className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-sm leading-relaxed text-zinc-900 dark:text-zinc-50">
+                        {natureSpark[item.key]}
+                      </p>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* ===== MATERIALS & RESOURCES GENERATOR ===== */}
           {tab === 'materials' && (

@@ -3140,7 +3140,7 @@ export default function App() {
                           [
                             {id: 'markov', label: 'Names'},
                             {id: 'places', label: 'Places'},
-                            {id: 'fauna', label: 'Fauna & Creatures'},
+                            {id: 'fauna', label: 'Nature'},
                             {id: 'materials', label: 'Materials'},
                             {id: 'scenes', label: 'Scenes & Prompts'},
                             {id: 'factions', label: 'Factions & Guilds'},
@@ -4434,6 +4434,7 @@ export default function App() {
                     maps={activeMaps}
                     activeMapId={activeMap?.id ?? null}
                     characters={activeCharacters}
+                    timelines={activeTimelines}
                     worldEntries={activeWorldEntries}
                     onSelectMap={setActiveMapId}
                     onChangeMaps={handleChangeMaps}

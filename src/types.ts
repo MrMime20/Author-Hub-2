@@ -199,7 +199,36 @@ export type MapPinIcon =
   | 'temple'
   | 'camp'
   | 'danger'
-  | 'star';
+  | 'star'
+  | 'swords'
+  | 'shield'
+  | 'crown'
+  | 'flag'
+  | 'scroll'
+  | 'compass'
+  | 'eye'
+  | 'moon'
+  | 'sun'
+  | 'lightning'
+  | 'waves'
+  | 'gem'
+  | 'book'
+  | 'tent'
+  | 'wheat'
+  | 'tower'
+  | 'coins'
+  | 'sparkles'
+  | 'heart'
+  | 'ghost'
+  | 'feather'
+  | 'leaf'
+  | 'bug'
+  | 'droplet'
+  | 'snowflake'
+  | 'globe'
+  | 'key'
+  | 'scale'
+  | 'crosshair';
 
 export interface MapRegion {
   id: string;
@@ -216,10 +245,32 @@ export interface MapLocationPin {
   name: string;
   kind?: string;
   icon?: MapPinIcon;
+  customEmoji?: string;
+  customImageUrl?: string;
   notes?: string;
   x: number; // percentage 0..100
   y: number; // percentage 0..100
   color: string;
+  linkedWorldEntryId?: string;
+}
+
+export interface MapEvent {
+  id: string;
+  title: string;
+  kind?: string;
+  /** Signed integer world year (e.g. -400 to 300) */
+  year: number;
+  /** Optional intra-year offset [0..0.999] */
+  yearOffset?: number;
+  x: number; // percentage 0..100
+  y: number; // percentage 0..100
+  color: string;
+  icon?: MapPinIcon;
+  customEmoji?: string;
+  customImageUrl?: string;
+  notes?: string;
+  /** Whether playback should briefly pause on this event when pause-on-events is enabled */
+  pauseOnEvent?: boolean;
   linkedWorldEntryId?: string;
 }
 
@@ -279,6 +330,7 @@ export interface StoryMap {
   scaleWidth?: number;
   scaleUnit?: 'mi' | 'km';
   locations: MapLocationPin[];
+  events?: MapEvent[];
   regions?: MapRegion[];
   tokens: MapCharacterToken[];
   paths: MapJourneyPath[];

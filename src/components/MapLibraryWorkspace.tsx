@@ -1,22 +1,16 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
-  Anchor,
   ArrowLeft,
-  Building2,
   CalendarPlus,
-  Castle,
   Check,
   Crosshair,
   Download,
   ExternalLink,
-  Flame,
   GitFork,
-  Landmark,
   Link2,
   Map as MapIcon,
   MapPin,
   Minus,
-  Mountain,
   MousePointer2,
   Move,
   Pause,
@@ -27,11 +21,10 @@ import {
   Route,
   Ruler,
   Settings2,
-  Skull,
   Square,
-  Star,
+  Swords,
+  Timer,
   Trash2,
-  Trees,
   Undo2,
   Unlink2,
   Upload,
@@ -41,23 +34,27 @@ import {
 import type {
   CharacterProfile,
   MapCharacterToken,
+  MapEvent,
   MapJourneyPath,
   MapJourneyPoint,
   MapLocationPin,
   MapPinIcon,
   MapRegion,
   StoryMap,
+  Timeline,
   WorldEntry,
 } from '../types.ts';
 import {MAP_PRESETS, type MapPreset} from '../utils/imagePresets.ts';
 import {generateId} from '../utils/storage.ts';
 import {resizeWallpaperToDataUrl} from '../utils/wallpapers.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
+import {getPinIconComponent, MapSymbolPicker} from './MapSymbolPicker.tsx';
 
 interface MapLibraryWorkspaceProps {
   maps: StoryMap[];
   activeMapId: string | null;
   characters: CharacterProfile[];
+  timelines?: Timeline[];
   worldEntries?: WorldEntry[];
   onSelectMap: (id: string | null) => void;
   onChangeMaps: (next: StoryMap[]) => void;
@@ -74,24 +71,25 @@ interface MapLibraryWorkspaceProps {
   onNotice: (text: string, tone?: 'info' | 'error') => void;
 }
 
-type MapTool = 'select' | 'location' | 'token' | 'path' | 'region' | 'ruler';
+type MapTool = 'select' | 'location' | 'event' | 'token' | 'path' | 'region' | 'ruler';
 
-const PIN_ICON_OPTIONS: {id: MapPinIcon; label: string; Icon: typeof MapPin}[] = [
-  {id: 'pin', label: 'Pin', Icon: MapPin},
-  {id: 'city', label: 'City', Icon: Building2},
-  {id: 'castle', label: 'Castle', Icon: Castle},
-  {id: 'mountain', label: 'Peak', Icon: Mountain},
-  {id: 'forest', label: 'Woods', Icon: Trees},
-  {id: 'port', label: 'Port', Icon: Anchor},
-  {id: 'temple', label: 'Temple', Icon: Landmark},
-  {id: 'camp', label: 'Camp', Icon: Flame},
-  {id: 'danger', label: 'Danger', Icon: Skull},
-  {id: 'star', label: 'Star', Icon: Star},
+const EVENT_KINDS: {
+  label: string;
+  color: string;
+  icon: MapPinIcon;
+  emoji: string;
+}[] = [
+  {label: 'Battle', color: '#dc2626', icon: 'swords', emoji: '⚔️'},
+  {label: 'Treaty', color: '#0071e3', icon: 'scroll', emoji: '📜'},
+  {label: 'Disaster', color: '#ea580c', icon: 'lightning', emoji: '🔥'},
+  {label: 'Founding', color: '#2e6a50', icon: 'flag', emoji: '🏰'},
+  {label: 'Discovery', color: '#0891b2', icon: 'compass', emoji: '🧭'},
+  {label: 'Coronation', color: '#b8761b', icon: 'crown', emoji: '👑'},
+  {label: 'Death', color: '#475569', icon: 'danger', emoji: '💀'},
+  {label: 'Plague', color: '#65a30d', icon: 'bug', emoji: '☣️'},
+  {label: 'Ritual', color: '#7c4a9c', icon: 'sparkles', emoji: '✨'},
+  {label: 'Custom', color: '#c74b7b', icon: 'star', emoji: '⭐'},
 ];
-
-function getPinIconComponent(icon?: MapPinIcon): typeof MapPin {
-  return PIN_ICON_OPTIONS.find((o) => o.id === icon)?.Icon ?? MapPin;
-}
 
 const TRAVEL_PACES: {id: string; label: string; miPerDay: number}[] = [
   {id: 'walk', label: 'Walk (20 mi/d)', miPerDay: 20},
@@ -963,10 +961,23 @@ function computeJourneyFrameState(
   return results;
 }
 
+function parseYearFromDateLabel(label?: string): number | null {
+  if (!label) return null;
+  const trimmed = label.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/(-?\d{1,6})/);
+  if (!match) return null;
+  const num = Number(match[1]);
+  if (!Number.isFinite(num)) return null;
+  if (num > 0 && /\b(bc|bce|before)\b/i.test(trimmed)) return -Math.round(num);
+  return Math.round(num);
+}
+
 export function MapLibraryWorkspace({
   maps,
   activeMapId,
   characters,
+  timelines = [],
   worldEntries = [],
   onSelectMap,
   onChangeMaps,
@@ -978,6 +989,7 @@ export function MapLibraryWorkspace({
 }: MapLibraryWorkspaceProps) {
   const [tool, setTool] = useState<MapTool>('select');
   const [selectedLocId, setSelectedLocId] = useState<string | null>(null);
+  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
   const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
   const [selectedWaypointIdx, setSelectedWaypointIdx] = useState<number | null>(null);
@@ -987,6 +999,13 @@ export function MapLibraryWorkspace({
   const [pendingTokenCharId, setPendingTokenCharId] = useState<string>('');
   const [pendingLocColor, setPendingLocColor] = useState(COLOR_SWATCHES[0]);
   const [pendingLocKind, setPendingLocKind] = useState(LOCATION_KINDS[0]);
+  const [pendingLocMode, setPendingLocMode] = useState<'new' | 'world'>('new');
+  const [pendingLocWorldId, setPendingLocWorldId] = useState<string>('');
+  const [pendingEventKind, setPendingEventKind] = useState(EVENT_KINDS[0].label);
+  const [pendingEventColor, setPendingEventColor] = useState(EVENT_KINDS[0].color);
+  const [pendingEventYear, setPendingEventYear] = useState<string>('0');
+  const [pendingEventMode, setPendingEventMode] = useState<'new' | 'timeline'>('new');
+  const [pendingEventSourceKey, setPendingEventSourceKey] = useState<string>('');
   const [draftPoints, setDraftPoints] = useState<MapJourneyPoint[]>([]);
   const [draftBranchMeta, setDraftBranchMeta] = useState<{
     parentPathId: string;
@@ -1011,12 +1030,20 @@ export function MapLibraryWorkspace({
   const [renameDesc, setRenameDesc] = useState('');
   const [eraPopoverOpen, setEraPopoverOpen] = useState(false);
 
-  // Unified timeline scrubber playback across ALL paths
+  // Unified timeline scrubber playback across ALL paths & events
   const [simPlaying, setSimPlaying] = useState(false);
   const [simValue, setSimValue] = useState(0);
   const simValueRef = useRef(0);
   simValueRef.current = simValue;
   const [simSpeed, setSimSpeed] = useState<0.5 | 1 | 2 | 4>(1);
+  const [pauseOnEvents, setPauseOnEvents] = useState(true);
+  const pauseOnEventsRef = useRef(true);
+  pauseOnEventsRef.current = pauseOnEvents;
+  const [spotlightEventId, setSpotlightEventId] = useState<string | null>(null);
+  const [holdingForEvent, setHoldingForEvent] = useState(false);
+  const visitedEventIdsRef = useRef<Set<string>>(new Set());
+  const eventHoldUntilRef = useRef<number>(0);
+  const spotlightClearTimerRef = useRef<number | null>(null);
   const simRafRef = useRef<number | null>(null);
   const simLastTimeRef = useRef<number>(0);
 
@@ -1024,8 +1051,10 @@ export function MapLibraryWorkspace({
   const mapLayerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<
     | {kind: 'location'; id: string}
+    | {kind: 'event'; id: string}
     | {kind: 'token'; id: string}
     | {kind: 'waypoint'; pathId: string; pointIndex: number}
+    | {kind: 'regionVertex'; regionId: string; pointIndex: number}
     | {
         kind: 'wholePath';
         pathId: string;
@@ -1070,6 +1099,14 @@ export function MapLibraryWorkspace({
         }
       }
     }
+    for (const ev of activeMap.events ?? []) {
+      const t = ev.year + (ev.yearOffset ?? 0);
+      if (t < min) min = t;
+      if (t > max) max = t;
+      if ((ev.yearOffset ?? 0) > 0) hasSubYearOffset = true;
+      if (seenWholeYears.has(ev.year)) sharesWholeYear = true;
+      else seenWholeYears.add(ev.year);
+    }
     if (min !== Infinity && max !== -Infinity) {
       const span = max - min;
       const showSubYear = hasSubYearOffset || sharesWholeYear || span < 12;
@@ -1099,6 +1136,7 @@ export function MapLibraryWorkspace({
 
   useEffect(() => {
     setSelectedLocId(null);
+    setSelectedEventId(null);
     setSelectedTokenId(null);
     setSelectedPathId(null);
     setSelectedRegionId(null);
@@ -1112,6 +1150,10 @@ export function MapLibraryWorkspace({
     setZoom(1);
     setPan({x: 0, y: 0});
     setSimPlaying(false);
+    setSpotlightEventId(null);
+    setHoldingForEvent(false);
+    eventHoldUntilRef.current = 0;
+    visitedEventIdsRef.current.clear();
     setEraPopoverOpen(false);
   }, [activeMap?.id]);
 
@@ -1158,6 +1200,13 @@ export function MapLibraryWorkspace({
               loc.id === drag.id ? {...loc, x: pt.x, y: pt.y} : loc
             ),
           }));
+        } else if (drag.kind === 'event') {
+          updateMapRef.current((m) => ({
+            ...m,
+            events: (m.events ?? []).map((ev) =>
+              ev.id === drag.id ? {...ev, x: pt.x, y: pt.y} : ev
+            ),
+          }));
         } else if (drag.kind === 'token') {
           updateMapRef.current((m) => ({
             ...m,
@@ -1196,6 +1245,20 @@ export function MapLibraryWorkspace({
             );
             return {...m, paths: syncConnectedEndpoints(moved)};
           });
+        } else if (drag.kind === 'regionVertex') {
+          updateMapRef.current((m) => ({
+            ...m,
+            regions: (m.regions ?? []).map((r) =>
+              r.id === drag.regionId
+                ? {
+                    ...r,
+                    points: r.points.map((rp, idx) =>
+                      idx === drag.pointIndex ? {x: pt.x, y: pt.y} : rp
+                    ),
+                  }
+                : r
+            ),
+          }));
         }
         return;
       }
@@ -1233,28 +1296,79 @@ export function MapLibraryWorkspace({
     };
   }, [clientToPercent]);
 
-  // Smooth simultaneous playback loop across all paths
+  // Smooth simultaneous playback loop across all paths & timed map events
   useEffect(() => {
-    if (!simPlaying || !activeMap || activeMap.paths.length === 0) {
+    const hasPaths = Boolean(activeMap && activeMap.paths.length > 0);
+    const hasEvents = Boolean(activeMap && (activeMap.events ?? []).length > 0);
+    if (!simPlaying || !activeMap || (!hasPaths && !hasEvents)) {
       if (simRafRef.current !== null) {
         window.cancelAnimationFrame(simRafRef.current);
         simRafRef.current = null;
       }
+      eventHoldUntilRef.current = 0;
+      setHoldingForEvent(false);
       return;
     }
 
     simLastTimeRef.current = performance.now();
     const span = Math.max(1e-4, timeRange.max - timeRange.min);
     const baseDurationMs = 9000 / simSpeed;
+    const sortedEvents = [...(activeMap.events ?? [])]
+      .map((ev) => ({ev, t: ev.year + (ev.yearOffset ?? 0)}))
+      .sort((a, b) => a.t - b.t);
 
     const tick = (now: number) => {
+      if (eventHoldUntilRef.current > 0) {
+        if (now < eventHoldUntilRef.current) {
+          simLastTimeRef.current = now;
+          simRafRef.current = window.requestAnimationFrame(tick);
+          return;
+        }
+        eventHoldUntilRef.current = 0;
+        setHoldingForEvent(false);
+        setSpotlightEventId(null);
+        simLastTimeRef.current = now;
+      }
+
       const dt = now - simLastTimeRef.current;
       simLastTimeRef.current = now;
-      const next = simValueRef.current + (dt / baseDurationMs) * span;
+      const prev = simValueRef.current;
+      const next = prev + (dt / baseDurationMs) * span;
+
+      // Check if playback reaches or crosses an unvisited timed event
+      const crossed = sortedEvents.find(
+        ({ev, t}) =>
+          !visitedEventIdsRef.current.has(ev.id) &&
+          t >= prev - 1e-6 &&
+          t <= next
+      );
+      if (crossed) {
+        visitedEventIdsRef.current.add(crossed.ev.id);
+        simValueRef.current = crossed.t;
+        setSimValue(crossed.t);
+        setSpotlightEventId(crossed.ev.id);
+        if (spotlightClearTimerRef.current !== null) {
+          window.clearTimeout(spotlightClearTimerRef.current);
+          spotlightClearTimerRef.current = null;
+        }
+        if (pauseOnEventsRef.current && crossed.ev.pauseOnEvent !== false) {
+          eventHoldUntilRef.current = now + 1700;
+          setHoldingForEvent(true);
+        } else {
+          spotlightClearTimerRef.current = window.setTimeout(() => {
+            setSpotlightEventId((curr) => (curr === crossed.ev.id ? null : curr));
+            spotlightClearTimerRef.current = null;
+          }, 1700);
+        }
+        simRafRef.current = window.requestAnimationFrame(tick);
+        return;
+      }
+
       if (next >= timeRange.max) {
         simValueRef.current = timeRange.max;
         setSimValue(timeRange.max);
         setSimPlaying(false);
+        setHoldingForEvent(false);
         simRafRef.current = null;
         return;
       }
@@ -1268,6 +1382,10 @@ export function MapLibraryWorkspace({
       if (simRafRef.current !== null) {
         window.cancelAnimationFrame(simRafRef.current);
         simRafRef.current = null;
+      }
+      if (spotlightClearTimerRef.current !== null) {
+        window.clearTimeout(spotlightClearTimerRef.current);
+        spotlightClearTimerRef.current = null;
       }
     };
   }, [simPlaying, activeMap, timeRange.min, timeRange.max, simSpeed]);
@@ -1326,6 +1444,39 @@ export function MapLibraryWorkspace({
     if (!pt) return;
 
     if (tool === 'location') {
+      if (pendingLocMode === 'world') {
+        const entry =
+          worldEntries.find((w) => w.id === pendingLocWorldId) ??
+          worldEntries.find((w) => w.kind === 'place') ??
+          worldEntries[0];
+        if (!entry) {
+          onNotice('Add a place or entry in World DB first, or switch to New Pin.', 'error');
+          return;
+        }
+        const pin: MapLocationPin = {
+          id: generateId('loc'),
+          name: entry.name,
+          kind: entry.subtype || (entry.kind === 'place' ? 'Landmark' : entry.kind),
+          icon: entry.kind === 'place' ? 'city' : 'star',
+          x: pt.x,
+          y: pt.y,
+          color: entry.color || pendingLocColor,
+          notes: [entry.summary, entry.origin ? `Origin: ${entry.origin}` : '']
+            .filter(Boolean)
+            .join('\n'),
+          linkedWorldEntryId: entry.id,
+        };
+        updateMap((m) => ({...m, locations: [...m.locations, pin]}));
+        setSelectedLocId(pin.id);
+        setSelectedEventId(null);
+        setSelectedTokenId(null);
+        setSelectedPathId(null);
+        setSelectedWaypointIdx(null);
+        setTool('select');
+        onNotice(`Placed "${entry.name}" from World DB.`);
+        return;
+      }
+
       const pin: MapLocationPin = {
         id: generateId('loc'),
         name: `New ${pendingLocKind === 'Custom' ? 'Location' : pendingLocKind}`,
@@ -1337,10 +1488,98 @@ export function MapLibraryWorkspace({
       };
       updateMap((m) => ({...m, locations: [...m.locations, pin]}));
       setSelectedLocId(pin.id);
+      setSelectedEventId(null);
       setSelectedTokenId(null);
       setSelectedPathId(null);
       setSelectedWaypointIdx(null);
       setTool('select');
+      return;
+    }
+
+    if (tool === 'event') {
+      if (pendingEventMode === 'timeline') {
+        const allTlEvents = timelines.flatMap((tl) =>
+          tl.events.map((te) => ({tl, te, key: `${tl.id}:${te.id}`}))
+        );
+        const picked =
+          allTlEvents.find((x) => x.key === pendingEventSourceKey) ?? allTlEvents[0];
+        if (!picked) {
+          onNotice('Add an event on a Timeline first, or switch to New Event.', 'error');
+          return;
+        }
+        const parsedFromLabel = parseYearFromDateLabel(picked.te.dateLabel);
+        const parsedInput = Number(pendingEventYear);
+        const yr =
+          parsedFromLabel !== null && pendingEventYear === String(parsedFromLabel)
+            ? parsedFromLabel
+            : Number.isFinite(parsedInput)
+              ? Math.round(parsedInput)
+              : (parsedFromLabel ?? Math.round(simValue));
+        const lowerTitle = `${picked.te.title} ${picked.te.summary ?? ''}`.toLowerCase();
+        const inferredMeta =
+          /battle|war|siege|raid|ambush|clash/.test(lowerTitle)
+            ? EVENT_KINDS[0]
+            : /treaty|pact|truce|peace|alliance/.test(lowerTitle)
+              ? EVENT_KINDS[1]
+              : /fire|quake|storm|flood|burn|disaster|fall|ruin/.test(lowerTitle)
+                ? EVENT_KINDS[2]
+                : /found|built|establish|born/.test(lowerTitle)
+                  ? EVENT_KINDS[3]
+                  : /crown|king|queen|coronation|throne/.test(lowerTitle)
+                    ? EVENT_KINDS[5]
+                    : /death|died|murder|assass/.test(lowerTitle)
+                      ? EVENT_KINDS[6]
+                      : EVENT_KINDS[0];
+        const ev: MapEvent = {
+          id: generateId('mapev'),
+          title: picked.te.title,
+          kind: inferredMeta.label,
+          year: yr,
+          x: pt.x,
+          y: pt.y,
+          color: picked.te.color || inferredMeta.color,
+          icon: inferredMeta.icon,
+          customEmoji: inferredMeta.emoji,
+          notes: [picked.te.summary, picked.te.notes].filter(Boolean).join('\n'),
+          pauseOnEvent: true,
+        };
+        updateMap((m) => ({...m, events: [...(m.events ?? []), ev]}));
+        setSelectedEventId(ev.id);
+        setSelectedLocId(null);
+        setSelectedRegionId(null);
+        setSelectedTokenId(null);
+        setSelectedPathId(null);
+        setSelectedWaypointIdx(null);
+        setTool('select');
+        onNotice(`Placed "${ev.title}" from timeline "${picked.tl.name}".`);
+        return;
+      }
+
+      const meta = EVENT_KINDS.find((k) => k.label === pendingEventKind) ?? EVENT_KINDS[0];
+      const parsedYear = Number(pendingEventYear);
+      const yr = Number.isFinite(parsedYear) ? Math.round(parsedYear) : Math.round(simValue);
+      const ev: MapEvent = {
+        id: generateId('mapev'),
+        title: `New ${pendingEventKind === 'Custom' ? 'Event' : pendingEventKind}`,
+        kind: pendingEventKind,
+        year: yr,
+        x: pt.x,
+        y: pt.y,
+        color: pendingEventColor,
+        icon: meta.icon,
+        customEmoji: meta.emoji,
+        notes: '',
+        pauseOnEvent: true,
+      };
+      updateMap((m) => ({...m, events: [...(m.events ?? []), ev]}));
+      setSelectedEventId(ev.id);
+      setSelectedLocId(null);
+      setSelectedRegionId(null);
+      setSelectedTokenId(null);
+      setSelectedPathId(null);
+      setSelectedWaypointIdx(null);
+      setTool('select');
+      onNotice(`Added "${ev.title}" in year ${yr}. Customize its year, icon, or notes on the right.`);
       return;
     }
 
@@ -1359,6 +1598,7 @@ export function MapLibraryWorkspace({
       updateMap((m) => ({...m, tokens: [...m.tokens, token]}));
       setSelectedTokenId(token.id);
       setSelectedLocId(null);
+      setSelectedEventId(null);
       setSelectedPathId(null);
       setSelectedWaypointIdx(null);
       setTool('select');
@@ -1386,6 +1626,7 @@ export function MapLibraryWorkspace({
     }
 
     setSelectedLocId(null);
+    setSelectedEventId(null);
     setSelectedRegionId(null);
     setSelectedTokenId(null);
     setSelectedPathId(null);
@@ -1573,6 +1814,7 @@ export function MapLibraryWorkspace({
   };
 
   const selectedLoc = activeMap?.locations.find((l) => l.id === selectedLocId) ?? null;
+  const selectedEvent = (activeMap?.events ?? []).find((ev) => ev.id === selectedEventId) ?? null;
   const selectedRegion = activeMap?.regions?.find((r) => r.id === selectedRegionId) ?? null;
   const selectedToken = activeMap?.tokens.find((t) => t.id === selectedTokenId) ?? null;
   const selectedTokenChar = selectedToken ? characterMap.get(selectedToken.characterId) : undefined;
@@ -1843,6 +2085,7 @@ export function MapLibraryWorkspace({
               [
                 {id: 'select', label: 'Select', Icon: MousePointer2},
                 {id: 'location', label: 'Pin', Icon: MapPin},
+                {id: 'event', label: 'Event', Icon: Swords},
                 {id: 'token', label: 'Character', Icon: UserPlus},
                 {id: 'path', label: 'New Path', Icon: Route},
                 {id: 'region', label: 'Region', Icon: Pentagon},
@@ -1855,6 +2098,18 @@ export function MapLibraryWorkspace({
                 onClick={() => {
                   setTool(id);
                   setPickingReconnectForPathId(null);
+                  if (id === 'event' && timeRange.useYears) {
+                    setPendingEventYear(String(Math.round(simValue)));
+                  }
+                  if (id !== 'select') {
+                    setSelectedLocId(null);
+                    setSelectedEventId(null);
+                    setSelectedRegionId(null);
+                    setSelectedTokenId(null);
+                    setSelectedPathId(null);
+                    setSelectedWaypointIdx(null);
+                    setMoveWholePath(false);
+                  }
                   if (id !== 'path') {
                     setDraftPoints([]);
                     setDraftBranchMeta(null);
@@ -2061,34 +2316,233 @@ export function MapLibraryWorkspace({
         </div>
 
         {/* Minimal Context Strip */}
-        {tool === 'location' && (
-          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
-            <span>Tap map to drop pin:</span>
-            <select
-              value={pendingLocKind}
-              onChange={(e) => setPendingLocKind(e.target.value)}
-              className="glass-input cursor-pointer px-2 py-1 text-xs outline-none"
-            >
-              {LOCATION_KINDS.map((k) => (
-                <option key={k} value={k} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
-                  {k}
-                </option>
-              ))}
-            </select>
-            <div className="flex items-center gap-1">
-              {COLOR_SWATCHES.map((swatch) => (
+        {tool === 'location' && (() => {
+          const placeEntries = worldEntries.filter((w) => w.kind === 'place');
+          const otherEntries = worldEntries.filter((w) => w.kind !== 'place');
+          const activeWorldId =
+            pendingLocWorldId || placeEntries[0]?.id || otherEntries[0]?.id || '';
+          return (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
+              <div className="flex items-center gap-0.5 rounded-lg bg-zinc-900/[0.06] p-0.5 dark:bg-white/[0.08]">
                 <button
-                  key={swatch}
                   type="button"
-                  onClick={() => setPendingLocColor(swatch)}
-                  aria-label={`Pin color ${swatch}`}
-                  className={`h-5 w-5 rounded-full ${pendingLocColor === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
-                  style={{backgroundColor: swatch}}
-                />
-              ))}
+                  onClick={() => setPendingLocMode('new')}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                    pendingLocMode === 'new'
+                      ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
+                      : 'text-zinc-600 dark:text-zinc-300'
+                  }`}
+                >
+                  New Pin
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingLocMode('world');
+                    if (!pendingLocWorldId && (placeEntries[0] || otherEntries[0])) {
+                      setPendingLocWorldId((placeEntries[0] ?? otherEntries[0]).id);
+                    }
+                  }}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                    pendingLocMode === 'world'
+                      ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
+                      : 'text-zinc-600 dark:text-zinc-300'
+                  }`}
+                >
+                  From World DB{worldEntries.length > 0 ? ` (${worldEntries.length})` : ''}
+                </button>
+              </div>
+
+              {pendingLocMode === 'new' ? (
+                <>
+                  <span>Tap map to drop:</span>
+                  <select
+                    value={pendingLocKind}
+                    onChange={(e) => setPendingLocKind(e.target.value)}
+                    className="glass-input cursor-pointer px-2 py-1 text-xs outline-none"
+                  >
+                    {LOCATION_KINDS.map((k) => (
+                      <option key={k} value={k} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                        {k}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex items-center gap-1">
+                    {COLOR_SWATCHES.map((swatch) => (
+                      <button
+                        key={swatch}
+                        type="button"
+                        onClick={() => setPendingLocColor(swatch)}
+                        aria-label={`Pin color ${swatch}`}
+                        className={`h-5 w-5 rounded-full ${pendingLocColor === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
+                        style={{backgroundColor: swatch}}
+                      />
+                    ))}
+                  </div>
+                </>
+              ) : worldEntries.length > 0 ? (
+                <>
+                  <span>Tap map to place:</span>
+                  <select
+                    value={activeWorldId}
+                    onChange={(e) => setPendingLocWorldId(e.target.value)}
+                    className="glass-input max-w-[260px] cursor-pointer px-2.5 py-1 text-xs outline-none"
+                  >
+                    {placeEntries.length > 0 && (
+                      <optgroup label="Places">
+                        {placeEntries.map((w) => (
+                          <option key={w.id} value={w.id} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                            {w.name}{w.subtype ? ` · ${w.subtype}` : ''}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {otherEntries.length > 0 && (
+                      <optgroup label="Other World Entries">
+                        {otherEntries.map((w) => (
+                          <option key={w.id} value={w.id} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                            {w.name} ({w.kind})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </>
+              ) : (
+                <span className="text-amber-600 dark:text-amber-400">
+                  Add a place in World DB first to insert it here.
+                </span>
+              )}
             </div>
-          </div>
-        )}
+          );
+        })()}
+
+        {tool === 'event' && (() => {
+          const totalTlEvents = timelines.reduce((sum, tl) => sum + tl.events.length, 0);
+          const allTlEvents = timelines.flatMap((tl) =>
+            tl.events.map((te) => ({tl, te, key: `${tl.id}:${te.id}`}))
+          );
+          const activeSourceKey = pendingEventSourceKey || allTlEvents[0]?.key || '';
+          return (
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
+              <div className="flex items-center gap-0.5 rounded-lg bg-zinc-900/[0.06] p-0.5 dark:bg-white/[0.08]">
+                <button
+                  type="button"
+                  onClick={() => setPendingEventMode('new')}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                    pendingEventMode === 'new'
+                      ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
+                      : 'text-zinc-600 dark:text-zinc-300'
+                  }`}
+                >
+                  New Event
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingEventMode('timeline');
+                    if (allTlEvents[0] && !pendingEventSourceKey) {
+                      const first = allTlEvents[0];
+                      setPendingEventSourceKey(first.key);
+                      const parsed = parseYearFromDateLabel(first.te.dateLabel);
+                      if (parsed !== null) setPendingEventYear(String(parsed));
+                    }
+                  }}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${
+                    pendingEventMode === 'timeline'
+                      ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
+                      : 'text-zinc-600 dark:text-zinc-300'
+                  }`}
+                >
+                  From Timeline{totalTlEvents > 0 ? ` (${totalTlEvents})` : ''}
+                </button>
+              </div>
+
+              {pendingEventMode === 'new' ? (
+                <>
+                  <span>Tap map:</span>
+                  <select
+                    value={pendingEventKind}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setPendingEventKind(next);
+                      const meta = EVENT_KINDS.find((k) => k.label === next);
+                      if (meta) setPendingEventColor(meta.color);
+                    }}
+                    className="glass-input cursor-pointer px-2 py-1 text-xs outline-none"
+                  >
+                    {EVENT_KINDS.map((k) => (
+                      <option key={k.label} value={k.label} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                        {k.emoji} {k.label}
+                      </option>
+                    ))}
+                  </select>
+                  <label className="flex items-center gap-1">
+                    <span className="text-[11px] text-zinc-500">Year</span>
+                    <input
+                      type="number"
+                      value={pendingEventYear}
+                      onChange={(e) => setPendingEventYear(e.target.value)}
+                      className="glass-input w-20 px-2 py-1 text-xs tabular-nums outline-none"
+                    />
+                  </label>
+                  <div className="flex items-center gap-1">
+                    {COLOR_SWATCHES.map((swatch) => (
+                      <button
+                        key={swatch}
+                        type="button"
+                        onClick={() => setPendingEventColor(swatch)}
+                        aria-label={`Event color ${swatch}`}
+                        className={`h-5 w-5 rounded-full ${pendingEventColor === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
+                        style={{backgroundColor: swatch}}
+                      />
+                    ))}
+                  </div>
+                </>
+              ) : totalTlEvents > 0 ? (
+                <>
+                  <span>Tap map to place:</span>
+                  <select
+                    value={activeSourceKey}
+                    onChange={(e) => {
+                      const key = e.target.value;
+                      setPendingEventSourceKey(key);
+                      const found = allTlEvents.find((x) => x.key === key);
+                      const parsed = parseYearFromDateLabel(found?.te.dateLabel);
+                      if (parsed !== null) setPendingEventYear(String(parsed));
+                    }}
+                    className="glass-input max-w-[260px] cursor-pointer px-2.5 py-1 text-xs outline-none"
+                  >
+                    {timelines
+                      .filter((tl) => tl.events.length > 0)
+                      .map((tl) => (
+                        <optgroup key={tl.id} label={tl.name}>
+                          {tl.events.map((te) => (
+                            <option key={`${tl.id}:${te.id}`} value={`${tl.id}:${te.id}`} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                              {te.title}{te.dateLabel ? ` · ${te.dateLabel}` : ''}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                  </select>
+                  <label className="flex items-center gap-1">
+                    <span className="text-[11px] text-zinc-500">Year</span>
+                    <input
+                      type="number"
+                      value={pendingEventYear}
+                      onChange={(e) => setPendingEventYear(e.target.value)}
+                      className="glass-input w-20 px-2 py-1 text-xs tabular-nums outline-none"
+                    />
+                  </label>
+                </>
+              ) : (
+                <span className="text-amber-600 dark:text-amber-400">
+                  Add an event in the Timeline tab first to place it here.
+                </span>
+              )}
+            </div>
+          );
+        })()}
 
         {tool === 'token' && (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
@@ -2367,9 +2821,14 @@ export function MapLibraryWorkspace({
               (activeMap.regions ?? []).map((reg) => {
                 if (reg.points.length < 3) return null;
                 const isSel = selectedRegionId === reg.id;
+                const canSelect = tool === 'select' && !pickingReconnectForPathId;
                 const ptsAttr = reg.points.map((p) => `${p.x},${p.y}`).join(' ');
                 return (
-                  <g key={reg.id} data-map-interactive className="pointer-events-auto cursor-pointer">
+                  <g
+                    key={reg.id}
+                    data-map-interactive={canSelect ? '' : undefined}
+                    className={canSelect ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'}
+                  >
                     <polygon
                       points={ptsAttr}
                       fill={reg.color}
@@ -2378,6 +2837,7 @@ export function MapLibraryWorkspace({
                       strokeWidth={isSel ? 0.85 : 0.45}
                       strokeDasharray={isSel ? undefined : '1.4 0.9'}
                       onClick={(e) => {
+                        if (!canSelect) return;
                         e.stopPropagation();
                         setSelectedRegionId(reg.id);
                         setSelectedLocId(null);
@@ -2442,8 +2902,13 @@ export function MapLibraryWorkspace({
               if (path.points.length < 2) return null;
               const pointsAttr = path.points.map((p) => `${p.x},${p.y}`).join(' ');
               const isSel = selectedPathId === path.id;
+              const canSelect = tool === 'select' && !pickingReconnectForPathId;
               return (
-                <g key={path.id} className="pointer-events-auto cursor-pointer" data-map-interactive>
+                <g
+                  key={path.id}
+                  className={canSelect ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'}
+                  data-map-interactive={canSelect ? '' : undefined}
+                >
                   <polyline
                     points={pointsAttr}
                     fill="none"
@@ -2452,7 +2917,7 @@ export function MapLibraryWorkspace({
                     strokeLinecap="round"
                     strokeLinejoin="round"
                     onPointerDown={(e) => {
-                      if (tool !== 'select' || !moveWholePath || !isSel) return;
+                      if (!canSelect || !moveWholePath || !isSel) return;
                       e.stopPropagation();
                       const pt = clientToPercent(e.clientX, e.clientY);
                       if (!pt) return;
@@ -2466,11 +2931,13 @@ export function MapLibraryWorkspace({
                       document.body.style.cursor = 'grabbing';
                     }}
                     onClick={(e) => {
+                      if (!canSelect) return;
                       e.stopPropagation();
                       if (suppressMapClickRef.current) return;
                       setSelectedPathId(path.id);
                       setSelectedWaypointIdx(null);
                       setSelectedLocId(null);
+                      setSelectedRegionId(null);
                       setSelectedTokenId(null);
                     }}
                   />
@@ -2539,7 +3006,7 @@ export function MapLibraryWorkspace({
           )}
 
           {/* Clickable snap targets while drawing a branch or picking a reconnect stop */}
-          {(pickingReconnectForPathId || (tool === 'path' && draftPoints.length >= 1)) &&
+          {(pickingReconnectForPathId || (tool === 'path' && Boolean(draftBranchMeta) && draftPoints.length >= 1)) &&
             activeMap.paths.map((path) => {
               if (pickingReconnectForPathId && path.id === pickingReconnectForPathId) return null;
               return path.points.map((wp, idx) => {
@@ -2694,18 +3161,104 @@ export function MapLibraryWorkspace({
             </>
           )}
 
+          {/* Editable Vertex Handles & Midpoint Inserts for Selected Region */}
+          {showRegions && selectedRegion && tool === 'select' && !pickingReconnectForPathId && (
+            <>
+              {selectedRegion.points.map((pt, idx) => {
+                const next = selectedRegion.points[(idx + 1) % selectedRegion.points.length];
+                return (
+                  <button
+                    key={`reg-mid-${idx}`}
+                    type="button"
+                    data-map-interactive
+                    title="Insert corner here"
+                    aria-label="Insert region corner"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const mid = {
+                        x: Number(((pt.x + next.x) / 2).toFixed(2)),
+                        y: Number(((pt.y + next.y) / 2).toFixed(2)),
+                      };
+                      updateMap((m) => ({
+                        ...m,
+                        regions: (m.regions ?? []).map((r) => {
+                          if (r.id !== selectedRegion.id) return r;
+                          const nextPts = [...r.points];
+                          nextPts.splice(idx + 1, 0, mid);
+                          return {...r, points: nextPts};
+                        }),
+                      }));
+                    }}
+                    style={{
+                      left: `${(pt.x + next.x) / 2}%`,
+                      top: `${(pt.y + next.y) / 2}%`,
+                    }}
+                    className="absolute z-10 flex h-4 w-4 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/90 bg-zinc-900/65 text-white opacity-70 shadow transition hover:scale-125 hover:bg-[#007AFF] hover:opacity-100"
+                  >
+                    <Plus className="h-2.5 w-2.5" />
+                  </button>
+                );
+              })}
+              {selectedRegion.points.map((pt, idx) => (
+                <button
+                  key={`reg-vtx-${idx}`}
+                  type="button"
+                  data-map-interactive
+                  title="Drag to reshape corner · Double-click to remove"
+                  aria-label={`Region corner ${idx + 1}`}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    dragRef.current = {
+                      kind: 'regionVertex',
+                      regionId: selectedRegion.id,
+                      pointIndex: idx,
+                    };
+                    document.body.style.userSelect = 'none';
+                    document.body.style.cursor = 'grabbing';
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (selectedRegion.points.length <= 3) {
+                      onNotice('A region needs at least 3 corners.', 'error');
+                      return;
+                    }
+                    updateMap((m) => ({
+                      ...m,
+                      regions: (m.regions ?? []).map((r) =>
+                        r.id === selectedRegion.id
+                          ? {...r, points: r.points.filter((_, i) => i !== idx)}
+                          : r
+                      ),
+                    }));
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    left: `${pt.x}%`,
+                    top: `${pt.y}%`,
+                    touchAction: 'none',
+                    borderColor: selectedRegion.color,
+                  }}
+                  className="absolute z-20 h-4 w-4 -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-full border-[2.5px] bg-white shadow-[0_2px_8px_rgba(0,0,0,0.45)] transition-transform hover:scale-125 active:cursor-grabbing"
+                />
+              ))}
+            </>
+          )}
+
           {/* Region Centroid Labels */}
           {showRegions &&
             (activeMap.regions ?? []).map((reg) => {
               if (reg.points.length < 3) return null;
               const cx = reg.points.reduce((acc, p) => acc + p.x, 0) / reg.points.length;
               const cy = reg.points.reduce((acc, p) => acc + p.y, 0) / reg.points.length;
+              const canSelect = tool === 'select' && !pickingReconnectForPathId;
               return (
                 <button
                   key={`reglbl-${reg.id}`}
                   type="button"
-                  data-map-interactive
+                  data-map-interactive={canSelect ? '' : undefined}
                   onClick={(e) => {
+                    if (!canSelect) return;
                     e.stopPropagation();
                     setSelectedRegionId(reg.id);
                     setSelectedLocId(null);
@@ -2713,7 +3266,9 @@ export function MapLibraryWorkspace({
                     setSelectedPathId(null);
                   }}
                   style={{left: `${cx}%`, top: `${cy}%`}}
-                  className="absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-full bg-zinc-950/55 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white/95 shadow backdrop-blur-sm transition hover:bg-zinc-950/80"
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-full bg-zinc-950/55 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white/95 shadow backdrop-blur-sm transition ${
+                    canSelect ? 'pointer-events-auto hover:bg-zinc-950/80' : 'pointer-events-none opacity-80'
+                  }`}
                 >
                   {reg.name}
                 </button>
@@ -2725,25 +3280,29 @@ export function MapLibraryWorkspace({
             const isSel = selectedLocId === loc.id;
             const PinGlyph = getPinIconComponent(loc.icon);
             const hasCustomIcon = Boolean(loc.icon && loc.icon !== 'pin');
+            const canSelect = tool === 'select' && !pickingReconnectForPathId;
             return (
               <button
                 key={loc.id}
                 type="button"
-                data-map-interactive
+                data-map-interactive={canSelect ? '' : undefined}
                 onPointerDown={(e) => {
-                  if (tool !== 'select') return;
+                  if (!canSelect) return;
                   e.stopPropagation();
                   e.preventDefault();
                   dragRef.current = {kind: 'location', id: loc.id};
                   setSelectedLocId(loc.id);
+                  setSelectedEventId(null);
                   setSelectedRegionId(null);
                   setSelectedTokenId(null);
                   setSelectedPathId(null);
                   setSelectedWaypointIdx(null);
                 }}
                 onClick={(e) => {
+                  if (!canSelect) return;
                   e.stopPropagation();
                   setSelectedLocId(loc.id);
+                  setSelectedEventId(null);
                   setSelectedRegionId(null);
                   setSelectedTokenId(null);
                   setSelectedPathId(null);
@@ -2752,10 +3311,27 @@ export function MapLibraryWorkspace({
                 title={`${loc.name}${loc.kind ? ` (${loc.kind})` : ''}`}
                 style={{left: `${loc.x}%`, top: `${loc.y}%`, touchAction: 'none'}}
                 className={`group absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center ${
-                  tool === 'select' ? 'cursor-grab active:cursor-grabbing' : ''
+                  canSelect ? 'pointer-events-auto cursor-grab active:cursor-grabbing' : 'pointer-events-none opacity-90'
                 }`}
               >
-                {hasCustomIcon ? (
+                {loc.customImageUrl ? (
+                  <img
+                    src={loc.customImageUrl}
+                    alt={loc.name}
+                    className={`h-7 w-7 rounded-full border-2 border-white object-cover shadow-[0_2px_10px_rgba(0,0,0,0.5)] transition-transform ${
+                      isSel ? 'scale-125 ring-2 ring-white/80' : 'group-hover:scale-110'
+                    }`}
+                  />
+                ) : loc.customEmoji ? (
+                  <span
+                    className={`flex h-7 w-7 items-center justify-center rounded-full border-2 border-white text-sm leading-none shadow-[0_2px_10px_rgba(0,0,0,0.48)] transition-transform ${
+                      isSel ? 'scale-125 ring-2 ring-white/80' : 'group-hover:scale-110'
+                    }`}
+                    style={{backgroundColor: loc.color}}
+                  >
+                    {loc.customEmoji}
+                  </span>
+                ) : hasCustomIcon ? (
                   <span
                     className={`flex h-6 w-6 items-center justify-center rounded-full border-2 border-white text-white shadow-[0_2px_10px_rgba(0,0,0,0.48)] transition-transform ${
                       isSel ? 'scale-125 ring-2 ring-white/80' : 'group-hover:scale-110'
@@ -2779,29 +3355,173 @@ export function MapLibraryWorkspace({
             );
           })}
 
+          {/* Timed Map Events (Battles, Treaties, Disasters, etc.) */}
+          {(activeMap.events ?? []).map((ev) => {
+            const evTime = ev.year + (ev.yearOffset ?? 0);
+            const atTimelineStart = !simPlaying && simValue <= timeRange.min + 1e-6;
+            const isSpotlight = spotlightEventId === ev.id;
+            const isNearScrub =
+              !atTimelineStart && Math.abs(evTime - simValue) <= Math.max(0.01, (timeRange.max - timeRange.min) * 0.012);
+            const isFuture = !atTimelineStart && evTime > simValue + 1e-6;
+            if (isFuture && selectedEventId !== ev.id) return null;
+
+            const isSel = selectedEventId === ev.id;
+            const showCard = isSpotlight || (isNearScrub && !simPlaying);
+            const EvGlyph = getPinIconComponent(ev.icon ?? 'swords');
+            const canSelect = tool === 'select' && !pickingReconnectForPathId;
+            const yearLabel = formatWorldYear(
+              evTime,
+              activeMap.eraBeforeLabel,
+              activeMap.eraAfterLabel,
+              timeRange.showSubYear || (ev.yearOffset ?? 0) > 0,
+              {
+                mode: activeMap.subYearFormat ?? 'percent',
+                divisions: activeMap.subYearDivisions,
+                labels: activeMap.subYearLabels,
+              }
+            );
+
+            return (
+              <div
+                key={ev.id}
+                style={{left: `${ev.x}%`, top: `${ev.y}%`}}
+                className={`absolute -translate-x-1/2 -translate-y-1/2 transition-opacity duration-300 ${
+                  isSpotlight || showCard ? 'z-40' : isSel ? 'z-30' : 'z-20'
+                } ${showCard ? 'animate-map-event-pop' : ''}`}
+              >
+                {showCard && (
+                  <span
+                    className="animate-map-event-ring pointer-events-none absolute inset-0 rounded-full"
+                    style={{border: `2.5px solid ${ev.color}`}}
+                  />
+                )}
+                <button
+                  type="button"
+                  data-map-interactive={canSelect ? '' : undefined}
+                  onPointerDown={(e) => {
+                    if (!canSelect) return;
+                    e.stopPropagation();
+                    e.preventDefault();
+                    dragRef.current = {kind: 'event', id: ev.id};
+                    setSelectedEventId(ev.id);
+                    setSelectedLocId(null);
+                    setSelectedRegionId(null);
+                    setSelectedTokenId(null);
+                    setSelectedPathId(null);
+                    setSelectedWaypointIdx(null);
+                  }}
+                  onClick={(e) => {
+                    if (!canSelect) return;
+                    e.stopPropagation();
+                    setSelectedEventId(ev.id);
+                    setSelectedLocId(null);
+                    setSelectedRegionId(null);
+                    setSelectedTokenId(null);
+                    setSelectedPathId(null);
+                    setSelectedWaypointIdx(null);
+                  }}
+                  title={`${ev.title} (${yearLabel})`}
+                  style={{touchAction: 'none'}}
+                  className={`group relative flex flex-col items-center ${
+                    canSelect ? 'pointer-events-auto cursor-grab active:cursor-grabbing' : 'pointer-events-none'
+                  } ${!atTimelineStart && !showCard && !isSel ? 'opacity-75 hover:opacity-100' : 'opacity-100'}`}
+                >
+                  {ev.customImageUrl ? (
+                    <img
+                      src={ev.customImageUrl}
+                      alt={ev.title}
+                      className={`rounded-lg border-2 border-white object-cover shadow-[0_3px_14px_rgba(0,0,0,0.5)] transition-transform ${
+                        showCard ? 'h-9 w-9 scale-110' : isSel ? 'h-8 w-8 scale-115 ring-2 ring-white/85' : 'h-7 w-7 group-hover:scale-110'
+                      }`}
+                    />
+                  ) : ev.customEmoji ? (
+                    <span
+                      className={`flex items-center justify-center rounded-lg border-2 border-white leading-none shadow-[0_3px_14px_rgba(0,0,0,0.48)] transition-transform ${
+                        showCard ? 'h-9 w-9 text-lg scale-110' : isSel ? 'h-8 w-8 text-base scale-115 ring-2 ring-white/85' : 'h-7 w-7 text-sm group-hover:scale-110'
+                      }`}
+                      style={{backgroundColor: ev.color}}
+                    >
+                      {ev.customEmoji}
+                    </span>
+                  ) : (
+                    <span
+                      className={`flex items-center justify-center rounded-lg border-2 border-white text-white shadow-[0_3px_14px_rgba(0,0,0,0.48)] transition-transform ${
+                        showCard ? 'h-9 w-9 scale-110' : isSel ? 'h-8 w-8 scale-115 ring-2 ring-white/85' : 'h-7 w-7 group-hover:scale-110'
+                      }`}
+                      style={{backgroundColor: ev.color}}
+                    >
+                      <EvGlyph className={showCard ? 'h-4.5 w-4.5' : 'h-3.5 w-3.5'} />
+                    </span>
+                  )}
+                  {!showCard && (
+                    <span className="mt-1 whitespace-nowrap rounded-md bg-zinc-950/82 px-1.5 py-0.5 text-[9.5px] font-semibold text-white shadow backdrop-blur-sm">
+                      {ev.title} · {yearLabel}
+                    </span>
+                  )}
+                </button>
+
+                {showCard && (
+                  <div
+                    className="animate-map-event-card pointer-events-none absolute bottom-full left-1/2 mb-3 w-52 rounded-2xl border border-white/70 bg-white/95 p-2.5 text-left shadow-[0_18px_40px_-10px_rgba(0,0,0,0.5)] backdrop-blur-2xl dark:border-white/18 dark:bg-zinc-900/95"
+                  >
+                    <div className="mb-1 flex items-center justify-between gap-1.5">
+                      <span
+                        className="rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-white"
+                        style={{backgroundColor: ev.color}}
+                      >
+                        {ev.kind || 'Event'}
+                      </span>
+                      <span className="text-[10px] font-semibold tabular-nums text-zinc-500 dark:text-zinc-400">
+                        {yearLabel}
+                      </span>
+                    </div>
+                    <p className="text-xs font-bold leading-snug text-zinc-900 dark:text-zinc-50">
+                      {ev.title}
+                    </p>
+                    {ev.notes && (
+                      <p className="mt-1 line-clamp-3 text-[10.5px] leading-snug text-zinc-600 dark:text-zinc-300">
+                        {ev.notes}
+                      </p>
+                    )}
+                    {isSpotlight && holdingForEvent && (
+                      <div className="mt-1.5 flex items-center gap-1 text-[9.5px] font-medium text-[#0058B8] dark:text-[#5AC8FA]">
+                        <Timer className="h-2.5 w-2.5" />
+                        <span>Paused briefly to highlight…</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
           {/* Static Character Tokens */}
           {activeMap.tokens.map((tk) => {
             const char = characterMap.get(tk.characterId);
             if (!char) return null;
             const isSel = selectedTokenId === tk.id;
+            const canSelect = tool === 'select' && !pickingReconnectForPathId;
             return (
               <button
                 key={tk.id}
                 type="button"
-                data-map-interactive
+                data-map-interactive={canSelect ? '' : undefined}
                 onPointerDown={(e) => {
-                  if (tool !== 'select') return;
+                  if (!canSelect) return;
                   e.stopPropagation();
                   e.preventDefault();
                   dragRef.current = {kind: 'token', id: tk.id};
                   setSelectedTokenId(tk.id);
+                  setSelectedRegionId(null);
                   setSelectedLocId(null);
                   setSelectedPathId(null);
                   setSelectedWaypointIdx(null);
                 }}
                 onClick={(e) => {
+                  if (!canSelect) return;
                   e.stopPropagation();
                   setSelectedTokenId(tk.id);
+                  setSelectedRegionId(null);
                   setSelectedLocId(null);
                   setSelectedPathId(null);
                   setSelectedWaypointIdx(null);
@@ -2810,7 +3530,7 @@ export function MapLibraryWorkspace({
                 style={{left: `${tk.x}%`, top: `${tk.y}%`, touchAction: 'none'}}
                 className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_4px_14px_rgba(0,0,0,0.5)] transition-transform ${
                   isSel ? 'scale-115 ring-2 ring-[#007AFF]' : 'hover:scale-110'
-                } ${tool === 'select' ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                } ${canSelect ? 'pointer-events-auto cursor-grab active:cursor-grabbing' : 'pointer-events-none opacity-85'}`}
               >
                 <CharacterAvatar
                   name={char.name}
@@ -2867,11 +3587,11 @@ export function MapLibraryWorkspace({
           ))}
         </div>
 
-        {/* Floating Bottom Scrubber Bar for ALL Journeys Across the Years */}
-        {activeMap.paths.length > 0 && (
+        {/* Floating Bottom Scrubber Bar for ALL Journeys & Events Across the Years */}
+        {(activeMap.paths.length > 0 || (activeMap.events ?? []).length > 0) && (
           <div
             data-map-interactive
-            className="absolute bottom-3 left-1/2 z-30 flex w-[min(94%,640px)] -translate-x-1/2 flex-col gap-2"
+            className="absolute bottom-3 left-1/2 z-30 flex w-[min(94%,680px)] -translate-x-1/2 flex-col gap-2"
           >
             {/* Compact Era Label Editor Popover */}
             {eraPopoverOpen && (
@@ -3022,7 +3742,16 @@ export function MapLibraryWorkspace({
               <button
                 type="button"
                 onClick={() => {
-                  if (simValue >= timeRange.max) setSimValue(timeRange.min);
+                  if (simValue >= timeRange.max - 1e-6) {
+                    visitedEventIdsRef.current.clear();
+                    setSpotlightEventId(null);
+                    setSimValue(timeRange.min);
+                    simValueRef.current = timeRange.min;
+                  }
+                  if (simPlaying) {
+                    eventHoldUntilRef.current = 0;
+                    setHoldingForEvent(false);
+                  }
                   setSimPlaying((p) => !p);
                 }}
                 aria-label={simPlaying ? 'Pause journeys' : 'Play journeys'}
@@ -3034,7 +3763,12 @@ export function MapLibraryWorkspace({
                 type="button"
                 onClick={() => {
                   setSimPlaying(false);
+                  setSpotlightEventId(null);
+                  setHoldingForEvent(false);
+                  eventHoldUntilRef.current = 0;
+                  visitedEventIdsRef.current.clear();
                   setSimValue(timeRange.min);
+                  simValueRef.current = timeRange.min;
                 }}
                 aria-label="Reset journeys"
                 className="glass-icon-btn h-6 w-6 shrink-0"
@@ -3058,23 +3792,82 @@ export function MapLibraryWorkspace({
                   : `${Math.round(simValue)}%`}
               </span>
 
-              <input
-                type="range"
-                min={timeRange.min}
-                max={timeRange.max}
-                step={
-                  timeRange.useYears
-                    ? Math.max(0.0001, (timeRange.max - timeRange.min) / 400)
-                    : 0.5
-                }
-                value={simValue}
-                onChange={(e) => {
-                  setSimPlaying(false);
-                  setSimValue(Number(e.target.value));
-                }}
-                aria-label="Journey timeline scrubber"
-                className="h-1.5 min-w-0 flex-1 cursor-pointer appearance-none rounded-full bg-zinc-900/15 accent-[#007AFF] dark:bg-white/18 dark:accent-[#5AC8FA]"
-              />
+              <div className="relative flex min-w-0 flex-1 items-center">
+                <input
+                  type="range"
+                  min={timeRange.min}
+                  max={timeRange.max}
+                  step={
+                    timeRange.useYears
+                      ? Math.max(0.0001, (timeRange.max - timeRange.min) / 400)
+                      : 0.5
+                  }
+                  value={simValue}
+                  onChange={(e) => {
+                    const nextVal = Number(e.target.value);
+                    setSimPlaying(false);
+                    eventHoldUntilRef.current = 0;
+                    setHoldingForEvent(false);
+                    visitedEventIdsRef.current = new Set(
+                      (activeMap.events ?? [])
+                        .filter((ev) => ev.year + (ev.yearOffset ?? 0) < nextVal - 1e-6)
+                        .map((ev) => ev.id)
+                    );
+                    setSimValue(nextVal);
+                    simValueRef.current = nextVal;
+                  }}
+                  aria-label="Journey timeline scrubber"
+                  className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-zinc-900/15 accent-[#007AFF] dark:bg-white/18 dark:accent-[#5AC8FA]"
+                />
+                {(activeMap.events ?? []).length > 0 && timeRange.max > timeRange.min && (
+                  <div className="pointer-events-none absolute inset-x-1.5 top-1/2 -translate-y-1/2">
+                    {(activeMap.events ?? []).map((ev) => {
+                      const evT = ev.year + (ev.yearOffset ?? 0);
+                      const pct = Math.max(
+                        0,
+                        Math.min(100, ((evT - timeRange.min) / (timeRange.max - timeRange.min)) * 100)
+                      );
+                      return (
+                        <button
+                          key={`tick-${ev.id}`}
+                          type="button"
+                          title={`${ev.title} (${formatWorldYear(evT, activeMap.eraBeforeLabel, activeMap.eraAfterLabel, timeRange.showSubYear)})`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSimPlaying(false);
+                            eventHoldUntilRef.current = 0;
+                            setHoldingForEvent(false);
+                            setSimValue(evT);
+                            simValueRef.current = evT;
+                            setSpotlightEventId(ev.id);
+                            setSelectedEventId(ev.id);
+                          }}
+                          style={{left: `${pct}%`, backgroundColor: ev.color}}
+                          className="pointer-events-auto absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[2px] border border-white shadow transition hover:scale-125"
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {(activeMap.events ?? []).length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPauseOnEvents((p) => !p)}
+                  title={pauseOnEvents ? 'Pause briefly at each event (on)' : 'Glide past events without pausing (off)'}
+                  aria-label="Toggle pause on events"
+                  aria-pressed={pauseOnEvents}
+                  className={`flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold transition ${
+                    pauseOnEvents
+                      ? 'bg-[#007AFF]/14 text-[#0058B8] ring-1 ring-[#007AFF]/35 dark:bg-[#5AC8FA]/18 dark:text-[#5AC8FA]'
+                      : 'text-zinc-500 hover:bg-zinc-900/[0.06] dark:text-zinc-400 dark:hover:bg-white/[0.08]'
+                  }`}
+                >
+                  <Timer className="h-3 w-3" />
+                  <span className="hidden sm:inline">Pause</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -3106,7 +3899,7 @@ export function MapLibraryWorkspace({
         {selectedLoc && (
           <div
             data-map-interactive
-            className="absolute right-3 top-3 z-20 w-64 rounded-2xl border border-white/60 bg-white/94 p-3.5 shadow-2xl backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
+            className="absolute right-3 top-3 z-20 max-h-[calc(100%-24px)] w-68 overflow-y-auto rounded-2xl border border-white/60 bg-white/94 p-3.5 shadow-2xl backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
           >
             <div className="mb-2 flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
@@ -3144,39 +3937,20 @@ export function MapLibraryWorkspace({
                   </option>
                 ))}
               </select>
-              <div>
-                <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
-                  Pin Icon
-                </span>
-                <div className="grid grid-cols-5 gap-1">
-                  {PIN_ICON_OPTIONS.map(({id: icId, label: icLabel, Icon: Ic}) => {
-                    const active = (selectedLoc.icon ?? 'pin') === icId;
-                    return (
-                      <button
-                        key={icId}
-                        type="button"
-                        title={icLabel}
-                        aria-label={`Icon ${icLabel}`}
-                        onClick={() =>
-                          updateMap((m) => ({
-                            ...m,
-                            locations: m.locations.map((l) =>
-                              l.id === selectedLoc.id ? {...l, icon: icId} : l
-                            ),
-                          }))
-                        }
-                        className={`flex h-7 items-center justify-center rounded-lg border transition ${
-                          active
-                            ? 'border-[#007AFF] bg-[#007AFF]/15 text-[#0058B8] dark:border-[#5AC8FA] dark:text-[#5AC8FA]'
-                            : 'border-zinc-900/10 bg-white/50 text-zinc-600 hover:bg-white dark:border-white/10 dark:bg-zinc-800/60 dark:text-zinc-300'
-                        }`}
-                      >
-                        <Ic className="h-3.5 w-3.5" />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <MapSymbolPicker
+                icon={selectedLoc.icon}
+                customEmoji={selectedLoc.customEmoji}
+                customImageUrl={selectedLoc.customImageUrl}
+                onNotice={onNotice}
+                onChange={(patch) =>
+                  updateMap((m) => ({
+                    ...m,
+                    locations: m.locations.map((l) =>
+                      l.id === selectedLoc.id ? {...l, ...patch} : l
+                    ),
+                  }))
+                }
+              />
               <div className="flex flex-wrap gap-1.5">
                 {COLOR_SWATCHES.map((swatch) => (
                   <button
@@ -3275,6 +4049,254 @@ export function MapLibraryWorkspace({
                     setSelectedLocId(null);
                   }}
                   aria-label="Delete location"
+                  className="glass-btn h-8 w-8 p-0 text-red-600 dark:text-red-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Selected Map Event Inspector */}
+        {selectedEvent && (
+          <div
+            data-map-interactive
+            className="absolute right-3 top-3 z-20 max-h-[calc(100%-24px)] w-68 overflow-y-auto rounded-2xl border border-white/60 bg-white/94 p-3.5 shadow-2xl backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
+                Map Event
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedEventId(null)}
+                className="glass-icon-btn h-6 w-6"
+                aria-label="Close event inspector"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="space-y-2">
+              <input
+                type="text"
+                value={selectedEvent.title}
+                onChange={(e) =>
+                  updateMap((m) => ({
+                    ...m,
+                    events: (m.events ?? []).map((ev) =>
+                      ev.id === selectedEvent.id ? {...ev, title: e.target.value} : ev
+                    ),
+                  }))
+                }
+                placeholder="Event title (e.g. Battle of Ashridge)"
+                className="glass-input w-full px-2.5 py-1.5 text-xs font-medium outline-none"
+              />
+              <div className="grid grid-cols-2 gap-1.5">
+                <select
+                  value={selectedEvent.kind ?? 'Battle'}
+                  onChange={(e) => {
+                    const nextKind = e.target.value;
+                    updateMap((m) => ({
+                      ...m,
+                      events: (m.events ?? []).map((ev) =>
+                        ev.id === selectedEvent.id ? {...ev, kind: nextKind} : ev
+                      ),
+                    }));
+                  }}
+                  className="glass-input w-full cursor-pointer px-2 py-1.5 text-xs outline-none"
+                >
+                  {EVENT_KINDS.map((k) => (
+                    <option key={k.label} value={k.label} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                      {k.label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  value={selectedEvent.year}
+                  onChange={(e) => {
+                    const yr = Math.round(Number(e.target.value) || 0);
+                    updateMap((m) => ({
+                      ...m,
+                      events: (m.events ?? []).map((ev) =>
+                        ev.id === selectedEvent.id ? {...ev, year: yr} : ev
+                      ),
+                    }));
+                  }}
+                  placeholder="Year"
+                  aria-label="Event year"
+                  className="glass-input w-full px-2 py-1.5 text-xs tabular-nums outline-none"
+                />
+              </div>
+              <label className="flex items-center justify-between gap-2 text-[10.5px] text-zinc-600 dark:text-zinc-300">
+                <span>Within year</span>
+                <span className="tabular-nums font-semibold">
+                  {Math.round((selectedEvent.yearOffset ?? 0) * 100)}%
+                </span>
+              </label>
+              <input
+                type="range"
+                min={0}
+                max={99}
+                value={Math.round((selectedEvent.yearOffset ?? 0) * 100)}
+                onChange={(e) => {
+                  const off = Number(e.target.value) / 100;
+                  updateMap((m) => ({
+                    ...m,
+                    events: (m.events ?? []).map((ev) =>
+                      ev.id === selectedEvent.id
+                        ? {...ev, yearOffset: off > 0 ? off : undefined}
+                        : ev
+                    ),
+                  }));
+                }}
+                className="w-full accent-[#007AFF]"
+              />
+              <MapSymbolPicker
+                icon={selectedEvent.icon ?? 'swords'}
+                customEmoji={selectedEvent.customEmoji}
+                customImageUrl={selectedEvent.customImageUrl}
+                onNotice={onNotice}
+                onChange={(patch) =>
+                  updateMap((m) => ({
+                    ...m,
+                    events: (m.events ?? []).map((ev) =>
+                      ev.id === selectedEvent.id ? {...ev, ...patch} : ev
+                    ),
+                  }))
+                }
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {COLOR_SWATCHES.map((swatch) => (
+                  <button
+                    key={swatch}
+                    type="button"
+                    onClick={() =>
+                      updateMap((m) => ({
+                        ...m,
+                        events: (m.events ?? []).map((ev) =>
+                          ev.id === selectedEvent.id ? {...ev, color: swatch} : ev
+                        ),
+                      }))
+                    }
+                    className={`h-5 w-5 rounded-full ${selectedEvent.color === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
+                    style={{backgroundColor: swatch}}
+                    aria-label={`Event color ${swatch}`}
+                  />
+                ))}
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-700 dark:text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={selectedEvent.pauseOnEvent !== false}
+                  onChange={(e) =>
+                    updateMap((m) => ({
+                      ...m,
+                      events: (m.events ?? []).map((ev) =>
+                        ev.id === selectedEvent.id ? {...ev, pauseOnEvent: e.target.checked} : ev
+                      ),
+                    }))
+                  }
+                  className="accent-[#007AFF]"
+                />
+                Pause briefly during playback
+              </label>
+              <textarea
+                rows={2}
+                value={selectedEvent.notes ?? ''}
+                onChange={(e) =>
+                  updateMap((m) => ({
+                    ...m,
+                    events: (m.events ?? []).map((ev) =>
+                      ev.id === selectedEvent.id ? {...ev, notes: e.target.value} : ev
+                    ),
+                  }))
+                }
+                placeholder="What happened here?"
+                className="glass-input w-full resize-none px-2.5 py-1.5 text-xs outline-none"
+              />
+              {worldEntries.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={selectedEvent.linkedWorldEntryId ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value || undefined;
+                      updateMap((m) => ({
+                        ...m,
+                        events: (m.events ?? []).map((ev) =>
+                          ev.id === selectedEvent.id ? {...ev, linkedWorldEntryId: val} : ev
+                        ),
+                      }));
+                    }}
+                    className="glass-input min-w-0 flex-1 px-2 py-1 text-[11px] outline-none"
+                  >
+                    <option value="">No World DB link</option>
+                    {worldEntries.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name} ({w.kind})
+                      </option>
+                    ))}
+                  </select>
+                  {selectedEvent.linkedWorldEntryId && onOpenWorldEntry && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenWorldEntry(selectedEvent.linkedWorldEntryId!)}
+                      title="Open in World DB"
+                      className="glass-icon-btn h-7 w-7 shrink-0"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const t = selectedEvent.year + (selectedEvent.yearOffset ?? 0);
+                  setSimPlaying(false);
+                  setSimValue(t);
+                  simValueRef.current = t;
+                  setSpotlightEventId(selectedEvent.id);
+                }}
+                className="glass-btn w-full py-1.5 text-xs font-medium"
+              >
+                <Play className="h-3 w-3" />
+                Preview Event on Scrubber
+              </button>
+              <div className="flex gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const yrLabel = formatWorldYear(
+                      selectedEvent.year + (selectedEvent.yearOffset ?? 0),
+                      activeMap.eraBeforeLabel,
+                      activeMap.eraAfterLabel,
+                      Boolean(selectedEvent.yearOffset)
+                    );
+                    onAddEventToTimeline({
+                      title: selectedEvent.title,
+                      dateLabel: yrLabel,
+                      summary: `${selectedEvent.kind ? selectedEvent.kind + ' · ' : ''}From map "${activeMap.name}"${selectedEvent.notes ? ' — ' + selectedEvent.notes : ''}`,
+                      color: selectedEvent.color,
+                      characterIds: [],
+                    });
+                  }}
+                  className="glass-btn flex-1 py-1.5 text-xs font-medium"
+                >
+                  <CalendarPlus className="h-3.5 w-3.5" />
+                  To Timeline
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateMap((m) => ({
+                      ...m,
+                      events: (m.events ?? []).filter((ev) => ev.id !== selectedEvent.id),
+                    }));
+                    setSelectedEventId(null);
+                  }}
+                  aria-label="Delete event"
                   className="glass-btn h-8 w-8 p-0 text-red-600 dark:text-red-400"
                 >
                   <Trash2 className="h-3.5 w-3.5" />

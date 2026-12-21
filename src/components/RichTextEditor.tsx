@@ -179,6 +179,7 @@ interface RichTextEditorProps {
   onSelectComment?: (commentId: string) => void;
   onOpenNoteLink?: (targetNoteId: string) => void;
   onTypingActivity?: (event: TypingActivityEvent) => void;
+  onShortcut?: (action: 'focus' | 'quickSwitcher' | 'escape') => void;
   onChange: (noteId: string, html: string) => void;
   onSaveNow: (noteId: string, html: string) => void;
 }
@@ -193,6 +194,7 @@ export function RichTextEditor({
   onSelectComment,
   onOpenNoteLink,
   onTypingActivity,
+  onShortcut,
   onChange,
   onSaveNow,
 }: RichTextEditorProps) {
@@ -208,12 +210,14 @@ export function RichTextEditor({
   const onSelectCommentRef = useRef(onSelectComment);
   const onOpenNoteLinkRef = useRef(onOpenNoteLink);
   const onTypingActivityRef = useRef(onTypingActivity);
+  const onShortcutRef = useRef(onShortcut);
 
   onChangeRef.current = onChange;
   onSaveNowRef.current = onSaveNow;
   onSelectCommentRef.current = onSelectComment;
   onOpenNoteLinkRef.current = onOpenNoteLink;
   onTypingActivityRef.current = onTypingActivity;
+  onShortcutRef.current = onShortcut;
   initialContentRef.current = initialContent;
 
   // Register imperative helpers for inline commenting
@@ -538,6 +542,23 @@ export function RichTextEditor({
 
           editor.on('change undo redo SetAttrib', emit);
           editor.on('keyup', emit);
+          editor.on('keydown', (e: KeyboardEvent) => {
+            const mod = e.metaKey || e.ctrlKey;
+            const key = e.key.toLowerCase();
+            if (mod && e.shiftKey && (e.code === 'KeyF' || key === 'f')) {
+              e.preventDefault();
+              onShortcutRef.current?.('focus');
+              return;
+            }
+            if (mod && !e.shiftKey && (e.code === 'KeyK' || key === 'k')) {
+              e.preventDefault();
+              onShortcutRef.current?.('quickSwitcher');
+              return;
+            }
+            if (e.key === 'Escape') {
+              onShortcutRef.current?.('escape');
+            }
+          });
         },
       })
       .catch((err) => {

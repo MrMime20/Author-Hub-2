@@ -199,6 +199,31 @@ body {
   opacity: 0;
 }
 
+@media (max-width: 767px) {
+  .sidebar-shell {
+    position: fixed;
+    top: 12px;
+    bottom: 12px;
+    left: 12px;
+    z-index: 45;
+    flex: none;
+    width: min(304px, calc(100vw - 24px));
+    height: auto;
+    margin-right: 0;
+    transition: opacity 240ms ease;
+  }
+
+  .sidebar-shell[data-open="false"] {
+    width: min(304px, calc(100vw - 24px));
+    pointer-events: none;
+  }
+
+  .sidebar-panel {
+    width: 100%;
+    box-shadow: 0 24px 60px -16px rgba(15, 23, 42, 0.55);
+  }
+}
+
 .header-expand-slot {
   display: flex;
   align-items: center;

@@ -1,5 +1,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {
+  Compass,
+  FileText,
   FlaskConical,
   Gem,
   ImagePlus,
@@ -8,20 +10,27 @@ import {
   Pin,
   Plus,
   Search,
+  Share2,
   Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
-import type {WorldEntry, WorldEntryKind} from '../types.ts';
+import type {MindMap, StoryMap, WorldEntry, WorldEntryKind} from '../types.ts';
 import {createSampleWorldEntries} from '../utils/generatorsData.ts';
-import {generateId} from '../utils/storage.ts';
+import {generateId, stripHtml, type FlatNoteRef} from '../utils/storage.ts';
 import {resizeWallpaperToDataUrl} from '../utils/wallpapers.ts';
 import {PresetImagePicker} from './PresetImagePicker.tsx';
 
 interface WorldCodexWorkspaceProps {
   entries: WorldEntry[];
+  notes?: FlatNoteRef[];
+  maps?: StoryMap[];
+  mindMaps?: MindMap[];
   focusEntryId?: string | null;
   onConsumeFocusEntry?: () => void;
+  onOpenNote?: (fileId: string) => void;
+  onOpenMap?: (mapId: string) => void;
+  onOpenMindMap?: (mindMapId: string) => void;
   onChangeEntries: (next: WorldEntry[]) => void;
   onNotice: (text: string, tone?: 'info' | 'error') => void;
 }
@@ -61,8 +70,14 @@ const COLOR_SWATCHES = ['#2e6a50', '#0891b2', '#7c4a9c', '#b8761b', '#c2591e', '
 
 export function WorldCodexWorkspace({
   entries,
+  notes = [],
+  maps = [],
+  mindMaps = [],
   focusEntryId = null,
   onConsumeFocusEntry,
+  onOpenNote,
+  onOpenMap,
+  onOpenMindMap,
   onChangeEntries,
   onNotice,
 }: WorldCodexWorkspaceProps) {
@@ -119,6 +134,30 @@ export function WorldCodexWorkspace({
         return a.name.localeCompare(b.name);
       });
   }, [entries, filterKind, query]);
+
+  const entryBacklinks = useMemo(() => {
+    if (!editingId) return {notes: [] as FlatNoteRef[], maps: [] as StoryMap[], mindMaps: [] as MindMap[]};
+    const target = entries.find((e) => e.id === editingId);
+    const name = target?.name.trim() ?? '';
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const nameRegex = name.length >= 2 ? new RegExp(`\\b${esc}\\b`, 'i') : null;
+
+    const linkedNotes = notes.filter((n) => {
+      if (n.node.linkedWorldEntryIds?.includes(editingId)) return true;
+      if (nameRegex) {
+        const plain = stripHtml(n.node.content);
+        if (nameRegex.test(plain) || nameRegex.test(n.name)) return true;
+      }
+      return false;
+    });
+    const linkedMaps = maps.filter((m) =>
+      m.locations.some((loc) => loc.linkedWorldEntryId === editingId)
+    );
+    const linkedMindMaps = mindMaps.filter((mm) =>
+      mm.nodes.some((nd) => nd.linkedWorldEntryId === editingId)
+    );
+    return {notes: linkedNotes, maps: linkedMaps, mindMaps: linkedMindMaps};
+  }, [editingId, entries, notes, maps, mindMaps]);
 
   const openCreate = (kind: WorldEntryKind = filterKind === 'all' ? 'species' : filterKind) => {
     setEditingId(null);
@@ -621,6 +660,61 @@ export function WorldCodexWorkspace({
               placeholder="Tags (comma-separated, e.g. Alpine, Healing, Rare)"
               className="glass-input w-full px-3 py-1.5 text-xs outline-none"
             />
+
+            {editingId &&
+              (entryBacklinks.notes.length > 0 ||
+                entryBacklinks.maps.length > 0 ||
+                entryBacklinks.mindMaps.length > 0) && (
+                <div className="rounded-2xl border border-zinc-900/10 bg-zinc-900/[0.03] px-3 py-2.5 dark:border-white/10 dark:bg-white/[0.04]">
+                  <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
+                    Used in
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {entryBacklinks.notes.map((n) => (
+                      <button
+                        key={`bl-n-${n.id}`}
+                        type="button"
+                        onClick={() => {
+                          setModalOpen(false);
+                          onOpenNote?.(n.id);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full border border-[#007AFF]/25 bg-[#007AFF]/10 px-2 py-0.5 text-[11px] font-medium text-[#0058B8] transition hover:bg-[#007AFF]/20 dark:border-[#5AC8FA]/30 dark:bg-[#5AC8FA]/15 dark:text-[#7DD3FC]"
+                      >
+                        <FileText className="h-3 w-3" />
+                        {n.name}
+                      </button>
+                    ))}
+                    {entryBacklinks.maps.map((m) => (
+                      <button
+                        key={`bl-m-${m.id}`}
+                        type="button"
+                        onClick={() => {
+                          setModalOpen(false);
+                          onOpenMap?.(m.id);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-800 transition hover:bg-emerald-500/20 dark:border-emerald-400/30 dark:bg-emerald-400/15 dark:text-emerald-200"
+                      >
+                        <Compass className="h-3 w-3" />
+                        {m.name}
+                      </button>
+                    ))}
+                    {entryBacklinks.mindMaps.map((mm) => (
+                      <button
+                        key={`bl-mm-${mm.id}`}
+                        type="button"
+                        onClick={() => {
+                          setModalOpen(false);
+                          onOpenMindMap?.(mm.id);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full border border-purple-500/30 bg-purple-500/10 px-2 py-0.5 text-[11px] font-medium text-purple-800 transition hover:bg-purple-500/20 dark:border-purple-400/30 dark:bg-purple-400/15 dark:text-purple-200"
+                      >
+                        <Share2 className="h-3 w-3" />
+                        {mm.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
             <div className="flex items-center justify-between pt-1">
               {editingId ? (

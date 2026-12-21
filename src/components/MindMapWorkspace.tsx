@@ -71,8 +71,78 @@ const EDGE_STYLE_OPTIONS: {id: MindMapEdgeStyle; label: string}[] = [
   {id: 'arrow', label: 'Arrow'},
 ];
 
-const NODE_HALF_W = 98;
+const NODE_HALF_W = 108;
 const NODE_HALF_H = 26;
+
+function estimateNodeHalfH(label: string): number {
+  const clean = (label || '').trim();
+  if (!clean) return NODE_HALF_H;
+  // Approximate wrap width inside w-[216px] minus grip/dot/pin/connect buttons (~122px text column, ~17 chars/line at 12px)
+  const charsPerLine = 17;
+  const words = clean.split(/\s+/);
+  let lines = 1;
+  let lineLen = 0;
+  for (const w of words) {
+    if (lineLen === 0) {
+      if (w.length > charsPerLine) {
+        lines += Math.floor((w.length - 1) / charsPerLine);
+        lineLen = w.length % charsPerLine || charsPerLine;
+      } else {
+        lineLen = w.length;
+      }
+    } else if (lineLen + 1 + w.length <= charsPerLine) {
+      lineLen += 1 + w.length;
+    } else {
+      lines += 1;
+      if (w.length > charsPerLine) {
+        lines += Math.floor((w.length - 1) / charsPerLine);
+        lineLen = w.length % charsPerLine || charsPerLine;
+      } else {
+        lineLen = w.length;
+      }
+    }
+  }
+  const height = Math.max(52, lines * 16 + 22);
+  return Math.ceil(height / 2);
+}
+
+function wrapCanvasText(ctx: CanvasRenderingContext2D, text: string, maxW: number): string[] {
+  const clean = (text || '').trim();
+  if (!clean) return [''];
+  const words = clean.split(/\s+/);
+  const lines: string[] = [];
+  let current = '';
+
+  const pushLongWord = (word: string) => {
+    let chunk = '';
+    for (const ch of word) {
+      const next = chunk + ch;
+      if (ctx.measureText(next).width > maxW && chunk.length > 0) {
+        lines.push(chunk);
+        chunk = ch;
+      } else {
+        chunk = next;
+      }
+    }
+    current = chunk;
+  };
+
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (ctx.measureText(candidate).width <= maxW) {
+      current = candidate;
+    } else {
+      if (current) lines.push(current);
+      if (ctx.measureText(word).width > maxW) {
+        pushLongWord(word);
+      } else {
+        current = word;
+      }
+    }
+  }
+  if (current) lines.push(current);
+  return lines.length > 0 ? lines : [''];
+}
 
 interface Point2D {
   x: number;
@@ -239,10 +309,14 @@ function computeAllEdgeCurves(
   const clearY = NODE_HALF_H + 22;
 
   // Precompute node coordinates & edge midpoints once (avoids repeated Map lookups in O(E*(N+E)))
-  const nodePts: {id: string; x: number; y: number}[] = [];
+  const nodeHalfHMap = new Map<string, number>();
+  const nodePts: {id: string; x: number; y: number; halfH: number}[] = [];
   for (let i = 0; i < nodes.length; i++) {
-    const p = posMap.get(nodes[i].id);
-    if (p) nodePts.push({id: nodes[i].id, x: p.x, y: p.y});
+    const n = nodes[i];
+    const halfH = estimateNodeHalfH(n.label);
+    nodeHalfHMap.set(n.id, halfH);
+    const p = posMap.get(n.id);
+    if (p) nodePts.push({id: n.id, x: p.x, y: p.y, halfH});
   }
 
   const edgeMeta: {
@@ -299,10 +373,12 @@ function computeAllEdgeCurves(
       const np = nodePts[j];
       if (np.id === edge.fromId || np.id === edge.toId) continue;
       if (np.x < minX || np.x > maxX || np.y < minY || np.y > maxY) continue;
+      const localClearY = np.halfH + 20;
+      const localProjHalf = Math.abs(nx) * clearX + Math.abs(ny) * localClearY;
       const info = pointToSegmentDistance(np.x, np.y, from.x, from.y, to.x, to.y);
       if (info.t <= 0.08 || info.t >= 0.92) continue;
-      if (info.dist < projHalf) {
-        const penetration = projHalf - info.dist;
+      if (info.dist < localProjHalf) {
+        const penetration = localProjHalf - info.dist;
         const sign = info.cross >= 0 ? -1 : 1;
         const push = sign * (penetration * 1.9 + 28);
         if (Math.abs(push) > Math.abs(maxPush)) {
@@ -342,9 +418,10 @@ function computeAllEdgeCurves(
     const cpX = midX + nx * bend;
     const cpY = midY + ny * bend;
 
+    const targetHalfH = nodeHalfHMap.get(edge.toId) ?? NODE_HALF_H;
     const endPt =
       edge.style === 'arrow'
-        ? trimLineToRect(cpX, cpY, to.x, to.y, NODE_HALF_W + 6, NODE_HALF_H + 6)
+        ? trimLineToRect(cpX, cpY, to.x, to.y, NODE_HALF_W + 6, targetHalfH + 6)
         : to;
 
     const labelX = 0.25 * from.x + 0.5 * cpX + 0.25 * endPt.x;
@@ -851,8 +928,8 @@ function computeTidyPositions(
   const anchorX = anchorNodes.reduce((sum, n) => sum + n.x, 0) / anchorNodes.length;
   const anchorY = anchorNodes.reduce((sum, n) => sum + n.y, 0) / anchorNodes.length;
 
-  const minSepX = NODE_HALF_W * 2 + 46; // 242px
-  const minSepY = NODE_HALF_H * 2 + 40; // 92px
+  const minSepX = NODE_HALF_W * 2 + 46; // 262px
+  const minSepY = NODE_HALF_H * 2 + 56; // 108px — room for multi-line wrapped labels
   const isLarge = unpinned.length > 55;
   const maxSteps = isLarge ? 360 : 600;
   const swapPasses = isLarge ? 4 : 10;
@@ -1024,7 +1101,7 @@ const MindMapNodeCard = memo(function MindMapNodeCard({
       data-mm-interactive
       onPointerDown={(e) => onStartDrag(e, node, false)}
       onClick={(e) => onBodyClick(e, node.id)}
-      className={`group absolute left-0 top-0 flex w-[196px] select-none items-center gap-1 rounded-2xl border px-1.5 py-2 ${
+      className={`group absolute left-0 top-0 flex min-h-[52px] w-[216px] select-none items-center gap-1 rounded-2xl border px-1.5 py-2.5 ${
         isDragging
           ? 'z-30 cursor-grabbing shadow-[0_18px_40px_-10px_rgba(15,23,42,0.48)]'
           : 'cursor-grab shadow-[0_10px_28px_-12px_rgba(15,23,42,0.32)] hover:shadow-[0_14px_34px_-12px_rgba(15,23,42,0.42)]'
@@ -1070,7 +1147,7 @@ const MindMapNodeCard = memo(function MindMapNodeCard({
         />
       )}
 
-      <span className="min-w-0 flex-1 truncate pl-0.5 text-[12px] font-semibold leading-tight">
+      <span className="min-w-0 flex-1 whitespace-normal break-words pl-0.5 text-[12px] font-semibold leading-[1.3]">
         {node.label}
       </span>
 
@@ -1352,6 +1429,44 @@ export function MindMapWorkspace({
       ) {
         return;
       }
+      if (e.key === 'Escape') {
+        if (connectingFromId) {
+          e.preventDefault();
+          setConnectingFromId(null);
+          setCursorWorld(null);
+        } else if (selectedNodeIds.length > 0 || selectedEdgeId) {
+          e.preventDefault();
+          setSelectedNodeId(null);
+          setSelectedNodeIds([]);
+          setSelectedEdgeId(null);
+        }
+        return;
+      }
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedNodeIds.length > 0 && activeMap) {
+          e.preventDefault();
+          const idSet = new Set(selectedNodeIds);
+          const count = idSet.size;
+          updateMap(
+            (m) => ({
+              ...m,
+              nodes: m.nodes.filter((n) => !idSet.has(n.id)),
+              edges: m.edges.filter((ed) => !idSet.has(ed.fromId) && !idSet.has(ed.toId)),
+            }),
+            true
+          );
+          setSelectedNodeId(null);
+          setSelectedNodeIds([]);
+          onNotice(`Deleted ${count} ${count === 1 ? 'node' : 'nodes'}.`);
+        } else if (selectedEdgeId && activeMap) {
+          e.preventDefault();
+          updateMap((m) => ({...m, edges: m.edges.filter((ed) => ed.id !== selectedEdgeId)}), true);
+          setSelectedEdgeId(null);
+        }
+        return;
+      }
+
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
       const key = e.key.toLowerCase();
@@ -1369,7 +1484,18 @@ export function MindMapWorkspace({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, history.past.length, history.future.length]);
+  }, [
+    handleUndo,
+    handleRedo,
+    history.past.length,
+    history.future.length,
+    connectingFromId,
+    selectedNodeIds,
+    selectedEdgeId,
+    activeMap,
+    updateMap,
+    onNotice,
+  ]);
 
   const activeMapRef = useRef(activeMap);
   activeMapRef.current = activeMap;
@@ -1729,10 +1855,11 @@ export function MindMapWorkspace({
     let minY = Infinity;
     let maxY = -Infinity;
     for (const node of nodes) {
+      const halfH = estimateNodeHalfH(node.label);
       minX = Math.min(minX, node.x - NODE_HALF_W);
       maxX = Math.max(maxX, node.x + NODE_HALF_W);
-      minY = Math.min(minY, node.y - NODE_HALF_H);
-      maxY = Math.max(maxY, node.y + NODE_HALF_H);
+      minY = Math.min(minY, node.y - halfH);
+      maxY = Math.max(maxY, node.y + halfH);
     }
 
     const contentW = Math.max(1, maxX - minX);
@@ -2085,11 +2212,12 @@ export function MindMapWorkspace({
     let minY = Infinity;
     let maxY = -Infinity;
     for (const n of activeMap.nodes) {
+      const halfH = estimateNodeHalfH(n.label);
       posMap.set(n.id, {x: n.x, y: n.y});
       minX = Math.min(minX, n.x - NODE_HALF_W);
       maxX = Math.max(maxX, n.x + NODE_HALF_W);
-      minY = Math.min(minY, n.y - NODE_HALF_H);
-      maxY = Math.max(maxY, n.y + NODE_HALF_H);
+      minY = Math.min(minY, n.y - halfH);
+      maxY = Math.max(maxY, n.y + halfH);
     }
 
     const pad = 72;
@@ -2183,14 +2311,18 @@ export function MindMapWorkspace({
       ctx.restore();
     }
 
-    // Nodes
+    // Nodes (multi-line wrapped labels — never truncated)
     const drawNodeW = NODE_HALF_W * 2;
-    const drawNodeH = NODE_HALF_H * 2;
+    const lineHeight = 16;
     for (const node of activeMap.nodes) {
       const cat = categoryMap.get(node.categoryId);
       const color = cat?.color ?? '#0071e3';
+      ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      const maxTextW = drawNodeW - 56;
+      const lines = wrapCanvasText(ctx, node.label, maxTextW);
+      const drawNodeH = Math.max(52, lines.length * lineHeight + 22);
       const nx = node.x - NODE_HALF_W;
-      const ny = node.y - NODE_HALF_H;
+      const ny = node.y - drawNodeH / 2;
 
       ctx.save();
       ctx.shadowColor = 'rgba(15, 23, 42, 0.22)';
@@ -2211,20 +2343,16 @@ export function MindMapWorkspace({
       ctx.arc(nx + 20, node.y, 5, 0, Math.PI * 2);
       ctx.fill();
 
-      // Label
+      // Multi-line label centered vertically inside node
       ctx.fillStyle = dark ? '#f4f4f5' : '#18181b';
-      ctx.font = '600 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      const maxTextW = drawNodeW - 50;
-      let text = node.label;
-      if (ctx.measureText(text).width > maxTextW) {
-        while (text.length > 1 && ctx.measureText(`${text}…`).width > maxTextW) {
-          text = text.slice(0, -1);
-        }
-        text = `${text}…`;
-      }
-      ctx.fillText(text, nx + 34, node.y + 0.5);
+      const totalTextH = (lines.length - 1) * lineHeight;
+      const firstLineY = node.y - totalTextH / 2;
+      lines.forEach((line, idx) => {
+        ctx.fillText(line, nx + 34, firstLineY + idx * lineHeight);
+      });
 
       if (node.pinned) {
         ctx.fillStyle = '#f59e0b';

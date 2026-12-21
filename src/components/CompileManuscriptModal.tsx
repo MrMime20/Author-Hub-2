@@ -1,5 +1,6 @@
 import {useMemo, useState} from 'react';
-import {Check, Download, FileText, Printer, X} from 'lucide-react';
+import {jsPDF} from 'jspdf';
+import {Check, Download, FileDown, FileText, Printer, X} from 'lucide-react';
 import type {CodexNode, FileNode} from '../types.ts';
 import {countWordStats, stripHtml} from '../utils/storage.ts';
 
@@ -81,6 +82,96 @@ function downloadBlob(content: string, filename: string, mime: string) {
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+interface PdfBlock {
+  kind: 'h1' | 'h2' | 'h3' | 'p' | 'li' | 'quote' | 'hr';
+  text: string;
+}
+
+function normalizePdfText(raw: string): string {
+  return raw
+    .replace(/\u00a0/g, ' ')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/\u2014/g, '—')
+    .replace(/\u2013/g, '–')
+    .replace(/\u2026/g, '...')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function htmlToPdfBlocks(html: string): PdfBlock[] {
+  const doc = new DOMParser().parseFromString(html || '', 'text/html');
+  const blocks: PdfBlock[] = [];
+
+  const pushText = (kind: PdfBlock['kind'], raw: string) => {
+    const text = normalizePdfText(raw);
+    if (text || kind === 'hr') blocks.push({kind, text});
+  };
+
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const t = normalizePdfText(node.textContent ?? '');
+      if (t) blocks.push({kind: 'p', text: t});
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+
+    if (tag === 'script' || tag === 'style') return;
+    if (tag === 'hr') {
+      blocks.push({kind: 'hr', text: ''});
+      return;
+    }
+    if (tag === 'h1') {
+      pushText('h1', el.textContent ?? '');
+      return;
+    }
+    if (tag === 'h2') {
+      pushText('h2', el.textContent ?? '');
+      return;
+    }
+    if (tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6') {
+      pushText('h3', el.textContent ?? '');
+      return;
+    }
+    if (tag === 'blockquote') {
+      const subParas = el.querySelectorAll('p');
+      if (subParas.length > 0) {
+        subParas.forEach((p) => pushText('quote', p.textContent ?? ''));
+      } else {
+        pushText('quote', el.textContent ?? '');
+      }
+      return;
+    }
+    if (tag === 'li') {
+      pushText('li', el.textContent ?? '');
+      return;
+    }
+    if (tag === 'p') {
+      const innerParts = el.innerHTML.split(/<br\s*\/?>/i);
+      if (innerParts.length > 1) {
+        for (const part of innerParts) {
+          const tmp = doc.createElement('div');
+          tmp.innerHTML = part;
+          pushText('p', tmp.textContent ?? '');
+        }
+      } else {
+        pushText('p', el.textContent ?? '');
+      }
+      return;
+    }
+    if (tag === 'ul' || tag === 'ol' || tag === 'div' || tag === 'section' || tag === 'article' || tag === 'main') {
+      Array.from(el.childNodes).forEach(walk);
+      return;
+    }
+    pushText('p', el.textContent ?? '');
+  };
+
+  Array.from(doc.body.childNodes).forEach(walk);
+  return blocks;
 }
 
 export function CompileManuscriptModal({
@@ -205,6 +296,193 @@ export function CompileManuscriptModal({
     onNotice(`Exported ${slug}.html (${totalWords.toLocaleString()} words).`);
   };
 
+  const handleDownloadPdf = () => {
+    if (selectedNotes.length === 0) {
+      onNotice('Select at least one chapter to compile.', 'error');
+      return;
+    }
+    try {
+      const doc = new jsPDF({
+        orientation: 'portrait',
+        unit: 'pt',
+        format: 'letter',
+        compress: true,
+      });
+
+      const pageW = doc.internal.pageSize.getWidth();
+      const pageH = doc.internal.pageSize.getHeight();
+      const marginX = 64;
+      const marginTop = 64;
+      const marginBottom = 60;
+      const maxW = pageW - marginX * 2;
+      let y = marginTop;
+
+      const ensureSpace = (needed: number) => {
+        if (y + needed > pageH - marginBottom) {
+          doc.addPage();
+          y = marginTop;
+        }
+      };
+
+      // Optional Title Page
+      if (includeTitlePage) {
+        doc.setTextColor(24, 24, 27);
+        doc.setFont('times', 'bold');
+        doc.setFontSize(28);
+        const titleLines = doc.splitTextToSize(normalizePdfText(projectTitle) || 'Untitled Manuscript', maxW);
+        let titleY = pageH * 0.38;
+        doc.text(titleLines, pageW / 2, titleY, {align: 'center'});
+        titleY += titleLines.length * 34 + 10;
+
+        if (projectSubtitle?.trim()) {
+          doc.setFont('times', 'italic');
+          doc.setFontSize(14);
+          doc.setTextColor(82, 82, 91);
+          const subLines = doc.splitTextToSize(normalizePdfText(projectSubtitle), maxW - 48);
+          doc.text(subLines, pageW / 2, titleY, {align: 'center'});
+          titleY += subLines.length * 20 + 18;
+        }
+
+        doc.setDrawColor(190, 190, 198);
+        doc.setLineWidth(0.75);
+        doc.line(pageW / 2 - 44, titleY, pageW / 2 + 44, titleY);
+
+        doc.setFont('times', 'normal');
+        doc.setFontSize(10);
+        doc.setTextColor(113, 113, 122);
+        doc.text(
+          `${selectedNotes.length} ${selectedNotes.length === 1 ? 'chapter' : 'chapters'} · ${totalWords.toLocaleString()} words`,
+          pageW / 2,
+          titleY + 20,
+          {align: 'center'}
+        );
+
+        doc.addPage();
+        y = marginTop;
+      }
+
+      // Chapters
+      selectedNotes.forEach((item, idx) => {
+        if (idx > 0) {
+          if (pageBreakBetween) {
+            doc.addPage();
+            y = marginTop;
+          } else {
+            y += 28;
+            ensureSpace(56);
+          }
+        }
+
+        if (includeHeadings) {
+          doc.setTextColor(24, 24, 27);
+          doc.setFont('times', 'bold');
+          doc.setFontSize(18);
+          const headLines = doc.splitTextToSize(normalizePdfText(item.node.name) || 'Untitled', maxW);
+          ensureSpace(headLines.length * 24 + 28);
+          doc.text(headLines, marginX, y);
+          y += headLines.length * 24 + 4;
+          doc.setDrawColor(212, 212, 216);
+          doc.setLineWidth(0.6);
+          doc.line(marginX, y, marginX + 48, y);
+          y += 18;
+        }
+
+        const blocks = htmlToPdfBlocks(item.node.content);
+        for (const block of blocks) {
+          if (block.kind === 'hr') {
+            ensureSpace(24);
+            doc.setDrawColor(200, 200, 208);
+            doc.setLineWidth(0.6);
+            doc.line(pageW / 2 - 36, y + 6, pageW / 2 + 36, y + 6);
+            y += 20;
+            continue;
+          }
+
+          if (block.kind === 'h1' || block.kind === 'h2' || block.kind === 'h3') {
+            const size = block.kind === 'h1' ? 16 : block.kind === 'h2' ? 14 : 12.5;
+            const lh = size * 1.35;
+            y += 8;
+            doc.setFont('times', 'bold');
+            doc.setFontSize(size);
+            doc.setTextColor(24, 24, 27);
+            const lines = doc.splitTextToSize(block.text, maxW);
+            ensureSpace(lines.length * lh + 12);
+            doc.text(lines, marginX, y);
+            y += lines.length * lh + 6;
+            continue;
+          }
+
+          if (block.kind === 'quote') {
+            const size = 11;
+            const lh = 16.5;
+            doc.setFont('times', 'italic');
+            doc.setFontSize(size);
+            doc.setTextColor(63, 63, 70);
+            const lines = doc.splitTextToSize(block.text, maxW - 36);
+            for (const line of lines) {
+              ensureSpace(lh);
+              doc.setDrawColor(161, 161, 170);
+              doc.setLineWidth(1.5);
+              doc.line(marginX + 10, y - 9, marginX + 10, y + 4);
+              doc.text(line, marginX + 24, y);
+              y += lh;
+            }
+            y += 8;
+            continue;
+          }
+
+          if (block.kind === 'li') {
+            const size = 11.5;
+            const lh = 17.5;
+            doc.setFont('times', 'normal');
+            doc.setFontSize(size);
+            doc.setTextColor(28, 28, 32);
+            const lines = doc.splitTextToSize(block.text, maxW - 22);
+            lines.forEach((line: string, liIdx: number) => {
+              ensureSpace(lh);
+              if (liIdx === 0) doc.text('•', marginX + 6, y);
+              doc.text(line, marginX + 20, y);
+              y += lh;
+            });
+            y += 4;
+            continue;
+          }
+
+          // Paragraph
+          const size = 11.5;
+          const lh = 18;
+          doc.setFont('times', 'normal');
+          doc.setFontSize(size);
+          doc.setTextColor(28, 28, 32);
+          const lines = doc.splitTextToSize(block.text, maxW);
+          for (const line of lines) {
+            ensureSpace(lh);
+            doc.text(line, marginX, y);
+            y += lh;
+          }
+          y += 8;
+        }
+      });
+
+      // Subtle footer page numbers (skip title page if present)
+      const totalPages = doc.getNumberOfPages();
+      const firstNumberedPage = includeTitlePage ? 2 : 1;
+      for (let p = firstNumberedPage; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.setFont('times', 'normal');
+        doc.setFontSize(9.5);
+        doc.setTextColor(128, 128, 136);
+        const label = String(p - firstNumberedPage + 1);
+        doc.text(label, pageW / 2, pageH - 32, {align: 'center'});
+      }
+
+      doc.save(`${slug}.pdf`);
+      onNotice(`Downloaded ${slug}.pdf (${totalWords.toLocaleString()} words).`);
+    } catch {
+      onNotice('Could not generate PDF. Try downloading HTML or Markdown.', 'error');
+    }
+  };
+
   const handlePrintPdf = () => {
     if (selectedNotes.length === 0) {
       onNotice('Select at least one chapter to compile.', 'error');
@@ -232,7 +510,7 @@ export function CompileManuscriptModal({
         iframe.contentWindow?.focus();
         iframe.contentWindow?.print();
       } catch {
-        onNotice('Printing is blocked in this view. Download HTML instead.', 'error');
+        onNotice('Printing is blocked in this view. Use Download PDF instead.', 'error');
       } finally {
         window.setTimeout(() => iframe.remove(), 1200);
       }
@@ -395,31 +673,42 @@ export function CompileManuscriptModal({
           </div>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-zinc-900/10 px-5 py-3 dark:border-white/10">
-          <button
-            type="button"
-            onClick={handleDownloadMd}
-            className="glass-btn px-3.5 py-1.5 text-xs font-medium"
-          >
-            <FileText className="h-3.5 w-3.5" />
-            Markdown (.md)
-          </button>
-          <button
-            type="button"
-            onClick={handleDownloadHtml}
-            className="glass-btn px-3.5 py-1.5 text-xs font-medium"
-          >
-            <Download className="h-3.5 w-3.5" />
-            HTML (.html)
-          </button>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-zinc-900/10 px-5 py-3 dark:border-white/10">
           <button
             type="button"
             onClick={handlePrintPdf}
-            className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
+            className="glass-btn px-3 py-1.5 text-xs font-medium"
+            title="Open system print dialog"
           >
             <Printer className="h-3.5 w-3.5" />
-            Print / Save PDF
+            Print
           </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadMd}
+              className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Markdown (.md)
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadHtml}
+              className="glass-btn px-3.5 py-1.5 text-xs font-medium"
+            >
+              <Download className="h-3.5 w-3.5" />
+              HTML (.html)
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadPdf}
+              className="glass-btn-primary px-4 py-1.5 text-xs font-medium"
+            >
+              <FileDown className="h-3.5 w-3.5" />
+              Download PDF (.pdf)
+            </button>
+          </div>
         </div>
       </div>
     </div>

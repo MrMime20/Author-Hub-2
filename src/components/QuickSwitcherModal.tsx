@@ -19,6 +19,7 @@ import type {
   WorldEntry,
 } from '../types.ts';
 import type {FlatNoteRef} from '../utils/storage.ts';
+import {stripHtml} from '../utils/storage.ts';
 
 export type QuickJumpTarget =
   | {type: 'note'; id: string}
@@ -36,6 +37,8 @@ interface QuickItem {
   group: string;
   target: QuickJumpTarget;
   accent?: string;
+  searchExtra?: string;
+  bodyText?: string;
 }
 
 interface QuickSwitcherModalProps {
@@ -77,12 +80,14 @@ export function QuickSwitcherModal({
   const allItems = useMemo<QuickItem[]>(() => {
     const out: QuickItem[] = [];
     for (const n of notes) {
+      const plain = stripHtml(n.node.content).replace(/\s+/g, ' ').trim();
       out.push({
         key: `note-${n.id}`,
         label: n.name,
         subtitle: n.folderPath ? `Note · ${n.folderPath}` : 'Note',
         group: 'Notes',
         target: {type: 'note', id: n.id},
+        bodyText: plain,
       });
     }
     for (const c of characters) {
@@ -93,6 +98,9 @@ export function QuickSwitcherModal({
         group: 'Characters',
         target: {type: 'character', id: c.id},
         accent: c.accentColor,
+        searchExtra: [c.alias, c.occupation, c.faction, c.backstory, c.personality, c.species, c.origin]
+          .filter(Boolean)
+          .join(' '),
       });
     }
     for (const w of worldEntries) {
@@ -105,6 +113,7 @@ export function QuickSwitcherModal({
         group: 'World DB',
         target: {type: 'world', id: w.id},
         accent: w.color,
+        searchExtra: [w.origin, w.summary, w.properties, ...w.tags].filter(Boolean).join(' '),
       });
     }
     for (const tl of timelines) {
@@ -123,6 +132,7 @@ export function QuickSwitcherModal({
           group: 'Timeline Events',
           target: {type: 'event', timelineId: tl.id, eventId: ev.id},
           accent: ev.color,
+          searchExtra: [ev.summary, ev.notes].filter(Boolean).join(' '),
         });
       }
     }
@@ -133,6 +143,7 @@ export function QuickSwitcherModal({
         subtitle: `Mind Map · ${mm.nodes.length} nodes`,
         group: 'Mind Maps',
         target: {type: 'mindmap', id: mm.id},
+        searchExtra: mm.nodes.map((nd) => nd.label).join(' '),
       });
     }
     for (const m of maps) {
@@ -143,6 +154,17 @@ export function QuickSwitcherModal({
         group: 'Maps',
         target: {type: 'map', id: m.id},
       });
+      for (const loc of m.locations) {
+        out.push({
+          key: `pin-${m.id}-${loc.id}`,
+          label: loc.name,
+          subtitle: `Pin on ${m.name}`,
+          group: 'Map Pins',
+          target: {type: 'map', id: m.id},
+          accent: loc.color,
+          searchExtra: [loc.notes, loc.kind].filter(Boolean).join(' '),
+        });
+      }
     }
     return out;
   }, [notes, characters, worldEntries, timelines, mindMaps, maps]);
@@ -150,19 +172,43 @@ export function QuickSwitcherModal({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return allItems.slice(0, 40);
-    return allItems
-      .filter(
-        (item) =>
-          item.label.toLowerCase().includes(q) ||
-          item.subtitle.toLowerCase().includes(q) ||
-          item.group.toLowerCase().includes(q)
-      )
-      .sort((a, b) => {
-        const aStarts = a.label.toLowerCase().startsWith(q) ? 0 : 1;
-        const bStarts = b.label.toLowerCase().startsWith(q) ? 0 : 1;
-        if (aStarts !== bStarts) return aStarts - bStarts;
-        return a.label.localeCompare(b.label);
-      })
+
+    const makeSnippet = (text: string): string | null => {
+      const idx = text.toLowerCase().indexOf(q);
+      if (idx === -1) return null;
+      const start = Math.max(0, idx - 32);
+      const end = Math.min(text.length, idx + q.length + 56);
+      const prefix = start > 0 ? '…' : '';
+      const suffix = end < text.length ? '…' : '';
+      return `${prefix}${text.slice(start, end).trim()}${suffix}`;
+    };
+
+    const matched: (QuickItem & {rank: number})[] = [];
+    for (const item of allItems) {
+      const labelLower = item.label.toLowerCase();
+      const subLower = item.subtitle.toLowerCase();
+      const groupLower = item.group.toLowerCase();
+      const extraLower = (item.searchExtra ?? '').toLowerCase();
+      const bodyLower = (item.bodyText ?? '').toLowerCase();
+
+      if (labelLower.startsWith(q)) {
+        matched.push({...item, rank: 0});
+      } else if (labelLower.includes(q)) {
+        matched.push({...item, rank: 1});
+      } else if (subLower.includes(q) || groupLower.includes(q) || extraLower.includes(q)) {
+        matched.push({...item, rank: 2});
+      } else if (bodyLower.includes(q) && item.bodyText) {
+        const snippet = makeSnippet(item.bodyText);
+        matched.push({
+          ...item,
+          subtitle: snippet ? `"${snippet}"` : item.subtitle,
+          rank: 3,
+        });
+      }
+    }
+
+    return matched
+      .sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label))
       .slice(0, 45);
   }, [allItems, query]);
 
@@ -220,7 +266,11 @@ export function QuickSwitcherModal({
       case 'mindmap':
         return <Share2 className="h-3.5 w-3.5" />;
       case 'map':
-        return <Compass className="h-3.5 w-3.5" />;
+        return item.group === 'Map Pins' ? (
+          <MapPin className="h-3.5 w-3.5" />
+        ) : (
+          <Compass className="h-3.5 w-3.5" />
+        );
     }
   };
 

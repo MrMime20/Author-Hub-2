@@ -12,6 +12,7 @@ import {
   FolderPlus,
   Gauge,
   GitBranch,
+  HelpCircle,
   History,
   Image as ImageIcon,
   Link2,
@@ -45,6 +46,7 @@ import {CustomMetadataModal} from './components/CustomMetadataModal.tsx';
 import {Dashboard} from './components/Dashboard.tsx';
 import {FileTree} from './components/FileTree.tsx';
 import {GeneratorsWorkspace, type GeneratorTab} from './components/GeneratorsWorkspace.tsx';
+import {KeyboardShortcutsModal} from './components/KeyboardShortcutsModal.tsx';
 import {LinkNoteModal} from './components/LinkNoteModal.tsx';
 import {MapLibraryWorkspace} from './components/MapLibraryWorkspace.tsx';
 import {MindMapWorkspace} from './components/MindMapWorkspace.tsx';
@@ -190,6 +192,7 @@ export default function App() {
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [compileModalOpen, setCompileModalOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [focusWorldEntryId, setFocusWorldEntryId] = useState<string | null>(null);
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
@@ -642,22 +645,69 @@ export default function App() {
 
   const isFocusActive = focusMode && workspaceSection === 'notes' && Boolean(activeFile);
 
-  // Global keyboard shortcuts: Cmd/Ctrl+K quick switcher, Cmd/Ctrl+Shift+F focus mode, Escape exits focus mode
+  const activeFileWords = useMemo(
+    () => (activeFile ? countWordStats(activeFile.content).words : 0),
+    [activeFile]
+  );
+
+  const handleEditorShortcut = (action: 'focus' | 'quickSwitcher' | 'escape') => {
+    if (!activeProject) return;
+    if (action === 'quickSwitcher') {
+      setQuickSwitcherOpen((prev) => !prev);
+      return;
+    }
+    if (action === 'focus') {
+      if (workspaceSection === 'notes' && activeFile) {
+        setFocusMode((prev) => !prev);
+      }
+      return;
+    }
+    if (
+      action === 'escape' &&
+      focusMode &&
+      !quickSwitcherOpen &&
+      !compileModalOpen &&
+      !shortcutsOpen &&
+      !linkNoteModalOpen &&
+      !wallpaperModalOpen &&
+      !customMetaOpen &&
+      !newTimelineModalOpen &&
+      !projectModal.open &&
+      !characterModal.open &&
+      !pendingConfirm
+    ) {
+      setFocusMode(false);
+    }
+  };
+
+  // Global keyboard shortcuts: Cmd/Ctrl+K quick switcher, Cmd/Ctrl+Shift+F focus mode, Shift+? shortcuts, Escape exits focus mode
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!activeProject) return;
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
-      if (mod && key === 'k') {
+      if (mod && !e.shiftKey && (e.code === 'KeyK' || key === 'k')) {
         e.preventDefault();
         setQuickSwitcherOpen((prev) => !prev);
         return;
       }
-      if (mod && e.shiftKey && key === 'f') {
+      if (mod && e.shiftKey && (e.code === 'KeyF' || key === 'f')) {
         if (workspaceSection === 'notes' && activeFile) {
           e.preventDefault();
           setFocusMode((prev) => !prev);
         }
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const typingInField =
+        Boolean(target) &&
+        (target!.tagName === 'INPUT' ||
+          target!.tagName === 'TEXTAREA' ||
+          target!.tagName === 'SELECT' ||
+          target!.isContentEditable);
+      if (!mod && e.key === '?' && !typingInField) {
+        e.preventDefault();
+        setShortcutsOpen((prev) => !prev);
         return;
       }
       if (
@@ -665,6 +715,7 @@ export default function App() {
         focusMode &&
         !quickSwitcherOpen &&
         !compileModalOpen &&
+        !shortcutsOpen &&
         !linkNoteModalOpen &&
         !wallpaperModalOpen &&
         !customMetaOpen &&
@@ -685,6 +736,7 @@ export default function App() {
     focusMode,
     quickSwitcherOpen,
     compileModalOpen,
+    shortcutsOpen,
     linkNoteModalOpen,
     wallpaperModalOpen,
     customMetaOpen,
@@ -1623,6 +1675,12 @@ export default function App() {
     setNotice({text: 'Word-count goals updated.', tone: 'info'});
   };
 
+  const closeSidebarOnMobile = () => {
+    if (window.innerWidth < 768) {
+      setSidebarOpen(false);
+    }
+  };
+
   const handleQuickJump = (target: QuickJumpTarget) => {
     setFocusMode(false);
     if (target.type === 'note') {
@@ -1644,6 +1702,7 @@ export default function App() {
       setActiveMapId(target.id);
       setWorkspaceSection('maps');
     }
+    closeSidebarOnMobile();
   };
 
   const activeLinkedWorldEntries = useMemo(() => {
@@ -1740,6 +1799,7 @@ export default function App() {
     setActiveCommentId(null);
     setPendingCommentQuote(null);
     updateActiveProject((proj) => ({...proj, activeFile: id}));
+    closeSidebarOnMobile();
   };
 
   const handleToggleFolder = (id: string) => {
@@ -2125,6 +2185,15 @@ export default function App() {
           />
         ) : (
           <>
+            {/* Mobile tap-to-close backdrop for slide-over sidebar */}
+            {sidebarOpen && !isFocusActive && (
+              <div
+                aria-hidden="true"
+                onClick={() => setSidebarOpen(false)}
+                className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px] md:hidden"
+              />
+            )}
+
             {/* Smoothly collapsible sidebar shell */}
             <div
               className="sidebar-shell"
@@ -2766,6 +2835,15 @@ export default function App() {
                     )}
                     <button
                       type="button"
+                      onClick={() => setShortcutsOpen(true)}
+                      title="Keyboard shortcuts (Shift+?)"
+                      aria-label="Keyboard shortcuts"
+                      className="glass-btn h-8 w-8 p-0"
+                    >
+                      <HelpCircle className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setWallpaperModalOpen(true)}
                       title="Background & appearance"
                       aria-label="Background and appearance"
@@ -2797,7 +2875,7 @@ export default function App() {
               {!isFocusActive && (
               <header
                 data-lg-surface
-                className="glass-panel glass-panel-pill animate-glass-panel flex h-14 min-w-0 shrink-0 items-center overflow-hidden px-5"
+                className="glass-panel glass-panel-pill animate-glass-panel flex h-14 min-w-0 shrink-0 items-center overflow-hidden px-3 sm:px-5"
               >
                 <div
                   className="header-expand-slot"
@@ -2933,12 +3011,12 @@ export default function App() {
                             editorActionsRef.current?.captureNoteLinkSelection();
                             setLinkNoteModalOpen(true);
                           }}
-                          title="Link this note to another note"
+                          title="Link this note to another note or World DB entry"
                           aria-label="Link note"
-                          className="glass-btn px-2.5 py-1 text-[11px] font-medium"
+                          className="glass-btn px-2 py-1 text-[11px] font-medium sm:px-2.5"
                         >
                           <Link2 className="h-3 w-3" />
-                          <span className="hidden sm:inline">Link Note</span>
+                          <span className="hidden lg:inline">Link</span>
                         </button>
                       )}
                       {activeFile && (
@@ -2947,10 +3025,10 @@ export default function App() {
                           onClick={handleStartComment}
                           title="Add comment on selected text or paragraph"
                           aria-label="Add comment"
-                          className="glass-btn px-2.5 py-1 text-[11px] font-medium"
+                          className="glass-btn px-2 py-1 text-[11px] font-medium sm:px-2.5"
                         >
                           <MessageSquare className="h-3 w-3" />
-                          <span className="hidden sm:inline">Comment</span>
+                          <span className="hidden xl:inline">Comment</span>
                         </button>
                       )}
                       {activeFile && (
@@ -3127,9 +3205,16 @@ export default function App() {
 
               {/* Floating Focus Mode Exit Pill */}
               {isFocusActive && (
-                <div className="fixed right-5 top-4 z-30 flex items-center gap-2 rounded-full border border-white/60 bg-white/80 px-3 py-1.5 text-xs font-medium text-zinc-800 shadow-[0_14px_34px_-12px_rgba(15,23,42,0.3)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/80 dark:text-zinc-100">
-                  <span className="max-w-[160px] truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                <div className="fixed right-4 top-4 z-30 flex items-center gap-2 rounded-full border border-white/60 bg-white/80 px-3 py-1.5 text-xs font-medium text-zinc-800 shadow-[0_14px_34px_-12px_rgba(15,23,42,0.3)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/80 dark:text-zinc-100">
+                  <span className="max-w-[140px] truncate text-[11px] text-zinc-500 sm:max-w-[180px] dark:text-zinc-400">
                     {activeFile?.name}
+                  </span>
+                  <span className="h-3 w-px bg-zinc-900/15 dark:bg-white/15" />
+                  <span className="tabular-nums text-[11px] text-zinc-600 dark:text-zinc-300">
+                    {activeFileWords.toLocaleString()}w
+                    {activeProject.wordGoal && activeProject.wordGoal > 0
+                      ? ` · ${Math.min(999, Math.round((totalBookWords / activeProject.wordGoal) * 100))}%`
+                      : ''}
                   </span>
                   {wpmSession && wpmLiveSummary && (
                     <>
@@ -3148,6 +3233,7 @@ export default function App() {
                     type="button"
                     onClick={() => setFocusMode(false)}
                     className="inline-flex items-center gap-1 text-[11px] font-medium hover:text-[#0058B8] dark:hover:text-[#5AC8FA]"
+                    title="Exit focus mode (Esc or Cmd/Ctrl+Shift+F)"
                   >
                     <Maximize2 className="h-3 w-3" />
                     Exit Focus
@@ -3174,6 +3260,7 @@ export default function App() {
                           onSelectComment={handleSelectComment}
                           onOpenNoteLink={handleOpenLinkedNote}
                           onTypingActivity={handleTypingActivity}
+                          onShortcut={handleEditorShortcut}
                           onChange={handleContentChange}
                           onSaveNow={handleSaveNow}
                         />
@@ -3436,8 +3523,22 @@ export default function App() {
                 ) : (
                   <WorldCodexWorkspace
                     entries={activeWorldEntries}
+                    notes={allBookNotes}
+                    maps={activeMaps}
+                    mindMaps={activeMindMaps}
                     focusEntryId={focusWorldEntryId}
                     onConsumeFocusEntry={() => setFocusWorldEntryId(null)}
+                    onOpenNote={handleSelectFile}
+                    onOpenMap={(mapId) => {
+                      setActiveMapId(mapId);
+                      setWorkspaceSection('maps');
+                      closeSidebarOnMobile();
+                    }}
+                    onOpenMindMap={(mmId) => {
+                      setActiveMindMapId(mmId);
+                      setWorkspaceSection('mindmaps');
+                      closeSidebarOnMobile();
+                    }}
                     onChangeEntries={handleChangeWorldEntries}
                     onNotice={(text, tone = 'info') => setNotice({text, tone})}
                   />
@@ -3543,6 +3644,9 @@ export default function App() {
           onNotice={(text, tone = 'info') => setNotice({text, tone})}
         />
       )}
+
+      {/* Keyboard Shortcuts Cheat-Sheet Modal */}
+      <KeyboardShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
       {/* Floating Glass Toast */}
       {notice && (

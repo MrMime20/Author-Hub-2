@@ -1202,7 +1202,7 @@ export function CorkboardView({
                         ),
                       }))
                     }
-                    className="min-w-0 flex-1 rounded bg-white/55 px-2 py-0.5 text-xs font-bold tracking-tight text-zinc-900 outline-none focus:bg-white/90"
+                    className="min-w-0 flex-1 rounded bg-white/75 px-2 py-0.5 text-xs font-bold tracking-tight text-zinc-900 outline-none focus:bg-white/95"
                   />
                   <div className="flex items-center gap-1">
                     {STICKY_COLORS.map((col) => (
@@ -1234,7 +1234,7 @@ export function CorkboardView({
                       }
                       title="Delete group frame (keeps notes)"
                       aria-label="Delete group"
-                      className="ml-1 rounded-full bg-white/55 p-1 text-zinc-700 hover:bg-red-500 hover:text-white"
+                      className="ml-1 rounded-full bg-white/75 p-1 text-zinc-800 hover:bg-red-500 hover:text-white"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -1456,16 +1456,16 @@ export function CorkboardView({
                         onUpdateNoteMeta(linkedRef.id, {status: e.target.value as ChapterStatus})
                       }
                       aria-label={`Status for ${linkedRef.name}`}
-                      className="cursor-pointer rounded-full border border-black/15 bg-white/65 px-2 py-0.5 text-[10px] font-semibold text-zinc-800 outline-none"
+                      className="cursor-pointer rounded-full border border-black/15 bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-zinc-900 outline-none"
                     >
                       {CHAPTER_STATUS_OPTIONS.map((opt) => (
-                        <option key={opt} value={opt}>
+                        <option key={opt} value={opt} className="bg-white text-zinc-900">
                           {opt}
                         </option>
                       ))}
                     </select>
                   ) : (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-black/[0.06] px-2 py-0.5 text-[10px] font-semibold text-zinc-700">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-black/[0.08] px-2 py-0.5 text-[10px] font-semibold text-zinc-900">
                       <StickyNote className="h-2.5 w-2.5" />
                       {isMissingNote ? 'Missing note' : 'Sticky'}
                     </span>
@@ -1498,7 +1498,7 @@ export function CorkboardView({
                           : 'Remove sticky note'
                       }
                       aria-label="Remove from board"
-                      className="ml-1 rounded p-0.5 text-zinc-600 transition hover:bg-black/10 hover:text-zinc-900"
+                      className="ml-1 rounded p-0.5 text-zinc-800 transition hover:bg-black/10 hover:text-zinc-950"
                     >
                       {isLinked ? <PinOff className="h-3.5 w-3.5" /> : <X className="h-3.5 w-3.5" />}
                     </button>
@@ -1534,7 +1534,7 @@ export function CorkboardView({
                       }))
                     }
                     placeholder="Sticky title..."
-                    className="mb-1.5 w-full rounded bg-transparent text-[13.5px] font-bold text-zinc-900 placeholder:text-zinc-500/70 outline-none focus:bg-white/45"
+                    className="mb-1.5 w-full rounded bg-transparent text-[13.5px] font-bold text-zinc-950 placeholder:text-zinc-700/75 outline-none focus:bg-white/55"
                     style={{fontFamily: 'var(--font-display)'}}
                   />
                 )}
@@ -1560,7 +1560,7 @@ export function CorkboardView({
                       ? snippet || 'Jot a quick synopsis for this scene...'
                       : 'Write a quick idea, beat, or reminder...'
                   }
-                  className="mb-2 w-full flex-1 resize-none rounded bg-black/[0.03] px-2 py-1 text-[11.5px] leading-relaxed text-zinc-800 placeholder:text-zinc-500/80 outline-none focus:bg-white/55"
+                  className="mb-2 w-full flex-1 resize-none rounded bg-black/[0.04] px-2 py-1 text-[11.5px] leading-relaxed text-zinc-900 placeholder:text-zinc-700/75 outline-none focus:bg-white/60"
                 />
 
                 {/* Footer */}
@@ -1576,7 +1576,7 @@ export function CorkboardView({
                         />
                       </div>
                     )}
-                    <div className="flex items-center justify-between gap-2 text-[10.5px] text-zinc-700">
+                    <div className="flex items-center justify-between gap-2 text-[10.5px] text-zinc-900">
                       <div className="flex min-w-0 items-center gap-1.5">
                         {pov ? (
                           <>
@@ -1596,7 +1596,7 @@ export function CorkboardView({
                       <button
                         type="button"
                         onClick={() => onOpenNote(linkedRef.id)}
-                        className="shrink-0 font-semibold text-[#0058B8] hover:underline"
+                        className="shrink-0 font-semibold text-[#004999] hover:underline"
                       >
                         Open
                       </button>
@@ -1604,12 +1604,12 @@ export function CorkboardView({
                   </div>
                 ) : (
                   <div className="flex items-center justify-between border-t border-black/10 pt-2 text-[10.5px]">
-                    <span className="text-zinc-600">Freeform note</span>
+                    <span className="font-medium text-zinc-800">Freeform note</span>
                     {!isMissingNote && (
                       <button
                         type="button"
                         onClick={() => handleConvertStickyToNote(card)}
-                        className="inline-flex items-center gap-1 font-semibold text-[#0058B8] hover:underline"
+                        className="inline-flex items-center gap-1 font-semibold text-[#004999] hover:underline"
                       >
                         <FilePlus2 className="h-3 w-3" />
                         To Note

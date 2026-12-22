@@ -323,6 +323,47 @@ body {
   color: rgba(226, 232, 240, 0.78);
 }
 
+/* Sticky notes always have light pastel paper backgrounds, so keep ink dark in dark mode / auto-contrast */
+[data-cb-card],
+[data-auto-contrast="light"] .glass-panel [data-cb-card],
+[data-auto-contrast="light"] .glass-panel [data-cb-card] h1,
+[data-auto-contrast="light"] .glass-panel [data-cb-card] h2,
+[data-auto-contrast="light"] .glass-panel [data-cb-card] h3,
+[data-auto-contrast="light"] .glass-panel [data-cb-card] .text-zinc-900,
+[data-auto-contrast="light"] .glass-panel [data-cb-card] .text-zinc-800,
+[data-auto-contrast="light"] .glass-panel [data-cb-card] .text-zinc-700,
+[data-auto-contrast="light"] .glass-panel [data-cb-card] .text-zinc-600,
+[data-auto-contrast="light"] .glass-panel [data-cb-card] .text-zinc-500,
+[data-auto-contrast="light"] .glass-panel [data-cb-card] .text-zinc-400,
+[data-cb-card] input,
+[data-cb-card] textarea,
+[data-cb-card] select,
+[data-cb-card] button.text-zinc-600,
+[data-cb-card] button.text-zinc-700,
+[data-cb-card] span.text-zinc-600,
+[data-cb-card] span.text-zinc-700,
+[data-cb-card] div.text-zinc-700 {
+  color: #18181b;
+  text-shadow: none;
+}
+
+[data-cb-card] input::placeholder,
+[data-cb-card] textarea::placeholder {
+  color: rgba(39, 39, 42, 0.62);
+}
+
+[data-auto-contrast="light"] .glass-panel [data-cb-card] .text-\[\#0058B8\],
+[data-cb-card] .text-\[\#0058B8\] {
+  color: #004999;
+  text-shadow: none;
+}
+
+[data-auto-contrast="light"] .glass-panel [data-cb-group] input,
+[data-auto-contrast="light"] .glass-panel [data-cb-group] button {
+  color: #18181b;
+  text-shadow: none;
+}
+
 [data-auto-contrast="dark"] .glass-panel,
 [data-auto-contrast="dark"] .glass-btn,
 [data-auto-contrast="dark"] .glass-icon-btn {

@@ -5231,6 +5231,7 @@ export default function App() {
       {activeProject && (
         <DiagnosticsModal
           open={diagnosticsOpen}
+          projectId={activeProject.id}
           notes={allBookNotes}
           activeFileId={activeFile?.id ?? null}
           characters={activeCharacters}

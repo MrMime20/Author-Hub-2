@@ -324,6 +324,7 @@ export function RichTextEditor({
   const [linkPopover, setLinkPopover] = useState<ActiveLinkPopover | null>(null);
   const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
   const [mentionMenu, setMentionMenu] = useState<{
+    trigger: '@' | '[[';
     query: string;
     anchorBox: {left: number; right: number; top: number; bottom: number};
     activeIndex: number;
@@ -747,71 +748,6 @@ export function RichTextEditor({
             },
           });
 
-          const registerLoreAutocompleter = (name: string, trigger: string) => {
-            editor.ui.registry.addAutocompleter(name, {
-              trigger,
-              minChars: 0,
-              columns: 1,
-              matches: (_rng, text) => !text.includes('\n'),
-              fetch: (pattern) => {
-                const q = pattern.trim().toLowerCase();
-                const all = loreLinkTargetsRef.current;
-                const filtered = all
-                  .filter((t) => {
-                    if (!q) return true;
-                    return (
-                      t.label.toLowerCase().includes(q) ||
-                      LORE_TYPE_LABEL[t.type].toLowerCase().includes(q)
-                    );
-                  })
-                  .slice(0, 12);
-                return Promise.resolve(
-                  filtered.map((t) => ({
-                    type: 'autocompleteitem' as const,
-                    value: JSON.stringify(t),
-                    text: `${t.label}  ·  ${LORE_TYPE_LABEL[t.type]}`,
-                  }))
-                );
-              },
-              onAction: (autocompleteApi, rng, value) => {
-                try {
-                  const target = JSON.parse(value) as LoreLinkTarget;
-                  editor.selection.setRng(rng);
-                  const doc = editor.getDoc();
-                  const href = target.subId
-                    ? `#lore:${target.type}:${target.id}:${target.subId}`
-                    : `#lore:${target.type}:${target.id}`;
-                  editor.undoManager.transact(() => {
-                    const anchor = doc.createElement('a');
-                    anchor.setAttribute('href', href);
-                    anchor.setAttribute('data-lore-type', target.type);
-                    anchor.setAttribute('data-lore-id', target.id);
-                    if (target.subId) anchor.setAttribute('data-lore-sub-id', target.subId);
-                    if (target.type === 'note') anchor.setAttribute('data-note-link', target.id);
-                    anchor.setAttribute('class', `lore-link lore-link-${target.type}`);
-                    anchor.setAttribute('title', `${LORE_TYPE_PREFIX[target.type]}: ${target.label}`);
-                    anchor.textContent = target.label;
-                    const activeRng = editor.selection.getRng();
-                    activeRng.deleteContents();
-                    activeRng.insertNode(anchor);
-                    const space = doc.createTextNode('\u00A0');
-                    anchor.parentNode?.insertBefore(space, anchor.nextSibling);
-                    const afterRng = doc.createRange();
-                    afterRng.setStartAfter(space);
-                    afterRng.collapse(true);
-                    editor.selection.setRng(afterRng);
-                  });
-                  onChangeRef.current(noteIdRef.current, sanitizeHtml(editor.getContent()));
-                } catch {
-                  // ignore malformed value
-                }
-                autocompleteApi.hide();
-              },
-            });
-          };
-          registerLoreAutocompleter('lorementions', '@');
-          registerLoreAutocompleter('lorebrackets', '[[');
-
           editor.on('init', () => {
             if (cancelled) {
               editor.remove();
@@ -995,13 +931,15 @@ export function RichTextEditor({
             }
             const caretOffset = rng.startOffset;
             const before = (textNode.textContent ?? '').slice(0, caretOffset);
-            const match = before.match(/(?:^|[\s([{"'“‘—–])@([^\n@]{0,28})$/);
-            if (!match) {
+            const bracketMatch = before.match(/\[\[([^\n[\]]{0,28})$/);
+            const atMatch = bracketMatch ? null : before.match(/(?:^|[\s([{"'“‘—–])@([^\n@]{0,28})$/);
+            if (!bracketMatch && !atMatch) {
               setMentionMenu(null);
               return;
             }
-            const query = match[1];
-            const startOffset = caretOffset - query.length - 1;
+            const trigger: '@' | '[[' = bracketMatch ? '[[' : '@';
+            const query = bracketMatch ? bracketMatch[1] : atMatch![1];
+            const startOffset = caretOffset - query.length - trigger.length;
             const iframeEl = editor.getContainer().querySelector('iframe');
             const iframeRect = iframeEl ? iframeEl.getBoundingClientRect() : null;
             const caretRange = editor.getDoc().createRange();
@@ -1027,9 +965,10 @@ export function RichTextEditor({
                   bottom: Math.max(rawRect.bottom, rawRect.top + 18),
                 };
             setMentionMenu((prev) => ({
+              trigger,
               query,
               anchorBox,
-              activeIndex: prev && prev.query === query ? prev.activeIndex : 0,
+              activeIndex: prev && prev.trigger === trigger && prev.query === query ? prev.activeIndex : 0,
               textNode,
               startOffset,
               endOffset: caretOffset,
@@ -1244,7 +1183,7 @@ export function RichTextEditor({
 
   const insertMentionTarget = (
     target: LoreLinkTarget,
-    menu: {textNode: Text; startOffset: number; endOffset: number}
+    menu: {trigger: '@' | '[['; textNode: Text; startOffset: number; endOffset: number}
   ) => {
     const editor = editorRef.current;
     if (!editor) return;
@@ -1257,10 +1196,41 @@ export function RichTextEditor({
       : `#lore:${target.type}:${target.id}`;
     editor.undoManager.transact(() => {
       try {
+        // Resolve the live text node and exact trigger range so @ or [[ is always completely removed
+        let node: Text = menu.textNode;
+        let start = menu.startOffset;
+        let end = menu.endOffset;
+        if (!node.isConnected) {
+          const curRng = sel.getRng();
+          if (curRng && curRng.startContainer.nodeType === Node.TEXT_NODE) {
+            node = curRng.startContainer as Text;
+            end = curRng.startOffset;
+          }
+        }
+        const text = node.textContent ?? '';
+        const clampedEnd = Math.min(Math.max(0, end), text.length);
+        const beforeEnd = text.slice(0, clampedEnd);
+        const liveBracket = beforeEnd.match(/\[\[([^\n[\]]{0,28})$/);
+        const liveAt = liveBracket ? null : beforeEnd.match(/(?:^|[\s([{"'“‘—–])@([^\n@]{0,28})$/);
+        if (liveBracket) {
+          start = clampedEnd - liveBracket[1].length - 2;
+        } else if (liveAt) {
+          start = clampedEnd - liveAt[1].length - 1;
+        } else {
+          // Verify stored start matches trigger; otherwise search backwards cleanly
+          const expectedSlice = text.slice(Math.max(0, start), clampedEnd);
+          if (!expectedSlice.startsWith(menu.trigger)) {
+            const fallbackIdx = beforeEnd.lastIndexOf(menu.trigger);
+            if (fallbackIdx >= 0) start = fallbackIdx;
+          }
+        }
+        let finalEnd = clampedEnd;
+        if (menu.trigger === '[[' && text.slice(finalEnd, finalEnd + 2) === ']]') {
+          finalEnd += 2;
+        }
         const rng = doc.createRange();
-        const maxLen = menu.textNode.textContent?.length ?? 0;
-        rng.setStart(menu.textNode, Math.min(menu.startOffset, maxLen));
-        rng.setEnd(menu.textNode, Math.min(menu.endOffset, maxLen));
+        rng.setStart(node, Math.max(0, Math.min(start, text.length)));
+        rng.setEnd(node, Math.max(0, Math.min(finalEnd, text.length)));
         rng.deleteContents();
         const anchor = doc.createElement('a');
         anchor.setAttribute('href', href);
@@ -1523,12 +1493,14 @@ export function RichTextEditor({
             }`}
           >
             <div className="flex items-center justify-between px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
-              <span>Link lore {mentionMenu.query ? `· "@${mentionMenu.query}"` : ''}</span>
+              <span>
+                Link lore {mentionMenu.query ? `· "${mentionMenu.trigger}${mentionMenu.query}"` : `(${mentionMenu.trigger})`}
+              </span>
               <span>↑↓ Enter</span>
             </div>
             {mentionMatches.length === 0 ? (
               <div className="px-2.5 py-2.5 text-xs text-zinc-500 dark:text-zinc-400">
-                No match for “@{mentionMenu.query}”
+                No match for “{mentionMenu.trigger}{mentionMenu.query}”
               </div>
             ) : (
               <div className="max-h-60 overflow-y-auto space-y-0.5">

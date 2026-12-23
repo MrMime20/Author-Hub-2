@@ -1,24 +1,53 @@
 import {useMemo, useState} from 'react';
 import {
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  Clock,
   Compass,
+  EyeOff,
   FileText,
   Gauge,
   Info,
   Search,
   ShieldAlert,
   Users,
-  Clock,
   X,
 } from 'lucide-react';
 import type {CharacterProfile, StoryMap, Timeline} from '../types.ts';
 import {runContinuityChecks} from '../utils/continuity.ts';
 import {stripHtml, type FlatNoteRef} from '../utils/storage.ts';
 
+const IGNORED_CONTINUITY_KEY = 'author_hub_ignored_continuity_v1';
+
+function readIgnoredContinuity(projectId: string): string[] {
+  try {
+    const raw = localStorage.getItem(IGNORED_CONTINUITY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, string[]>;
+    return Array.isArray(parsed[projectId]) ? parsed[projectId] : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeIgnoredContinuity(projectId: string, ids: string[]): void {
+  try {
+    const raw = localStorage.getItem(IGNORED_CONTINUITY_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
+    parsed[projectId] = ids;
+    localStorage.setItem(IGNORED_CONTINUITY_KEY, JSON.stringify(parsed));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 interface DiagnosticsModalProps {
   open: boolean;
+  projectId?: string;
   notes: FlatNoteRef[];
   activeFileId: string | null;
   characters?: CharacterProfile[];
@@ -308,6 +337,7 @@ function dialogueBand(pct: number, totalWords: number): string {
 
 export function DiagnosticsModal({
   open,
+  projectId = 'default',
   notes,
   activeFileId,
   characters = [],
@@ -323,10 +353,45 @@ export function DiagnosticsModal({
   const [activeTab, setActiveTab] = useState<'readability' | 'continuity'>('readability');
   const [scope, setScope] = useState<'chapter' | 'book'>('chapter');
   const [selectedNoteId, setSelectedNoteId] = useState<string>(activeFileId ?? notes[0]?.id ?? '');
+  const [ignoredIds, setIgnoredIds] = useState<string[]>(() => readIgnoredContinuity(projectId));
+  const [showIgnored, setShowIgnored] = useState(false);
 
-  const continuityIssues = useMemo(
+  // Sync ignored IDs when switching books
+  const ignoredSet = useMemo(() => new Set(ignoredIds), [ignoredIds]);
+  const [lastProjectId, setLastProjectId] = useState(projectId);
+  if (lastProjectId !== projectId) {
+    setLastProjectId(projectId);
+    setIgnoredIds(readIgnoredContinuity(projectId));
+    setShowIgnored(false);
+  }
+
+  const toggleIgnore = (issueId: string, ignore: boolean) => {
+    setIgnoredIds((prev) => {
+      const next = ignore
+        ? Array.from(new Set([...prev, issueId]))
+        : prev.filter((id) => id !== issueId);
+      writeIgnoredContinuity(projectId, next);
+      return next;
+    });
+  };
+
+  const restoreAllIgnored = () => {
+    setIgnoredIds([]);
+    writeIgnoredContinuity(projectId, []);
+    setShowIgnored(false);
+  };
+
+  const allContinuityIssues = useMemo(
     () => (open ? runContinuityChecks({characters, timelines, maps}) : []),
     [open, characters, timelines, maps]
+  );
+  const continuityIssues = useMemo(
+    () => allContinuityIssues.filter((i) => !ignoredSet.has(i.id)),
+    [allContinuityIssues, ignoredSet]
+  );
+  const ignoredIssues = useMemo(
+    () => allContinuityIssues.filter((i) => ignoredSet.has(i.id)),
+    [allContinuityIssues, ignoredSet]
   );
   const errorCount = continuityIssues.filter((i) => i.severity === 'error').length;
   const warnCount = continuityIssues.filter((i) => i.severity === 'warning').length;
@@ -527,13 +592,18 @@ export function DiagnosticsModal({
           {activeTab === 'continuity' ? (
             <div className="space-y-3">
               {continuityIssues.length === 0 ? (
-                <div className="animate-fade-slide-up py-12 text-center">
+                <div className="animate-fade-slide-up py-10 text-center">
                   <CheckCircle2 className="mx-auto h-8 w-8 text-emerald-500" />
                   <p className="mt-2.5 text-sm font-semibold text-zinc-800 dark:text-zinc-100">
-                    All clear — no continuity issues detected
+                    {ignoredIssues.length > 0
+                      ? 'All active checks cleared'
+                      : 'All clear — no continuity issues detected'}
                   </p>
                   <p className="mx-auto mt-1 max-w-sm text-xs text-zinc-500 dark:text-zinc-400">
-                    Checked {characters.length} characters, {timelines.length} timelines, and {maps.length} maps. Add birth/death years and map scale widths for even deeper checks.
+                    Checked {characters.length} characters, {timelines.length} timelines, and {maps.length} maps.
+                    {ignoredIssues.length > 0
+                      ? ` ${ignoredIssues.length} archived below.`
+                      : ' Add birth/death years and map scale widths for even deeper checks.'}
                   </p>
                 </div>
               ) : (
@@ -584,29 +654,96 @@ export function DiagnosticsModal({
                             </p>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (issue.targetType === 'character') onOpenCharacter?.(issue.targetId);
-                            else if (issue.targetType === 'timeline') onOpenTimeline?.(issue.targetId);
-                            else if (issue.targetType === 'map') onOpenMap?.(issue.targetId);
-                            onClose();
-                          }}
-                          className="glass-btn shrink-0 px-2.5 py-1 text-[11px] font-medium"
-                        >
-                          {issue.targetType === 'character' ? (
-                            <Users className="h-3 w-3" />
-                          ) : issue.targetType === 'timeline' ? (
-                            <Clock className="h-3 w-3" />
-                          ) : (
-                            <Compass className="h-3 w-3" />
-                          )}
-                          Open {issue.targetType}
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => toggleIgnore(issue.id, true)}
+                            title="Ignore and archive this check"
+                            className="glass-btn px-2 py-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                          >
+                            <EyeOff className="h-3 w-3" />
+                            Ignore
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (issue.targetType === 'character') onOpenCharacter?.(issue.targetId);
+                              else if (issue.targetType === 'timeline') onOpenTimeline?.(issue.targetId);
+                              else if (issue.targetType === 'map') onOpenMap?.(issue.targetId);
+                              onClose();
+                            }}
+                            className="glass-btn px-2.5 py-1 text-[11px] font-medium"
+                          >
+                            {issue.targetType === 'character' ? (
+                              <Users className="h-3 w-3" />
+                            ) : issue.targetType === 'timeline' ? (
+                              <Clock className="h-3 w-3" />
+                            ) : (
+                              <Compass className="h-3 w-3" />
+                            )}
+                            Open {issue.targetType}
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
                 </>
+              )}
+
+              {/* Archived / Ignored Continuity Checks */}
+              {ignoredIssues.length > 0 && (
+                <div className="rounded-2xl border border-zinc-900/10 bg-zinc-900/[0.03] p-3 dark:border-white/10 dark:bg-white/[0.04]">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowIgnored((v) => !v)}
+                      className="flex items-center gap-1.5 text-xs font-semibold text-zinc-600 transition hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white"
+                    >
+                      <Archive className="h-3.5 w-3.5" />
+                      <span>Archived / Ignored ({ignoredIssues.length})</span>
+                      <ChevronDown
+                        className="chevron-rotate h-3.5 w-3.5"
+                        data-open={showIgnored ? 'true' : 'false'}
+                      />
+                    </button>
+                    {showIgnored && (
+                      <button
+                        type="button"
+                        onClick={restoreAllIgnored}
+                        className="text-[11px] font-medium text-[#0058B8] hover:underline dark:text-[#5AC8FA]"
+                      >
+                        Restore all
+                      </button>
+                    )}
+                  </div>
+                  <div className="panel-collapse" data-open={showIgnored ? 'true' : 'false'}>
+                    <div className="space-y-1.5 pt-2.5">
+                      {ignoredIssues.map((issue) => (
+                        <div
+                          key={`ign-${issue.id}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-900/8 bg-white/60 px-3 py-2 text-xs opacity-80 dark:border-white/8 dark:bg-zinc-900/45"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-medium text-zinc-700 dark:text-zinc-200">
+                              {issue.title}
+                            </div>
+                            <div className="truncate text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                              {issue.detail}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleIgnore(issue.id, false)}
+                            className="glass-btn shrink-0 px-2 py-1 text-[10.5px] font-medium"
+                          >
+                            <ArchiveRestore className="h-3 w-3" />
+                            Restore
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
               )}
             </div>
           ) : (

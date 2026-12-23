@@ -70,7 +70,12 @@ import {NoteSnapshotsPanel} from './components/NoteSnapshotsPanel.tsx';
 import {ScratchpadDrawer} from './components/ScratchpadDrawer.tsx';
 import {ProjectCover} from './components/ProjectCover.tsx';
 import {ProjectModal, type ProjectDraft} from './components/ProjectModal.tsx';
-import {QuickSwitcherModal, type QuickJumpTarget} from './components/QuickSwitcherModal.tsx';
+import {
+  QuickSwitcherModal,
+  type QuickCommand,
+  type QuickJumpTarget,
+} from './components/QuickSwitcherModal.tsx';
+import {ReaderModeModal} from './components/ReaderModeModal.tsx';
 import {
   RichTextEditor,
   type RichTextEditorActions,
@@ -241,6 +246,7 @@ export default function App() {
   const [snapshotsOpen, setSnapshotsOpen] = useState(false);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [compileModalOpen, setCompileModalOpen] = useState(false);
+  const [readerModeOpen, setReaderModeOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [searchReplaceOpen, setSearchReplaceOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -930,6 +936,7 @@ export default function App() {
       focusMode &&
       !quickSwitcherOpen &&
       !compileModalOpen &&
+      !readerModeOpen &&
       !shortcutsOpen &&
       !linkNoteModalOpen &&
       !wallpaperModalOpen &&
@@ -1001,6 +1008,7 @@ export default function App() {
         focusMode &&
         !quickSwitcherOpen &&
         !compileModalOpen &&
+        !readerModeOpen &&
         !shortcutsOpen &&
         !linkNoteModalOpen &&
         !wallpaperModalOpen &&
@@ -1022,6 +1030,7 @@ export default function App() {
     focusMode,
     quickSwitcherOpen,
     compileModalOpen,
+    readerModeOpen,
     shortcutsOpen,
     linkNoteModalOpen,
     wallpaperModalOpen,
@@ -2406,6 +2415,7 @@ export default function App() {
   };
 
   const handleQuickJump = (target: QuickJumpTarget) => {
+    if (target.type === 'command') return;
     setFocusMode(false);
     if (target.type === 'note') {
       handleSelectFile(target.id);
@@ -3021,6 +3031,212 @@ export default function App() {
       setDriveBusy(false);
     }
   };
+
+  const quickCommands = useMemo<QuickCommand[]>(() => {
+    if (!activeProject) return [];
+    const list: QuickCommand[] = [
+      {
+        id: 'reader-mode',
+        label: 'Open Reader Mode',
+        subtitle: 'Read your book like a finished copy',
+        keywords: 'read preview book ebook paper',
+        accent: '#007AFF',
+        onRun: () => setReaderModeOpen(true),
+      },
+      {
+        id: 'toggle-theme',
+        label: isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+        subtitle: 'Toggle appearance theme',
+        keywords: 'theme dark light appearance mode',
+        accent: '#6366F1',
+        onRun: handleToggleTheme,
+      },
+      {
+        id: 'wpm-toggle',
+        label: !wpmSession
+          ? 'Start WPM Tracker'
+          : wpmSession.status === 'paused'
+            ? 'Resume WPM Tracker'
+            : 'Pause WPM Tracker',
+        subtitle: 'Track live typing speed and words written',
+        shortcut: 'Alt+Shift+W',
+        keywords: 'wpm speed timer sprint words',
+        accent: '#0EA5E9',
+        onRun: () => {
+          if (wpmTrackerRef.current) handleTogglePauseWpm();
+          else handleStartWpm();
+        },
+      },
+    ];
+    if (wpmSession) {
+      list.push({
+        id: 'wpm-stop',
+        label: 'Stop WPM Session',
+        subtitle: 'Save and finish your active writing sprint',
+        shortcut: 'Alt+Shift+S',
+        keywords: 'wpm stop end finish save session',
+        accent: '#EF4444',
+        onRun: handleStopWpm,
+      });
+    }
+    list.push(
+      {
+        id: 'new-note',
+        label: 'New Chapter / Note',
+        subtitle: 'Create a blank note in the book outline',
+        keywords: 'new create add chapter scene note file',
+        accent: '#10B981',
+        onRun: () => {
+          setWorkspaceSection('notes');
+          setNotesViewMode('editor');
+          handleCreateNote(null);
+        },
+      },
+      {
+        id: 'focus-mode',
+        label: focusMode ? 'Exit Focus Mode' : 'Enter Focus Mode',
+        subtitle: 'Distraction-free full-screen drafting',
+        shortcut: '⌘⇧F',
+        keywords: 'focus zen distraction free fullscreen',
+        accent: '#8B5CF6',
+        onRun: () => {
+          if (activeFile) {
+            setWorkspaceSection('notes');
+            setNotesViewMode('editor');
+            setFocusMode((prev) => !prev);
+          } else {
+            setNotice({text: 'Open a note first to enter Focus Mode.', tone: 'info'});
+          }
+        },
+      },
+      {
+        id: 'search-replace',
+        label: 'Book Find & Replace',
+        subtitle: 'Search and replace across every chapter',
+        shortcut: '⌘⇧H',
+        keywords: 'find replace search book global',
+        accent: '#0284C7',
+        onRun: () => setSearchReplaceOpen(true),
+      },
+      {
+        id: 'diagnostics',
+        label: 'Readability & Continuity Checker',
+        subtitle: 'Syllable score, pacing, adverbs, and plot checks',
+        keywords: 'readability syllable flesch continuity check audit lint',
+        accent: '#10B981',
+        onRun: () => setDiagnosticsOpen(true),
+      },
+      {
+        id: 'scratchpad',
+        label: scratchpadOpen ? 'Close Scratchpad' : 'Open Scratchpad',
+        subtitle: 'Quick floating drawer for stray ideas',
+        shortcut: '⌘⇧J',
+        keywords: 'scratchpad notes ideas drawer',
+        accent: '#F59E0B',
+        onRun: () => setScratchpadOpen((prev) => !prev),
+      },
+      {
+        id: 'compile',
+        label: 'Compile Manuscript',
+        subtitle: 'Export your book as a formatted manuscript',
+        keywords: 'compile export manuscript pdf html markdown',
+        accent: '#EC4899',
+        onRun: () => setCompileModalOpen(true),
+      },
+      {
+        id: 'backups',
+        label: 'Safety Backups',
+        subtitle: 'View and restore rolling automatic backups',
+        keywords: 'backup restore safety snapshot history',
+        accent: '#14B8A6',
+        onRun: () => setBackupsOpen(true),
+      },
+      {
+        id: 'export-json',
+        label: 'Export JSON Backup',
+        subtitle: 'Download a full copy of your library',
+        keywords: 'export download json save backup',
+        accent: '#64748B',
+        onRun: handleExportBackup,
+      },
+      {
+        id: 'shortcuts',
+        label: 'Help & Keyboard Guide',
+        subtitle: 'Browse capabilities, tips, and shortcuts',
+        shortcut: '?',
+        keywords: 'help guide shortcuts manual tips capabilities',
+        accent: '#6366F1',
+        onRun: () => setShortcutsOpen(true),
+      },
+      {
+        id: 'ws-notes',
+        label: 'Go to Notes & Chapters',
+        subtitle: 'Switch workspace to Manuscript Editor',
+        keywords: 'workspace go switch notes chapters editor',
+        onRun: () => setWorkspaceSection('notes'),
+      },
+      {
+        id: 'ws-corkboard',
+        label: 'Go to Corkboard',
+        subtitle: 'View chapter cards on the pinboard',
+        keywords: 'workspace go switch corkboard cards index',
+        onRun: () => {
+          setWorkspaceSection('notes');
+          setNotesViewMode('corkboard');
+        },
+      },
+      {
+        id: 'ws-characters',
+        label: 'Go to Characters',
+        subtitle: 'Switch workspace to Character Directory',
+        keywords: 'workspace go switch characters cast bios',
+        onRun: () => setWorkspaceSection('characters'),
+      },
+      {
+        id: 'ws-timelines',
+        label: 'Go to Timelines',
+        subtitle: 'Switch workspace to Chronology & Swimlanes',
+        keywords: 'workspace go switch timelines events swimlanes',
+        onRun: () => setWorkspaceSection('timelines'),
+      },
+      {
+        id: 'ws-mindmaps',
+        label: 'Go to Mind Maps',
+        subtitle: 'Switch workspace to Visual Node Maps',
+        keywords: 'workspace go switch mind map nodes brainstorm',
+        onRun: () => setWorkspaceSection('mindmaps'),
+      },
+      {
+        id: 'ws-maps',
+        label: 'Go to Maps',
+        subtitle: 'Switch workspace to World & Sub-Maps',
+        keywords: 'workspace go switch maps pins travel submap',
+        onRun: () => setWorkspaceSection('maps'),
+      },
+      {
+        id: 'ws-codex',
+        label: 'Go to World DB',
+        subtitle: 'Switch workspace to Lore, Factions & Items',
+        keywords: 'workspace go switch world codex lore wiki factions items',
+        onRun: () => setWorkspaceSection('codex'),
+      },
+      {
+        id: 'ws-generators',
+        label: 'Go to Generators',
+        subtitle: 'Switch workspace to Markov & Spark Generators',
+        keywords: 'workspace go switch generators names prompts markov',
+        onRun: () => setWorkspaceSection('generators'),
+      },
+      {
+        id: 'ws-stats',
+        label: 'Go to Writing Stats',
+        subtitle: 'Switch workspace to WPM & Goal Tracking',
+        keywords: 'workspace go switch stats analytics goals wpm',
+        onRun: () => setWorkspaceSection('stats'),
+      }
+    );
+    return list;
+  }, [activeProject, activeFile, isDark, wpmSession, focusMode, scratchpadOpen]);
 
   return (
     <div className="relative h-screen w-screen overflow-hidden text-zinc-900 dark:text-zinc-100">
@@ -5040,8 +5256,27 @@ export default function App() {
           timelines={activeTimelines}
           mindMaps={activeMindMaps}
           maps={activeMaps}
+          commands={quickCommands}
           onJump={handleQuickJump}
           onClose={() => setQuickSwitcherOpen(false)}
+        />
+      )}
+
+      {/* Finished-Book Reader Mode Modal */}
+      {activeProject && (
+        <ReaderModeModal
+          open={readerModeOpen}
+          bookTitle={activeProject.title}
+          bookSubtitle={activeProject.subtitle}
+          notes={allBookNotes}
+          initialNoteId={activeFile?.id ?? allBookNotes[0]?.id ?? null}
+          defaultDark={isDark}
+          onSelectNote={(noteId) => {
+            setWorkspaceSection('notes');
+            setNotesViewMode('editor');
+            handleSelectFile(noteId);
+          }}
+          onClose={() => setReaderModeOpen(false)}
         />
       )}
 
@@ -5162,6 +5397,18 @@ export default function App() {
               <div className="px-2.5 pb-1 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                 View &amp; Manage
               </div>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setEditorToolsPos(null);
+                  setReaderModeOpen(true);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-zinc-800 transition hover:bg-zinc-900/[0.06] dark:text-zinc-100 dark:hover:bg-white/[0.09]"
+              >
+                <BookOpen className="h-3.5 w-3.5 text-[#007AFF] dark:text-[#5AC8FA]" />
+                <span className="flex-1">Reader Mode</span>
+              </button>
               <button
                 type="button"
                 role="menuitem"

@@ -2142,7 +2142,7 @@ export function MapLibraryWorkspace({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="animate-glass-modal flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-[26px] border border-white/60 bg-white/94 shadow-2xl backdrop-blur-2xl dark:border-white/18 dark:bg-zinc-900/95"
+              className="animate-glass-modal flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-[26px] border border-white/60 bg-white/95 shadow-2xl backdrop-blur-md dark:border-white/18 dark:bg-zinc-900/95"
             >
               <div className="flex items-center justify-between border-b border-zinc-900/10 px-6 py-4 dark:border-white/10">
                 <div>
@@ -2225,6 +2225,26 @@ export function MapLibraryWorkspace({
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
+            {(() => {
+              const parentMap = maps.find((pm) =>
+                pm.id !== activeMap.id &&
+                pm.locations.some((loc) => loc.linkedSubMapId === activeMap.id)
+              );
+              if (!parentMap) return null;
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectMap(parentMap.id);
+                    onNotice(`Returned to "${parentMap.name}".`);
+                  }}
+                  title={`Up to parent map: ${parentMap.name}`}
+                  className="hidden shrink-0 items-center gap-1 rounded-full border border-[#007AFF]/25 bg-[#007AFF]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#0058B8] transition hover:bg-[#007AFF]/18 sm:inline-flex dark:border-[#5AC8FA]/30 dark:bg-[#5AC8FA]/14 dark:text-[#7DD3FC]"
+                >
+                  ← {parentMap.name}
+                </button>
+              );
+            })()}
             <h2
               className="truncate text-sm font-semibold text-zinc-900 sm:text-base dark:text-zinc-50"
               style={{fontFamily: 'var(--font-display)'}}
@@ -3534,12 +3554,33 @@ export function MapLibraryWorkspace({
                   setSelectedPathId(null);
                   setSelectedWaypointIdx(null);
                 }}
-                title={`${loc.name}${loc.kind ? ` (${loc.kind})` : ''}`}
+                onDoubleClick={(e) => {
+                  if (!loc.linkedSubMapId) return;
+                  const sub = maps.find((m) => m.id === loc.linkedSubMapId);
+                  if (!sub) return;
+                  e.stopPropagation();
+                  setSelectedLocId(null);
+                  onSelectMap(sub.id);
+                  onNotice(`Opened sub-map "${sub.name}".`);
+                }}
+                title={`${loc.name}${loc.kind ? ` (${loc.kind})` : ''}${
+                  loc.linkedSubMapId && maps.some((m) => m.id === loc.linkedSubMapId)
+                    ? ' · Double-click to open sub-map'
+                    : ''
+                }`}
                 style={{left: `${loc.x}%`, top: `${loc.y}%`, touchAction: 'none'}}
                 className={`group absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center ${
                   canSelect ? 'pointer-events-auto cursor-grab active:cursor-grabbing' : 'pointer-events-none opacity-90'
                 }`}
               >
+                {loc.linkedSubMapId && maps.some((m) => m.id === loc.linkedSubMapId) && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -right-1.5 -top-1.5 z-10 flex h-3.5 w-3.5 items-center justify-center rounded-full border border-white bg-[#007AFF] text-[8px] font-bold text-white shadow-sm dark:bg-[#5AC8FA] dark:text-zinc-950"
+                  >
+                    ↗
+                  </span>
+                )}
                 {loc.customImageUrl ? (
                   <img
                     src={loc.customImageUrl}
@@ -3690,7 +3731,7 @@ export function MapLibraryWorkspace({
 
                 {showCard && (
                   <div
-                    className="animate-map-event-card pointer-events-none absolute bottom-full left-1/2 mb-3 w-52 rounded-2xl border border-white/70 bg-white/95 p-2.5 text-left shadow-[0_18px_40px_-10px_rgba(0,0,0,0.5)] backdrop-blur-2xl dark:border-white/18 dark:bg-zinc-900/95"
+                    className="animate-map-event-card pointer-events-none absolute bottom-full left-1/2 mb-3 w-52 rounded-2xl border border-white/70 bg-white/95 p-2.5 text-left shadow-[0_18px_40px_-10px_rgba(0,0,0,0.5)] backdrop-blur-md dark:border-white/18 dark:bg-zinc-900/95"
                   >
                     <div className="mb-1 flex items-center justify-between gap-1.5">
                       <span
@@ -3834,7 +3875,7 @@ export function MapLibraryWorkspace({
           >
             {/* Compact Era Label Editor Popover */}
             {eraPopoverOpen && (
-              <div className="ml-auto w-72 rounded-2xl border border-white/60 bg-white/94 p-3 shadow-2xl backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95">
+              <div className="ml-auto w-72 rounded-2xl border border-white/60 bg-white/95 p-3 shadow-2xl backdrop-blur-md dark:border-white/15 dark:bg-zinc-900/95">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
                     Era Labels
@@ -3977,7 +4018,7 @@ export function MapLibraryWorkspace({
             </div>
 
             {/* Unified Playback Bar */}
-            <div className="flex items-center gap-2 rounded-full border border-white/60 bg-white/90 px-3 py-1.5 shadow-[0_14px_34px_-12px_rgba(15,23,42,0.38)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/90">
+            <div className="flex items-center gap-2 rounded-full border border-white/60 bg-white/92 px-3 py-1.5 shadow-[0_14px_34px_-12px_rgba(15,23,42,0.38)] backdrop-blur-md dark:border-white/15 dark:bg-zinc-900/92">
               <button
                 type="button"
                 onClick={() => {
@@ -4273,6 +4314,65 @@ export function MapLibraryWorkspace({
                       </button>
                     )}
                   </div>
+                </div>
+              )}
+              {/* Nested Sub-Map Link (City Map / Building / Floor Plan) */}
+              {maps.length > 1 && (
+                <div className="space-y-1">
+                  <label className="block text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">
+                    Linked Sub-Map (City / Floor Plan)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={selectedLoc.linkedSubMapId ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value || undefined;
+                        updateMap((m) => ({
+                          ...m,
+                          locations: m.locations.map((l) =>
+                            l.id === selectedLoc.id ? {...l, linkedSubMapId: val} : l
+                          ),
+                        }));
+                      }}
+                      className="glass-input min-w-0 flex-1 px-2 py-1 text-[11px] outline-none"
+                    >
+                      <option value="" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                        None
+                      </option>
+                      {maps
+                        .filter((m) => m.id !== activeMap.id)
+                        .map((m) => (
+                          <option
+                            key={m.id}
+                            value={m.id}
+                            className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                          >
+                            {m.name}
+                          </option>
+                        ))}
+                    </select>
+                    {selectedLoc.linkedSubMapId && maps.some((m) => m.id === selectedLoc.linkedSubMapId) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const sub = maps.find((m) => m.id === selectedLoc.linkedSubMapId);
+                          if (!sub) return;
+                          setSelectedLocId(null);
+                          onSelectMap(sub.id);
+                          onNotice(`Opened sub-map "${sub.name}".`);
+                        }}
+                        title="Open sub-map"
+                        className="glass-btn-primary shrink-0 px-2 py-1 text-[11px] font-medium"
+                      >
+                        Open
+                      </button>
+                    )}
+                  </div>
+                  {selectedLoc.linkedSubMapId && (
+                    <p className="text-[10px] text-zinc-400">
+                      Tip: double-click this pin on the map to zoom into it.
+                    </p>
+                  )}
                 </div>
               )}
               <div className="flex gap-1.5 pt-1">

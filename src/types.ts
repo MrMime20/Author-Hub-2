@@ -261,6 +261,8 @@ export interface MapLocationPin {
   color: string;
   showLabel?: boolean;
   linkedWorldEntryId?: string;
+  /** Optional linked nested sub-map (city map, building, or floor plan) */
+  linkedSubMapId?: string;
 }
 
 export interface MapEvent {

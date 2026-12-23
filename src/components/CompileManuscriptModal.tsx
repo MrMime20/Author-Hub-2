@@ -1,6 +1,7 @@
 import {useMemo, useState} from 'react';
 import {jsPDF} from 'jspdf';
-import {Check, Download, FileDown, FileText, Printer, X} from 'lucide-react';
+import JSZip from 'jszip';
+import {BookOpen, Check, Download, FileDown, FileText, Printer, X} from 'lucide-react';
 import type {CodexNode, FileNode} from '../types.ts';
 import {countWordStats, stripHtml} from '../utils/storage.ts';
 
@@ -72,8 +73,8 @@ function htmlToMarkdown(html: string): string {
     .trim();
 }
 
-function downloadBlob(content: string, filename: string, mime: string) {
-  const blob = new Blob([content], {type: mime});
+function downloadBlob(content: Blob | string, filename: string, mime?: string) {
+  const blob = content instanceof Blob ? content : new Blob([content], {type: mime ?? 'application/octet-stream'});
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -81,7 +82,53 @@ function downloadBlob(content: string, filename: string, mime: string) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function escapeXml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+const XHTML_VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+const XHTML_DROP_TAGS = new Set(['script', 'style', 'iframe', 'object', 'form', 'svg']);
+const XHTML_ALLOWED_ATTRS = new Set(['href', 'title', 'alt', 'src', 'class']);
+
+function htmlToXhtmlBody(html: string): string {
+  const doc = new DOMParser().parseFromString(html || '', 'text/html');
+  const serialize = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return escapeXml(node.textContent ?? '');
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+    if (XHTML_DROP_TAGS.has(tag)) return '';
+    if (tag === 'span' && el.hasAttribute('data-note-ref')) {
+      return Array.from(el.childNodes).map(serialize).join('');
+    }
+    const attrs: string[] = [];
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (!XHTML_ALLOWED_ATTRS.has(name)) continue;
+      if ((name === 'href' || name === 'src') && /^\s*javascript:/i.test(attr.value)) continue;
+      attrs.push(`${name}="${escapeXml(attr.value)}"`);
+    }
+    const attrStr = attrs.length > 0 ? ' ' + attrs.join(' ') : '';
+    if (XHTML_VOID_TAGS.has(tag)) {
+      return `<${tag}${attrStr} />`;
+    }
+    const children = Array.from(el.childNodes).map(serialize).join('');
+    // Remap obsolete/non-standard tags cleanly for EPUB readers
+    const outTag = tag === 'b' ? 'strong' : tag === 'i' ? 'em' : tag === 'font' || tag === 'center' ? 'span' : tag;
+    return `<${outTag}${attrStr}>${children}</${outTag}>`;
+  };
+  const body = Array.from(doc.body.childNodes).map(serialize).join('').trim();
+  return body || '<p></p>';
 }
 
 interface PdfBlock {
@@ -187,6 +234,7 @@ export function CompileManuscriptModal({
   const [includeTitlePage, setIncludeTitlePage] = useState(true);
   const [includeHeadings, setIncludeHeadings] = useState(true);
   const [pageBreakBetween, setPageBreakBetween] = useState(true);
+  const [epubBusy, setEpubBusy] = useState(false);
 
   const selectedNotes = useMemo(
     () => flatNotes.filter((n) => !excludedIds.has(n.node.id)),
@@ -294,6 +342,219 @@ export function CompileManuscriptModal({
     }
     downloadBlob(buildPrintableHtml(), `${slug}.html`, 'text/html;charset=utf-8');
     onNotice(`Exported ${slug}.html (${totalWords.toLocaleString()} words).`);
+  };
+
+  const handleDownloadEpub = async () => {
+    if (selectedNotes.length === 0) {
+      onNotice('Select at least one chapter to compile.', 'error');
+      return;
+    }
+    setEpubBusy(true);
+    try {
+      const zip = new JSZip();
+      // EPUB spec requires mimetype to be the first file and stored uncompressed
+      zip.file('mimetype', 'application/epub+zip', {compression: 'STORE'});
+      zip.file(
+        'META-INF/container.xml',
+        `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`
+      );
+
+      const safeTitle = escapeXml(projectTitle.trim() || 'Untitled Manuscript');
+      const safeSubtitle = projectSubtitle?.trim() ? escapeXml(projectSubtitle.trim()) : '';
+      const bookId = `urn:uuid:${typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `book-${Date.now()}`}`;
+      const modified = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+      const css = `body {
+  font-family: Georgia, "Palatino Linotype", "Book Antiqua", serif;
+  line-height: 1.65;
+  margin: 1.2em;
+  color: #1c1917;
+}
+.title-page {
+  text-align: center;
+  margin-top: 28%;
+}
+.title-page h1 {
+  font-size: 2em;
+  margin: 0 0 0.4em;
+  letter-spacing: -0.01em;
+}
+.title-page p.subtitle {
+  font-style: italic;
+  color: #57534e;
+  font-size: 1.1em;
+  margin: 0 0 1.4em;
+}
+.title-page p.meta {
+  font-size: 0.85em;
+  color: #78716c;
+}
+h1.chapter-title {
+  font-size: 1.55em;
+  margin: 1em 0 0.9em;
+  padding-bottom: 0.35em;
+  border-bottom: 1px solid #d6d3d1;
+  page-break-after: avoid;
+}
+p {
+  margin: 0 0 0.9em;
+  text-align: left;
+}
+blockquote {
+  margin: 1.1em 1.5em;
+  padding-left: 0.9em;
+  border-left: 2px solid #a8a29e;
+  font-style: italic;
+  color: #44403c;
+}
+hr {
+  border: 0;
+  border-top: 1px solid #d6d3d1;
+  margin: 1.6em 25%;
+}
+nav ol {
+  list-style: none;
+  padding-left: 0;
+}
+nav li {
+  margin: 0.45em 0;
+}`;
+      zip.file('OEBPS/styles.css', css);
+
+      const manifestItems: string[] = [
+        '<item id="styles" href="styles.css" media-type="text/css"/>',
+        '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
+        '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>',
+      ];
+      const spineItems: string[] = [];
+      const navEntries: Array<{id: string; href: string; label: string}> = [];
+
+      if (includeTitlePage) {
+        const titleXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>${safeTitle}</title>
+  <link rel="stylesheet" type="text/css" href="styles.css" />
+</head>
+<body>
+  <div class="title-page">
+    <h1>${safeTitle}</h1>
+    ${safeSubtitle ? `<p class="subtitle">${safeSubtitle}</p>` : ''}
+    <p class="meta">${selectedNotes.length} ${selectedNotes.length === 1 ? 'chapter' : 'chapters'} · ${totalWords.toLocaleString()} words</p>
+  </div>
+</body>
+</html>`;
+        zip.file('OEBPS/title.xhtml', titleXhtml);
+        manifestItems.push('<item id="title" href="title.xhtml" media-type="application/xhtml+xml"/>');
+        spineItems.push('<itemref idref="title"/>');
+        navEntries.push({id: 'title', href: 'title.xhtml', label: 'Title Page'});
+      }
+
+      selectedNotes.forEach((item, idx) => {
+        const num = String(idx + 1).padStart(3, '0');
+        const id = `chap-${num}`;
+        const href = `chapter-${num}.xhtml`;
+        const chapterTitle = escapeXml(item.node.name.trim() || `Chapter ${idx + 1}`);
+        const xhtmlBody = htmlToXhtmlBody(item.node.content || '');
+        const chapterXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>${chapterTitle}</title>
+  <link rel="stylesheet" type="text/css" href="styles.css" />
+</head>
+<body>
+  <section>
+    ${includeHeadings ? `<h1 class="chapter-title">${chapterTitle}</h1>` : ''}
+    ${xhtmlBody}
+  </section>
+</body>
+</html>`;
+        zip.file(`OEBPS/${href}`, chapterXhtml);
+        manifestItems.push(`<item id="${id}" href="${href}" media-type="application/xhtml+xml"/>`);
+        spineItems.push(`<itemref idref="${id}"/>`);
+        navEntries.push({id, href, label: chapterTitle});
+      });
+
+      const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="en" lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Table of Contents</title>
+  <link rel="stylesheet" type="text/css" href="styles.css" />
+</head>
+<body>
+  <nav epub:type="toc" id="toc">
+    <h1>Table of Contents</h1>
+    <ol>
+      ${navEntries.map((entry) => `<li><a href="${entry.href}">${entry.label}</a></li>`).join('\n      ')}
+    </ol>
+  </nav>
+</body>
+</html>`;
+      zip.file('OEBPS/nav.xhtml', navXhtml);
+
+      const ncx = `<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head>
+    <meta name="dtb:uid" content="${bookId}"/>
+    <meta name="dtb:depth" content="1"/>
+    <meta name="dtb:totalPageCount" content="0"/>
+    <meta name="dtb:maxPageNumber" content="0"/>
+  </head>
+  <docTitle><text>${safeTitle}</text></docTitle>
+  <navMap>
+    ${navEntries
+      .map(
+        (entry, i) => `<navPoint id="navPoint-${i + 1}" playOrder="${i + 1}">
+      <navLabel><text>${entry.label}</text></navLabel>
+      <content src="${entry.href}"/>
+    </navPoint>`
+      )
+      .join('\n    ')}
+  </navMap>
+</ncx>`;
+      zip.file('OEBPS/toc.ncx', ncx);
+
+      const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id" xml:lang="en">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="book-id">${bookId}</dc:identifier>
+    <dc:title>${safeTitle}</dc:title>
+    ${safeSubtitle ? `<dc:description>${safeSubtitle}</dc:description>` : ''}
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">${modified}</meta>
+  </metadata>
+  <manifest>
+    ${manifestItems.join('\n    ')}
+  </manifest>
+  <spine toc="ncx">
+    ${spineItems.join('\n    ')}
+  </spine>
+</package>`;
+      zip.file('OEBPS/content.opf', opf);
+
+      const blob = await zip.generateAsync({
+        type: 'blob',
+        mimeType: 'application/epub+zip',
+        compression: 'DEFLATE',
+      });
+      downloadBlob(blob, `${slug}.epub`);
+      onNotice(`Exported ${slug}.epub (${selectedNotes.length} chapters, ${totalWords.toLocaleString()} words).`);
+    } catch {
+      onNotice('Could not generate EPUB. Try HTML, PDF, or Markdown instead.', 'error');
+    } finally {
+      setEpubBusy(false);
+    }
   };
 
   const handleDownloadPdf = () => {
@@ -535,7 +796,7 @@ export function CompileManuscriptModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="animate-glass-modal flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-[26px] border border-white/60 bg-white/95 shadow-2xl backdrop-blur-2xl dark:border-white/18 dark:bg-zinc-900/95"
+        className="animate-glass-modal flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-[26px] border border-white/60 bg-white/95 shadow-2xl backdrop-blur-md dark:border-white/18 dark:bg-zinc-900/95"
       >
         <div className="flex shrink-0 items-center justify-between border-b border-zinc-900/10 px-5 py-3.5 dark:border-white/10">
           <div>
@@ -699,6 +960,15 @@ export function CompileManuscriptModal({
             >
               <Download className="h-3.5 w-3.5" />
               HTML (.html)
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadEpub}
+              disabled={epubBusy}
+              className="glass-btn px-3.5 py-1.5 text-xs font-medium disabled:opacity-60"
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              {epubBusy ? 'Building EPUB…' : 'EPUB (.epub)'}
             </button>
             <button
               type="button"

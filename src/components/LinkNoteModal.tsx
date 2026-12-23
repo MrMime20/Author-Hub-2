@@ -298,7 +298,7 @@ export function LinkNoteModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="animate-glass-modal flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-[26px] border border-white/60 bg-white/95 shadow-2xl backdrop-blur-2xl dark:border-white/18 dark:bg-zinc-900/95"
+        className="animate-glass-modal flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-[26px] border border-white/60 bg-white/95 shadow-2xl backdrop-blur-md dark:border-white/18 dark:bg-zinc-900/95"
       >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-zinc-900/10 px-5 py-3.5 dark:border-white/10">

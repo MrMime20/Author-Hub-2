@@ -102,22 +102,174 @@ function isLikelyAdverb(lowWord: string): boolean {
   return true;
 }
 
-function countSyllables(word: string): number {
-  const clean = word.toLowerCase().replace(/[^a-z]/g, '');
+// Exact syllable counts for high-frequency English words & common rule-breakers
+const SYLLABLE_EXCEPTIONS: Record<string, number> = {
+  // 1 syllable
+  are: 1, asked: 1, breathed: 1, breached: 1, braced: 1, bruised: 1, built: 1,
+  called: 1, caused: 1, changed: 1, chased: 1, choice: 1, chose: 1, closed: 1,
+  clothes: 1, come: 1, course: 1, curved: 1, danced: 1, died: 1, done: 1,
+  dressed: 1, dried: 1, dropped: 1, earth: 1, eye: 1, eyes: 1, faced: 1,
+  filled: 1, forced: 1, fried: 1, give: 1, gone: 1, guessed: 1, guide: 1,
+  have: 1, heard: 1, heart: 1, helped: 1, here: 1, house: 1, killed: 1,
+  laughed: 1, leave: 1, lied: 1, liked: 1, live: 1, lived: 1, looked: 1,
+  love: 1, loved: 1, missed: 1, mouse: 1, move: 1, moved: 1, nice: 1,
+  noise: 1, none: 1, nurse: 1, once: 1, one: 1, passed: 1, pause: 1,
+  pearl: 1, placed: 1, played: 1, pulled: 1, pushed: 1, queue: 1, raced: 1,
+  raised: 1, reached: 1, rolled: 1, rushed: 1, saved: 1, scared: 1, school: 1,
+  seemed: 1, smiled: 1, some: 1, source: 1, spied: 1, stayed: 1, stopped: 1,
+  straight: 1, strange: 1, strength: 1, style: 1, suite: 1, talked: 1,
+  taught: 1, their: 1, there: 1, they: 1, though: 1, thought: 1, through: 1,
+  tied: 1, tongue: 1, touched: 1, tried: 1, used: 1, vague: 1, voice: 1,
+  walked: 1, washed: 1, watched: 1, were: 1, where: 1, while: 1, whole: 1,
+  wished: 1, worked: 1, world: 1, young: 1, you: 1, your: 1,
+
+  // 2 syllables
+  acne: 2, agile: 2, aisle: 2, alien: 3, answer: 2, apple: 2, apron: 2,
+  average: 2, away: 2, become: 2, being: 2, biome: 2, bottle: 2, breathe: 1,
+  business: 2, candle: 2, castle: 2, chaos: 2, client: 2, college: 2,
+  create: 2, cruel: 2, devil: 2, diet: 2, dozen: 2, dual: 2, duet: 2,
+  eager: 2, either: 2, evening: 2, every: 2, evil: 2, female: 2, fluid: 2,
+  forest: 2, fuel: 2, genre: 2, giant: 2, greater: 2, harbor: 2, heaven: 2,
+  hello: 2, hero: 2, honey: 2, hour: 1, fire: 1, iron: 2, island: 2,
+  jagged: 2, journal: 2, knowledge: 2, language: 2, lesson: 2, level: 2,
+  lion: 2, little: 2, magic: 2, maybe: 2, mayor: 2, measure: 2, metal: 2,
+  middle: 2, mirror: 2, model: 2, moment: 2, money: 2, mother: 2, mountain: 2,
+  naive: 2, naked: 2, narrow: 2, nature: 2, neither: 2, neutral: 2, noble: 2,
+  noticed: 2, ocean: 2, often: 2, orange: 2, other: 2, palace: 2, paper: 2,
+  people: 2, person: 2, planet: 2, poem: 2, poet: 2, poison: 2, power: 2,
+  prism: 2, promise: 2, purple: 2, puzzle: 2, quiet: 2, rather: 2, ready: 2,
+  real: 1, reason: 2, rhythm: 2, riot: 2, river: 2, ruin: 2, sacred: 2,
+  sample: 2, science: 2, second: 2, secret: 2, seven: 2, shadow: 2, silence: 2,
+  simple: 2, single: 2, sister: 2, spasm: 2, spirit: 2, stable: 2, subtle: 2,
+  sudden: 2, supper: 2, table: 2, temple: 2, title: 2, tower: 2, travel: 2,
+  treasure: 2, trial: 2, trouble: 2, truly: 2, tunnel: 2, uncle: 2, valley: 2,
+  vessel: 2, village: 2, weapon: 2, weather: 2, wicked: 2, widow: 2, window: 2,
+  winter: 2, wisdom: 2, woman: 2, women: 2, wonder: 2, writer: 2, yellow: 2,
+  cafe: 2, niche: 1, cache: 1, chasm: 2, choir: 1, flour: 1, sour: 1,
+  tired: 1, wire: 1, hired: 1, fired: 1, desired: 2, inspired: 2, tiredly: 2,
+  wednesday: 2, chocolate: 2, several: 2, different: 2, camera: 2,
+
+  // 3 syllables
+  adobe: 3, adventure: 3, already: 3, animal: 3, another: 3, anyone: 3,
+  area: 3, audience: 3, banana: 3, beautiful: 3, burial: 3, calendar: 3,
+  character: 3, citadel: 3, comfortable: 3, company: 3, curious: 3, dangerous: 3,
+  dialogue: 3, diary: 3, element: 3, emerald: 3, enemy: 3,
+  energy: 3, enormous: 3, envious: 3, epitome: 4, everyone: 3, family: 3,
+  favorite: 3, following: 3, furious: 3, general: 3, glorious: 3, guardian: 3,
+  history: 3, horizon: 3, idea: 3, important: 3, interesting: 3, ivory: 3,
+  library: 3, memory: 3, miracle: 3, mystery: 3, natural: 3, obvious: 3,
+  oracle: 3, ordinary: 4, paragraph: 3, period: 3, piano: 3, possible: 3,
+  previous: 3, radio: 3, recipe: 3, remember: 3, sanctuary: 4, serious: 3,
+  simile: 3, society: 4, suddenly: 3, temperature: 3, terrible: 3, tomorrow: 3,
+  together: 3, tragedy: 3, triangle: 3, uniform: 3, universe: 3, unusual: 4,
+  various: 3, vegetable: 3, victory: 3, violent: 3, warrior: 3,
+
+  // 4+ syllables
+  apostrophe: 4, catastrophe: 4, ceremony: 4, dictionary: 4, discovery: 4,
+  environment: 4, experience: 4, extraordinary: 5, geography: 4, hyperbole: 4,
+  imagination: 5, immediately: 5, impossible: 4, incredible: 4, individual: 5,
+  information: 4, opportunity: 5, personality: 5, philosophy: 4, photography: 4,
+  possibility: 5, reality: 4, relationship: 4, university: 5,
+  variety: 4,
+};
+
+function countSingleWordSyllables(raw: string): number {
+  const clean = raw.toLowerCase().replace(/[^a-z]/g, '');
   if (!clean) return 0;
-  if (clean.length <= 3) return 1;
+  if (clean.length <= 2) return 1;
 
-  // Common suffix & silent-e adjustments
-  let w = clean.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, '').replace(/^y/, '');
-  if (!w) return 1;
-  const groups = w.match(/[aeiouy]{1,2}/g);
-  let count = groups ? groups.length : 1;
+  const exact = SYLLABLE_EXCEPTIONS[clean];
+  if (exact !== undefined) return exact;
 
-  // Restore syllable for consonant + "le" endings (e.g. "table", "simple")
-  if (/[^aeiouy]le$/.test(clean) && !/[^aeiouy]les$/.test(clean)) {
-    count += 1;
+  // Strip common possessive / trailing sibilant before checking rules
+  let w = clean;
+
+  // Handle silent/voiced -ed endings accurately
+  let extra = 0;
+  if (w.endsWith('ed') && w.length > 3) {
+    const stem = w.slice(0, -2);
+    // Pronounced "-ed" after t or d (e.g. wanted, needed, faded, started)
+    if (/[td]$/.test(stem)) {
+      extra += 1;
+    }
+    // Check base exception when removing ed (e.g. "hated", "breathed")
+    w = stem;
+  } else if (w.endsWith('es') && w.length > 3) {
+    const stem = w.slice(0, -2);
+    // Pronounced "-es" after sibilants (boxes, wishes, bridges, watches, judges, pieces)
+    if (/(s|x|z|ch|sh|ge|ce)$/.test(stem)) {
+      extra += 1;
+    } else if (/[^aeiouy]le$/.test(stem + 'e')) {
+      // tables, candles, bottles -> keep syllabic -le
+      extra += 1;
+    }
+    w = stem;
+  } else if (w.endsWith('s') && !w.endsWith('ss') && !w.endsWith('us') && !w.endsWith('is') && w.length > 3) {
+    w = w.slice(0, -1);
   }
-  return Math.max(1, count);
+
+  // Handle silent final 'e' (unless syllabic consonant+le like "table", "bottle")
+  if (w.endsWith('e') && w.length > 2) {
+    if (/[^aeiouy]le$/.test(w)) {
+      // syllabic -le counts as a syllable
+      extra += 1;
+      w = w.slice(0, -2);
+    } else if (!/(ee|oe|ye|ae|ue)$/.test(w)) {
+      w = w.slice(0, -1);
+    }
+  }
+
+  // Handle -ism (e.g., heroism, prism, baptism -> always +1 syllable)
+  if (w.endsWith('ism') && w.length > 3) {
+    extra += 1;
+    w = w.slice(0, -3);
+  }
+
+  // Count vowel groups (a, e, i, o, u, y)
+  const vowelGroups = w.match(/[aeiouy]+/g);
+  let count = vowelGroups ? vowelGroups.length : 0;
+
+  // Adjust for vowel hiatus that splits into 2 syllables (e.g. "ia", "io", "iu", "eo", "ua", "uo")
+  // Exclude single-syllable suffixes like -tion, -sion, -cian, -tious, -cious, -cial, -tial
+  const hiatusMatches = w.match(/(?:ia|io|iu|eo|ua|uo)/g);
+  if (hiatusMatches) {
+    count += hiatusMatches.length;
+  }
+  const singleSuffixDiphthongs = w.match(/(?:[tsc]ia|[tsc]io|cious|tious|cial|tial|gious|gu[aeiou]|qu[aeiou])/g);
+  if (singleSuffixDiphthongs) {
+    count -= singleSuffixDiphthongs.length;
+  }
+
+  // Re-add trailing syllabic -y when preceded by a consonant if missed, or subtract silent leading y
+  if (w.startsWith('y') && w.length > 1 && /[aeiou]/.test(w[1])) {
+    // Leading 'y' before a vowel is a consonant (e.g. "yellow", "yard") — already matched if grouped
+    if (vowelGroups && vowelGroups[0] === 'y') count -= 1;
+  }
+
+  return Math.max(1, count + extra);
+}
+
+function countSyllables(word: string): number {
+  if (!word) return 0;
+  // Split hyphenated words (e.g., "well-known" = 2, "mother-in-law" = 4)
+  if (word.includes('-')) {
+    return word
+      .split('-')
+      .filter(Boolean)
+      .reduce((sum, part) => sum + countSyllables(part), 0);
+  }
+  // Handle common contractions cleanly (e.g., "didn't" = 2, "couldn't" = 2, "don't" = 1)
+  const low = word.toLowerCase().replace(/’/g, "'");
+  if (low.includes("'")) {
+    if (/(?:n't)$/.test(low)) {
+      const base = low.slice(0, -3);
+      if (base === 'do' || base === 'ca' || base === 'wo' || base === 'sha' || base === 'ai') return 1;
+      return countSingleWordSyllables(base) + 1;
+    }
+    const stripped = low.replace(/'(?:s|d|m|t|re|ve|ll)$/g, '');
+    return countSingleWordSyllables(stripped);
+  }
+  return countSingleWordSyllables(low);
 }
 
 interface RawCounts {
@@ -800,8 +952,9 @@ export function DiagnosticsModal({
                   <div className="mt-0.5 text-xs font-medium text-zinc-600 dark:text-zinc-300">
                     {easeBand(stats.fleschEase).label}
                   </div>
-                  <div className="mt-2 font-mono text-[10px] text-zinc-400">
-                    206.835 − 1.015×({stats.wordsPerSentence}) − 84.6×({stats.syllablesPerWord})
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] text-zinc-400">
+                    <span>206.835 − 1.015×({stats.wordsPerSentence}) − 84.6×({stats.syllablesPerWord})</span>
+                    <span className="font-sans">Dict + rules</span>
                   </div>
                 </div>
 

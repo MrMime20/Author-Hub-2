@@ -1,6 +1,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowRight,
+  Command,
   Compass,
   FileText,
   FlaskConical,
@@ -21,6 +22,16 @@ import type {
 import type {FlatNoteRef} from '../utils/storage.ts';
 import {stripHtml} from '../utils/storage.ts';
 
+export interface QuickCommand {
+  id: string;
+  label: string;
+  subtitle: string;
+  shortcut?: string;
+  keywords?: string;
+  accent?: string;
+  onRun: () => void;
+}
+
 export type QuickJumpTarget =
   | {type: 'note'; id: string}
   | {type: 'character'; id: string}
@@ -28,7 +39,8 @@ export type QuickJumpTarget =
   | {type: 'timeline'; id: string}
   | {type: 'event'; timelineId: string; eventId: string}
   | {type: 'mindmap'; id: string}
-  | {type: 'map'; id: string};
+  | {type: 'map'; id: string}
+  | {type: 'command'; id: string};
 
 interface QuickItem {
   key: string;
@@ -37,6 +49,7 @@ interface QuickItem {
   group: string;
   target: QuickJumpTarget;
   accent?: string;
+  shortcut?: string;
   searchExtra?: string;
   bodyText?: string;
 }
@@ -49,6 +62,7 @@ interface QuickSwitcherModalProps {
   timelines: Timeline[];
   mindMaps: MindMap[];
   maps: StoryMap[];
+  commands?: QuickCommand[];
   onJump: (target: QuickJumpTarget) => void;
   onClose: () => void;
 }
@@ -61,6 +75,7 @@ export function QuickSwitcherModal({
   timelines,
   mindMaps,
   maps,
+  commands = [],
   onJump,
   onClose,
 }: QuickSwitcherModalProps) {
@@ -79,6 +94,18 @@ export function QuickSwitcherModal({
 
   const allItems = useMemo<QuickItem[]>(() => {
     const out: QuickItem[] = [];
+    for (const cmd of commands) {
+      out.push({
+        key: `cmd-${cmd.id}`,
+        label: cmd.label,
+        subtitle: cmd.subtitle,
+        group: 'Actions',
+        target: {type: 'command', id: cmd.id},
+        accent: cmd.accent ?? '#007AFF',
+        shortcut: cmd.shortcut,
+        searchExtra: cmd.keywords,
+      });
+    }
     for (const n of notes) {
       const plain = stripHtml(n.node.content).replace(/\s+/g, ' ').trim();
       out.push({
@@ -167,11 +194,16 @@ export function QuickSwitcherModal({
       }
     }
     return out;
-  }, [notes, characters, worldEntries, timelines, mindMaps, maps]);
+  }, [commands, notes, characters, worldEntries, timelines, mindMaps, maps]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return allItems.slice(0, 40);
+    const rawQ = query.trim().toLowerCase();
+    const cmdOnly = rawQ.startsWith('>');
+    const q = cmdOnly ? rawQ.slice(1).trim() : rawQ;
+    if (!q) {
+      if (cmdOnly) return allItems.filter((i) => i.target.type === 'command');
+      return allItems.slice(0, 40);
+    }
 
     const makeSnippet = (text: string): string | null => {
       const idx = text.toLowerCase().indexOf(q);
@@ -185,6 +217,7 @@ export function QuickSwitcherModal({
 
     const matched: (QuickItem & {rank: number})[] = [];
     for (const item of allItems) {
+      if (cmdOnly && item.target.type !== 'command') continue;
       const labelLower = item.label.toLowerCase();
       const subLower = item.subtitle.toLowerCase();
       const groupLower = item.group.toLowerCase();
@@ -232,13 +265,20 @@ export function QuickSwitcherModal({
         );
       } else if (e.key === 'Enter' && filtered[activeIdx]) {
         e.preventDefault();
-        onJump(filtered[activeIdx].target);
-        onClose();
+        const picked = filtered[activeIdx].target;
+        if (picked.type === 'command') {
+          const cmd = commands.find((c) => c.id === picked.id);
+          onClose();
+          cmd?.onRun();
+        } else {
+          onJump(picked);
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, filtered, activeIdx, onJump, onClose]);
+  }, [open, filtered, activeIdx, commands, onJump, onClose]);
 
   useEffect(() => {
     if (!open || !listRef.current) return;
@@ -250,6 +290,8 @@ export function QuickSwitcherModal({
 
   const renderIcon = (item: QuickItem) => {
     switch (item.target.type) {
+      case 'command':
+        return <Command className="h-3.5 w-3.5" />;
       case 'note':
         return <FileText className="h-3.5 w-3.5" />;
       case 'character':
@@ -276,7 +318,7 @@ export function QuickSwitcherModal({
 
   return (
     <div
-      className="animate-glass-backdrop fixed inset-0 z-[70] flex items-start justify-center bg-black/40 p-4 pt-[12vh] backdrop-blur-md"
+      className="animate-glass-backdrop fixed inset-0 z-[70] flex items-start justify-center bg-black/40 p-4 pt-[12vh] backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label="Quick switcher"
@@ -284,7 +326,7 @@ export function QuickSwitcherModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="animate-glass-modal flex max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-[26px] border border-white/60 bg-white/95 shadow-2xl backdrop-blur-2xl dark:border-white/18 dark:bg-zinc-900/95"
+        className="animate-glass-modal flex max-h-[70vh] w-full max-w-xl flex-col overflow-hidden rounded-[26px] border border-white/60 bg-white/95 shadow-2xl dark:border-white/18 dark:bg-zinc-900/95"
       >
         <div className="flex shrink-0 items-center gap-2.5 border-b border-zinc-900/10 px-4 py-3 dark:border-white/10">
           <Search className="h-4 w-4 shrink-0 text-[#007AFF] dark:text-[#5AC8FA]" />
@@ -293,7 +335,7 @@ export function QuickSwitcherModal({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to any note, character, place, spell, event, mind map, or map..."
+            placeholder="Jump to anything or run a command (type > for actions only)..."
             className="min-w-0 flex-1 bg-transparent text-sm text-zinc-900 placeholder:text-zinc-500 outline-none dark:text-zinc-100 dark:placeholder:text-zinc-400"
           />
           <button
@@ -322,8 +364,15 @@ export function QuickSwitcherModal({
                       data-qs-idx={idx}
                       onMouseEnter={() => setActiveIdx(idx)}
                       onClick={() => {
-                        onJump(item.target);
-                        onClose();
+                        if (item.target.type === 'command') {
+                          const cmdId = item.target.id;
+                          const cmd = commands.find((c) => c.id === cmdId);
+                          onClose();
+                          cmd?.onRun();
+                        } else {
+                          onJump(item.target);
+                          onClose();
+                        }
                       }}
                       className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition ${
                         selected
@@ -347,6 +396,11 @@ export function QuickSwitcherModal({
                           {item.subtitle}
                         </div>
                       </div>
+                      {item.shortcut && (
+                        <kbd className="hidden shrink-0 rounded bg-zinc-900/[0.07] px-1.5 py-0.5 text-[10px] font-medium text-zinc-600 sm:inline dark:bg-white/[0.1] dark:text-zinc-300">
+                          {item.shortcut}
+                        </kbd>
+                      )}
                       <span className="hidden shrink-0 text-[10px] font-medium uppercase tracking-wide text-zinc-400 sm:inline">
                         {item.group}
                       </span>

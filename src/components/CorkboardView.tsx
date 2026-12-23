@@ -255,12 +255,14 @@ export function CorkboardView({
   const [stringMode, setStringMode] = useState(false);
   const [stringFromId, setStringFromId] = useState<string | null>(null);
   const [selectedLinkId, setSelectedLinkId] = useState<string | null>(null);
+  const [cardPosOverrides, setCardPosOverrides] = useState<Record<string, {x: number; y: number; rotation: number}> | null>(null);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const worldLayerRef = useRef<HTMLDivElement>(null);
   const pinMenuRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragMode | null>(null);
   const cameraRafRef = useRef<number | null>(null);
+  const cardAnimRafRef = useRef<number | null>(null);
   const zoomRef = useRef(zoom);
   const panRef = useRef(pan);
   zoomRef.current = zoom;
@@ -278,6 +280,22 @@ export function CorkboardView({
       }
     }
   };
+
+  const cancelCardAnim = () => {
+    if (cardAnimRafRef.current !== null) {
+      window.cancelAnimationFrame(cardAnimRafRef.current);
+      cardAnimRafRef.current = null;
+    }
+    setCardPosOverrides(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (cardAnimRafRef.current !== null) {
+        window.cancelAnimationFrame(cardAnimRafRef.current);
+      }
+    };
+  }, []);
 
   const applyCameraImmediate = (px: number, py: number, z: number) => {
     panRef.current = {x: px, y: py};
@@ -877,6 +895,99 @@ export function CorkboardView({
     updateActiveBoard((b) => ({...b, groups: [...b.groups, group]}));
   };
 
+  const animateCardsTo = (updatedCards: CorkboardCard[]) => {
+    if (!activeBoard || updatedCards.length === 0) return;
+    if (cardAnimRafRef.current !== null) {
+      window.cancelAnimationFrame(cardAnimRafRef.current);
+      cardAnimRafRef.current = null;
+    }
+
+    const startMap = new Map<string, {x: number; y: number; rotation: number}>();
+    for (const c of activeBoard.cards) {
+      const cur = cardPosOverrides?.[c.id];
+      startMap.set(c.id, {
+        x: cur ? cur.x : c.x,
+        y: cur ? cur.y : c.y,
+        rotation: cur ? cur.rotation : (c.rotation ?? 0),
+      });
+    }
+
+    const targetMap = new Map<string, {x: number; y: number; rotation: number}>();
+    let movedAny = false;
+    for (const c of updatedCards) {
+      const s = startMap.get(c.id) ?? {x: c.x, y: c.y, rotation: c.rotation ?? 0};
+      const rot = c.rotation ?? 0;
+      targetMap.set(c.id, {x: c.x, y: c.y, rotation: rot});
+      if (Math.hypot(c.x - s.x, c.y - s.y) > 0.75 || Math.abs(rot - s.rotation) > 0.25) {
+        movedAny = true;
+      }
+    }
+
+    // Smoothly frame the destination layout right alongside the sliding cards
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (rect) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const c of updatedCards) {
+        minX = Math.min(minX, c.x);
+        minY = Math.min(minY, c.y);
+        maxX = Math.max(maxX, c.x + CARD_W);
+        maxY = Math.max(maxY, c.y + CARD_H);
+      }
+      for (const g of activeBoard.groups) {
+        minX = Math.min(minX, g.x);
+        minY = Math.min(minY, g.y);
+        maxX = Math.max(maxX, g.x + g.width);
+        maxY = Math.max(maxY, g.y + g.height);
+      }
+      const bw = Math.max(200, maxX - minX);
+      const bh = Math.max(200, maxY - minY);
+      const pad = 64;
+      const nextZoom = Number(
+        Math.max(0.35, Math.min(1.15, (rect.width - pad) / bw, (rect.height - pad) / bh)).toFixed(3)
+      );
+      const nextPanX = Math.round((rect.width - bw * nextZoom) / 2 - minX * nextZoom);
+      const nextPanY = Math.round((rect.height - bh * nextZoom) / 2 - minY * nextZoom);
+      animateCameraTo(nextPanX, nextPanY, nextZoom);
+    }
+
+    if (!movedAny) {
+      return;
+    }
+
+    const duration = 440;
+    const t0 = performance.now();
+
+    const step = (now: number) => {
+      const raw = Math.min(1, (now - t0) / duration);
+      // Smooth cubic ease-out glide with subtle settle
+      const eased = 1 - Math.pow(1 - raw, 3);
+      const frame: Record<string, {x: number; y: number; rotation: number}> = {};
+      for (const c of updatedCards) {
+        const s = startMap.get(c.id) ?? {x: c.x, y: c.y, rotation: c.rotation ?? 0};
+        const t = targetMap.get(c.id)!;
+        frame[c.id] = {
+          x: s.x + (t.x - s.x) * eased,
+          y: s.y + (t.y - s.y) * eased,
+          rotation: s.rotation + (t.rotation - s.rotation) * eased,
+        };
+      }
+      setCardPosOverrides(frame);
+
+      if (raw < 1) {
+        cardAnimRafRef.current = window.requestAnimationFrame(step);
+      } else {
+        cardAnimRafRef.current = null;
+        setCardPosOverrides(null);
+        updateActiveBoard((b) => ({...b, cards: updatedCards}));
+      }
+    };
+
+    cardAnimRafRef.current = window.requestAnimationFrame(step);
+  };
+
   const handleLineUp = () => {
     if (!activeBoard || activeBoard.cards.length === 0) return;
     const sorted = [...activeBoard.cards].sort((a, b) => a.x - b.x || a.y - b.y);
@@ -888,8 +999,7 @@ export function CorkboardView({
       y: startY,
       rotation: 0,
     }));
-    updateActiveBoard((b) => ({...b, cards: updated}));
-    window.setTimeout(handleFitBoard, 20);
+    animateCardsTo(updated);
   };
 
   const handleArrangeGrid = () => {
@@ -902,8 +1012,7 @@ export function CorkboardView({
       y: 64 + Math.floor(idx / cols) * (CARD_H + CARD_GAP_Y),
       rotation: defaultRotation(c.id),
     }));
-    updateActiveBoard((b) => ({...b, cards: updated}));
-    window.setTimeout(handleFitBoard, 20);
+    animateCardsTo(updated);
   };
 
   const handleConvertStickyToNote = (card: CorkboardCard) => {
@@ -1486,10 +1595,12 @@ export function CorkboardView({
                 const from = activeBoard.cards.find((c) => c.id === link.fromCardId);
                 const to = activeBoard.cards.find((c) => c.id === link.toCardId);
                 if (!from || !to) return null;
-                const x1 = from.x + CARD_W / 2;
-                const y1 = from.y;
-                const x2 = to.x + CARD_W / 2;
-                const y2 = to.y;
+                const fromPos = cardPosOverrides?.[from.id] ?? from;
+                const toPos = cardPosOverrides?.[to.id] ?? to;
+                const x1 = fromPos.x + CARD_W / 2;
+                const y1 = fromPos.y;
+                const x2 = toPos.x + CARD_W / 2;
+                const y2 = toPos.y;
                 const dist = Math.hypot(x2 - x1, y2 - y1);
                 const sag = Math.min(72, Math.max(18, dist * 0.14));
                 const mx = (x1 + x2) / 2;
@@ -1599,6 +1710,11 @@ export function CorkboardView({
             const isDragging = draggingCardId === card.id;
             const isActiveFile = linkedRef && linkedRef.id === activeFileId;
 
+            const animPos = cardPosOverrides?.[card.id];
+            const renderX = animPos ? animPos.x : card.x;
+            const renderY = animPos ? animPos.y : card.y;
+            const renderRot = animPos ? animPos.rotation : (card.rotation ?? 0);
+
             return (
               <article
                 key={card.id}
@@ -1612,6 +1728,9 @@ export function CorkboardView({
                   ) {
                     return;
                   }
+                  if (cardAnimRafRef.current !== null) {
+                    cancelCardAnim();
+                  }
                   if (stringMode) {
                     e.stopPropagation();
                     handleStringCardClick(card.id);
@@ -1624,19 +1743,19 @@ export function CorkboardView({
                     cardId: card.id,
                     startX: e.clientX,
                     startY: e.clientY,
-                    origX: card.x,
-                    origY: card.y,
+                    origX: renderX,
+                    origY: renderY,
                   };
                   setDraggingCardId(card.id);
                   document.body.style.userSelect = 'none';
                   document.body.style.cursor = 'grabbing';
                 }}
                 style={{
-                  left: card.x,
-                  top: card.y,
+                  left: renderX,
+                  top: renderY,
                   width: CARD_W,
                   minHeight: CARD_H,
-                  transform: `rotate(${isDragging ? 0 : (card.rotation ?? 0)}deg) scale(${
+                  transform: `rotate(${isDragging ? 0 : renderRot}deg) scale(${
                     isDragging ? 1.04 : 1
                   })`,
                   zIndex: isDragging ? 40 : isActiveFile ? 20 : 10,

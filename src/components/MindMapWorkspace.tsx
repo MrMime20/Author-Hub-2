@@ -706,6 +706,145 @@ function edgeLengthCV(posMap: Map<string, Point2D>, edges: MindMapEdge[]): numbe
   return Math.sqrt(variance / count) / mean;
 }
 
+function getEdgeLabelHalfSize(label?: string): {halfW: number; halfH: number} | null {
+  const trimmed = (label ?? '').trim();
+  if (!trimmed) return null;
+  return {
+    halfW: Math.max(24, trimmed.length * 3.8 + 10) + 12,
+    halfH: 10 + 10,
+  };
+}
+
+function countLabelOverlaps(
+  posMap: Map<string, Point2D>,
+  nodes: MindMapNode[],
+  edges: MindMapEdge[],
+  boxMap?: Map<string, NodeBox>
+): {nodeLabelHits: number; labelLabelHits: number} {
+  let nodeLabelHits = 0;
+  let labelLabelHits = 0;
+  const labelBoxes: Array<{cx: number; cy: number; hw: number; hh: number; fromId: string; toId: string}> = [];
+
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    const sz = getEdgeLabelHalfSize(e.label);
+    if (!sz) continue;
+    const from = posMap.get(e.fromId);
+    const to = posMap.get(e.toId);
+    if (!from || !to) continue;
+    const cx = (from.x + to.x) * 0.5;
+    const cy = (from.y + to.y) * 0.5;
+    labelBoxes.push({cx, cy, hw: sz.halfW, hh: sz.halfH, fromId: e.fromId, toId: e.toId});
+
+    for (let j = 0; j < nodes.length; j++) {
+      const n = nodes[j];
+      const box = boxMap?.get(n.id);
+      const nhw = (box?.halfW ?? NODE_HALF_W) + 8;
+      const nhh = (box?.halfH ?? NODE_HALF_H) + 8;
+      const p = posMap.get(n.id)!;
+      if (Math.abs(p.x - cx) < nhw + sz.halfW && Math.abs(p.y - cy) < nhh + sz.halfH) {
+        nodeLabelHits += n.id === e.fromId || n.id === e.toId ? 0.8 : 1;
+      }
+    }
+  }
+
+  for (let i = 0; i < labelBoxes.length; i++) {
+    const a = labelBoxes[i];
+    for (let j = i + 1; j < labelBoxes.length; j++) {
+      const b = labelBoxes[j];
+      if (Math.abs(a.cx - b.cx) < a.hw + b.hw && Math.abs(a.cy - b.cy) < a.hh + b.hh) {
+        labelLabelHits++;
+      }
+    }
+  }
+
+  return {nodeLabelHits, labelLabelHits};
+}
+
+function resolveNodeLabelOverlaps(
+  posMap: Map<string, Point2D>,
+  nodes: MindMapNode[],
+  pinnedIds: Set<string>,
+  edges: MindMapEdge[],
+  boxMap?: Map<string, NodeBox>,
+  minSepX = NODE_HALF_W * 2 + 52,
+  minSepY = NODE_HALF_H * 2 + 56,
+  maxPasses = 24
+): void {
+  const labeled = edges
+    .map((e) => ({e, sz: getEdgeLabelHalfSize(e.label)}))
+    .filter((item): item is {e: MindMapEdge; sz: {halfW: number; halfH: number}} => item.sz !== null);
+  if (labeled.length === 0) return;
+
+  for (let pass = 0; pass < maxPasses; pass++) {
+    let moved = false;
+    for (const {e, sz} of labeled) {
+      const a = posMap.get(e.fromId);
+      const b = posMap.get(e.toId);
+      if (!a || !b) continue;
+      const aBox = boxMap?.get(e.fromId) ?? {halfW: NODE_HALF_W, halfH: NODE_HALF_H};
+      const bBox = boxMap?.get(e.toId) ?? {halfW: NODE_HALF_W, halfH: NODE_HALF_H};
+
+      // 1. Ensure labeled edge endpoints stay far enough apart to display the pill without touching either card
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const nx = Math.abs(dx / dist);
+      const ny = Math.abs(dy / dist);
+      const endExtentA = nx * aBox.halfW + ny * aBox.halfH;
+      const endExtentB = nx * bBox.halfW + ny * bBox.halfH;
+      const labelExtent = nx * sz.halfW + ny * sz.halfH;
+      const minEdgeDist = endExtentA + endExtentB + labelExtent * 2 + 18;
+      if (dist < minEdgeDist) {
+        const deficit = minEdgeDist - dist;
+        const ux = dx / dist;
+        const uy = dy / dist;
+        const aPin = pinnedIds.has(e.fromId);
+        const bPin = pinnedIds.has(e.toId);
+        if (!aPin && !bPin) {
+          a.x -= ux * deficit * 0.5;
+          a.y -= uy * deficit * 0.5;
+          b.x += ux * deficit * 0.5;
+          b.y += uy * deficit * 0.5;
+          moved = true;
+        } else if (!aPin) {
+          a.x -= ux * deficit;
+          a.y -= uy * deficit;
+          moved = true;
+        } else if (!bPin) {
+          b.x += ux * deficit;
+          b.y += uy * deficit;
+          moved = true;
+        }
+      }
+
+      // 2. Push any unpinned non-endpoint node out of the label pill bounding box
+      const cx = (a.x + b.x) * 0.5;
+      const cy = (a.y + b.y) * 0.5;
+      for (const n of nodes) {
+        if (n.id === e.fromId || n.id === e.toId) continue;
+        if (pinnedIds.has(n.id)) continue;
+        const p = posMap.get(n.id)!;
+        const box = boxMap?.get(n.id) ?? {halfW: NODE_HALF_W, halfH: NODE_HALF_H};
+        const reqX = box.halfW + sz.halfW + 10;
+        const reqY = box.halfH + sz.halfH + 10;
+        const ox = reqX - Math.abs(p.x - cx);
+        const oy = reqY - Math.abs(p.y - cy);
+        if (ox > 0 && oy > 0) {
+          moved = true;
+          if (oy <= ox * 1.45) {
+            p.y += (p.y >= cy ? 1 : -1) * (oy + 3);
+          } else {
+            p.x += (p.x >= cx ? 1 : -1) * (ox + 3);
+          }
+        }
+      }
+    }
+    if (!moved) break;
+    resolveNodeOverlaps(posMap, nodes, pinnedIds, minSepX, minSepY, 16);
+  }
+}
+
 function scoreLayout(
   posMap: Map<string, Point2D>,
   nodes: MindMapNode[],
@@ -714,10 +853,17 @@ function scoreLayout(
 ): {score: number; crossings: number; hits: number; lenSq: number} {
   const crossings = countEdgeCrossings(posMap, edges);
   const hits = countNodeEdgeObstructions(posMap, nodes, edges, boxMap);
+  const {nodeLabelHits, labelLabelHits} = countLabelOverlaps(posMap, nodes, edges, boxMap);
   const lenSq = sumEdgeLengthSq(posMap, edges);
   const cv = edgeLengthCV(posMap, edges);
-  const score = crossings * 100000 + hits * 6500 + cv * 2200 + Math.sqrt(lenSq);
-  return {score, crossings, hits, lenSq};
+  const score =
+    crossings * 100000 +
+    nodeLabelHits * 28000 +
+    labelLabelHits * 14000 +
+    hits * 7200 +
+    cv * 2200 +
+    Math.sqrt(lenSq);
+  return {score, crossings, hits: hits + Math.ceil(nodeLabelHits), lenSq};
 }
 
 function computeAllPairsDistances(
@@ -873,7 +1019,7 @@ function runForceRelaxation(
       }
     }
 
-    // Spring attraction along edges
+    // Spring attraction along edges (longer ideal length when edge carries a label pill!)
     for (let i = 0; i < edges.length; i++) {
       const e = edges[i];
       const ai = unpinnedIdx.get(e.fromId);
@@ -886,7 +1032,9 @@ function runForceRelaxation(
       const dy = pb.y - pa.y;
       const effDy = dy * 1.4;
       const d = Math.hypot(dx, effDy) || 1;
-      const force = ((d - idealEdgeLen) / idealEdgeLen) * 22;
+      const sz = getEdgeLabelHalfSize(e.label);
+      const targetLen = sz ? Math.max(idealEdgeLen + 45, sz.halfW * 2 + NODE_HALF_W * 2 + 56) : idealEdgeLen;
+      const force = ((d - targetLen) / targetLen) * 22;
       const fx = (dx / d) * force;
       const fy = (dy / d) * force;
       if (ai !== undefined) {
@@ -899,32 +1047,54 @@ function runForceRelaxation(
       }
     }
 
-    // Node-to-edge clearance push (keeps unpinned nodes off crossing segments)
+    // Node-to-edge & node-to-label clearance push (keeps unpinned nodes off crossing segments AND label pills)
     for (let ui = 0; ui < unpinned.length; ui++) {
       const u = unpinned[ui];
       const pu = posMap.get(u.id)!;
+      const uBox = boxMap?.get(u.id);
+      const uHalfW = uBox?.halfW ?? NODE_HALF_W;
+      const uHalfH = uBox?.halfH ?? NODE_HALF_H;
       for (let ei = 0; ei < edges.length; ei++) {
         const e = edges[ei];
         if (e.fromId === u.id || e.toId === u.id) continue;
         const pa = posMap.get(e.fromId)!;
         const pb = posMap.get(e.toId)!;
+        const sz = getEdgeLabelHalfSize(e.label);
+        const pad = sz ? Math.max(96, sz.halfW + uHalfW * 0.5) : 92;
         if (
-          pu.x < Math.min(pa.x, pb.x) - 86 ||
-          pu.x > Math.max(pa.x, pb.x) + 86 ||
-          pu.y < Math.min(pa.y, pb.y) - 86 ||
-          pu.y > Math.max(pa.y, pb.y) + 86
+          pu.x < Math.min(pa.x, pb.x) - pad ||
+          pu.x > Math.max(pa.x, pb.x) + pad ||
+          pu.y < Math.min(pa.y, pb.y) - pad ||
+          pu.y > Math.max(pa.y, pb.y) + pad
         ) {
           continue;
         }
         const info = pointToSegmentDistance(pu.x, pu.y, pa.x, pa.y, pb.x, pb.y);
-        if (info.t > 0.08 && info.t < 0.92 && info.dist < 82) {
+        const edgeClear = Math.max(88, uHalfH + 46);
+        if (info.t > 0.08 && info.t < 0.92 && info.dist < edgeClear) {
           const ex = pb.x - pa.x;
           const ey = pb.y - pa.y;
           const elen = Math.hypot(ex, ey) || 1;
           const sign = info.cross >= 0 ? 1 : -1;
-          const push = ((82 - info.dist) / 82) * 16;
+          const push = ((edgeClear - info.dist) / edgeClear) * 20;
           dispX[ui] += (-ey / elen) * sign * push;
           dispY[ui] += (ex / elen) * sign * push;
+        }
+        // Direct pill-box repulsion for labeled edges
+        if (sz) {
+          const lcx = (pa.x + pb.x) * 0.5;
+          const lcy = (pa.y + pb.y) * 0.5;
+          const ox = uHalfW + sz.halfW + 14 - Math.abs(pu.x - lcx);
+          const oy = uHalfH + sz.halfH + 14 - Math.abs(pu.y - lcy);
+          if (ox > 0 && oy > 0) {
+            const sgnX = pu.x >= lcx ? 1 : -1;
+            const sgnY = pu.y >= lcy ? 1 : -1;
+            if (oy <= ox * 1.4) {
+              dispY[ui] += sgnY * Math.min(28, oy * 0.6 + 8);
+            } else {
+              dispX[ui] += sgnX * Math.min(28, ox * 0.5 + 8);
+            }
+          }
         }
       }
     }
@@ -1070,8 +1240,10 @@ function runForceRelaxation(
     }
   }
 
-  // Strictly eliminate all card overlaps without moving pinned nodes
+  // Strictly eliminate all card overlaps AND edge-label overlaps without moving pinned nodes
   resolveNodeOverlaps(posMap, nodes, pinnedIds, minSepX, minSepY, 72);
+  resolveNodeLabelOverlaps(posMap, nodes, pinnedIds, edges, boxMap, minSepX, minSepY, 24);
+  resolveNodeOverlaps(posMap, nodes, pinnedIds, minSepX, minSepY, 24);
 
   return scoreLayout(posMap, nodes, edges, boxMap);
 }
@@ -1535,18 +1707,22 @@ function computeTidyPositions(
   const anchorX = anchorNodes.reduce((sum, n) => sum + n.x, 0) / anchorNodes.length;
   const anchorY = anchorNodes.reduce((sum, n) => sum + n.y, 0) / anchorNodes.length;
 
-  const minSepX = NODE_HALF_W * 2 + 48;
-  const minSepY = Math.max(NODE_HALF_H * 2 + 56, maxHalfH * 2 + 42);
+  const hasLabels = edges.some((e) => Boolean(e.label?.trim()));
+  const minSepX = NODE_HALF_W * 2 + (hasLabels ? 72 : 52);
+  const minSepY = Math.max(NODE_HALF_H * 2 + (hasLabels ? 68 : 56), maxHalfH * 2 + (hasLabels ? 56 : 44));
   const isLarge = unpinned.length > 55;
-  const maxSteps = isLarge ? 360 : 580;
-  const swapPasses = isLarge ? 5 : 12;
+  const maxSteps = isLarge ? 380 : 620;
+  const swapPasses = isLarge ? 6 : 14;
 
   // Candidate 1: current positions relaxed to full equilibrium (guarantees idempotence!)
   const currentSeed = new Map<string, Point2D>();
   for (const n of nodes) currentSeed.set(n.id, {x: n.x, y: n.y});
   const currentOverlapCount = countNodeOverlaps(currentSeed, nodes, minSepX, minSepY);
+  const currentLabelHits = countLabelOverlaps(currentSeed, nodes, edges, boxMap);
   const currentEval =
-    currentOverlapCount > 0 ? null : scoreLayout(currentSeed, nodes, edges, boxMap);
+    currentOverlapCount > 0 || currentLabelHits.nodeLabelHits > 0
+      ? null
+      : scoreLayout(currentSeed, nodes, edges, boxMap);
   const currentScore = currentEval ? currentEval.score : Infinity;
 
   const apsp = !isLarge ? computeAllPairsDistances(nodes, adj) : null;
@@ -3310,7 +3486,7 @@ export function MindMapWorkspace({
               {addMenuOpen && (
                 <div
                   data-mm-interactive
-                  className="absolute right-0 top-10 z-30 w-72 rounded-2xl border border-white/60 bg-white/92 p-3 shadow-[0_24px_56px_-16px_rgba(15,23,42,0.35)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
+                  className="absolute right-0 top-10 z-30 w-72 rounded-2xl border border-white/60 bg-white/94 p-3 shadow-[0_24px_56px_-16px_rgba(15,23,42,0.35)] backdrop-blur-md dark:border-white/15 dark:bg-zinc-900/95"
                 >
                   <div className="mb-2.5 grid grid-cols-4 gap-1 rounded-xl bg-zinc-900/[0.06] p-1 dark:bg-white/[0.08]">
                     {(
@@ -4005,7 +4181,7 @@ export function MindMapWorkspace({
         {selectedNodeIds.length > 1 && (
           <div
             data-mm-interactive
-            className="absolute bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/65 bg-white/92 px-3.5 py-1.5 text-xs font-medium text-zinc-900 shadow-[0_18px_40px_-14px_rgba(15,23,42,0.38)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/94 dark:text-zinc-50"
+            className="absolute bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/65 bg-white/94 px-3.5 py-1.5 text-xs font-medium text-zinc-900 shadow-[0_18px_40px_-14px_rgba(15,23,42,0.38)] backdrop-blur-md dark:border-white/15 dark:bg-zinc-900/94 dark:text-zinc-50"
           >
             <span className="tabular-nums text-[#0058B8] dark:text-[#5AC8FA]">
               {selectedNodeIds.length} selected

@@ -42,7 +42,7 @@ export function ConfirmDialog({
       onClick={onCancel}
     >
       <div
-        className="animate-glass-modal w-full max-w-md rounded-[28px] border border-white/62 bg-white/72 p-6 shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.92),inset_0_-1px_0_rgba(255,255,255,0.22),0_32px_72px_-20px_rgba(15,23,42,0.42)] backdrop-blur-2xl backdrop-saturate-[190%] dark:border-white/18 dark:bg-zinc-900/74 dark:shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.24),inset_0_-1px_0_rgba(255,255,255,0.06),0_32px_72px_-20px_rgba(0,0,0,0.8)]"
+        className="animate-glass-modal w-full max-w-md rounded-[28px] border border-white/62 bg-white/84 p-6 shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.92),inset_0_-1px_0_rgba(255,255,255,0.22),0_32px_72px_-20px_rgba(15,23,42,0.42)] backdrop-blur-md dark:border-white/18 dark:bg-zinc-900/86 dark:shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.24),inset_0_-1px_0_rgba(255,255,255,0.06),0_32px_72px_-20px_rgba(0,0,0,0.8)]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">

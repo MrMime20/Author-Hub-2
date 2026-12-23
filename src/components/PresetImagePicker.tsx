@@ -39,7 +39,7 @@ export function PresetImagePicker({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="animate-glass-modal flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-[26px] border border-white/60 bg-white/94 shadow-2xl backdrop-blur-2xl dark:border-white/18 dark:bg-zinc-900/95"
+        className="animate-glass-modal flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-[26px] border border-white/60 bg-white/95 shadow-2xl backdrop-blur-md dark:border-white/18 dark:bg-zinc-900/95"
       >
         <div className="flex items-center justify-between border-b border-zinc-900/10 px-5 py-3.5 dark:border-white/10">
           <div className="flex items-center gap-2">

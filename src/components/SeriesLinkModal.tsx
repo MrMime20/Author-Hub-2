@@ -428,7 +428,7 @@ export function SeriesLinkModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="animate-glass-modal flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-[28px] border border-white/60 bg-white/95 shadow-2xl backdrop-blur-2xl dark:border-white/18 dark:bg-zinc-900/95"
+        className="animate-glass-modal flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-[28px] border border-white/60 bg-white/95 shadow-2xl backdrop-blur-md dark:border-white/18 dark:bg-zinc-900/95"
       >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-900/10 px-6 py-4 dark:border-white/10">

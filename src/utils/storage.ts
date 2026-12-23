@@ -147,78 +147,96 @@ function sanitizeProject(raw: Partial<Project>, index: number): Project {
   };
 }
 
+export function hasStoredLocalState(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeLoadedState(parsed: Partial<CodexState> | null | undefined): CodexState | null {
+  if (!parsed || typeof parsed !== 'object') return null;
+
+  if (Array.isArray(parsed.projects)) {
+    const projects = parsed.projects.map((p, idx) => sanitizeProject(p, idx));
+    const activeProjectId =
+      typeof parsed.activeProjectId === 'string' &&
+      projects.some((p) => p.id === parsed.activeProjectId)
+        ? parsed.activeProjectId
+        : null;
+    const activeProj = projects.find((p) => p.id === activeProjectId) ?? null;
+    let wallpapers: CodexState['wallpapers'] = undefined;
+    if (parsed.wallpapers && typeof parsed.wallpapers === 'object') {
+      const w = parsed.wallpapers;
+      const light = sanitizeCoverUrl(w.light);
+      const dark = sanitizeCoverUrl(w.dark);
+      if (light || dark) {
+        const opacityRaw =
+          typeof w.panelOpacity === 'number' && Number.isFinite(w.panelOpacity)
+            ? Math.max(20, Math.min(95, Math.round(w.panelOpacity)))
+            : undefined;
+        wallpapers = {
+          light: light ?? '/src/assets/images/author_hub_daylight_waves_1797776130499.jpg',
+          dark: dark ?? '/src/assets/images/author_hub_dark_mesh_1797773204191.jpg',
+          customLight: sanitizeCoverUrl(w.customLight),
+          customDark: sanitizeCoverUrl(w.customDark),
+          ...(opacityRaw !== undefined ? {panelOpacity: opacityRaw} : {}),
+          ...(typeof w.autoContrastText === 'boolean'
+            ? {autoContrastText: w.autoContrastText}
+            : {}),
+        };
+      }
+    }
+    return {
+      theme: parsed.theme === 'light' ? 'light' : 'dark',
+      activeProjectId,
+      activeFile: activeProj?.activeFile ?? null,
+      nodes: activeProj?.nodes ?? [],
+      projects,
+      wallpapers,
+    };
+  }
+
+  // Migrate legacy single-workspace data into the first project without losing any notes
+  if (Array.isArray(parsed.nodes)) {
+    const nodes = sanitizeTree(parsed.nodes);
+    const activeFile =
+      typeof parsed.activeFile === 'string' ? parsed.activeFile : findFirstFileId(nodes);
+    const now = new Date().toISOString();
+    const migrated: Project = {
+      id: 'project-migrated',
+      title: 'My First Book',
+      subtitle: 'Migrated from your existing Author Hub workspace',
+      category: 'Fantasy',
+      status: 'Drafting',
+      coverUrl: COVER_PRESETS[0].url,
+      accentColor: COVER_PRESETS[0].accentColor,
+      pinned: true,
+      activeFile,
+      nodes,
+      createdAt: now,
+      updatedAt: now,
+    };
+    return {
+      theme: parsed.theme === 'light' ? 'light' : 'dark',
+      activeProjectId: null,
+      activeFile: migrated.activeFile,
+      nodes: migrated.nodes,
+      projects: [migrated],
+    };
+  }
+
+  return null;
+}
+
 export function loadLocalState(): CodexState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<CodexState>;
-      if (parsed && Array.isArray(parsed.projects)) {
-        const projects = parsed.projects.map((p, idx) => sanitizeProject(p, idx));
-        const activeProjectId =
-          typeof parsed.activeProjectId === 'string' &&
-          projects.some((p) => p.id === parsed.activeProjectId)
-            ? parsed.activeProjectId
-            : null;
-        const activeProj = projects.find((p) => p.id === activeProjectId) ?? null;
-        let wallpapers: CodexState['wallpapers'] = undefined;
-        if (parsed.wallpapers && typeof parsed.wallpapers === 'object') {
-          const w = parsed.wallpapers;
-          const light = sanitizeCoverUrl(w.light);
-          const dark = sanitizeCoverUrl(w.dark);
-          if (light || dark) {
-            const opacityRaw = typeof w.panelOpacity === 'number' && Number.isFinite(w.panelOpacity)
-              ? Math.max(20, Math.min(95, Math.round(w.panelOpacity)))
-              : undefined;
-            wallpapers = {
-              light: light ?? '/src/assets/images/author_hub_daylight_waves_1797776130499.jpg',
-              dark: dark ?? '/src/assets/images/author_hub_dark_mesh_1797773204191.jpg',
-              customLight: sanitizeCoverUrl(w.customLight),
-              customDark: sanitizeCoverUrl(w.customDark),
-              ...(opacityRaw !== undefined ? {panelOpacity: opacityRaw} : {}),
-              ...(typeof w.autoContrastText === 'boolean'
-                ? {autoContrastText: w.autoContrastText}
-                : {}),
-            };
-          }
-        }
-        return {
-          theme: parsed.theme === 'light' ? 'light' : 'dark',
-          activeProjectId,
-          activeFile: activeProj?.activeFile ?? null,
-          nodes: activeProj?.nodes ?? [],
-          projects,
-          wallpapers,
-        };
-      }
-
-      // Migrate legacy single-workspace data into the first project without losing any notes
-      if (parsed && Array.isArray(parsed.nodes)) {
-        const nodes = sanitizeTree(parsed.nodes);
-        const activeFile =
-          typeof parsed.activeFile === 'string' ? parsed.activeFile : findFirstFileId(nodes);
-        const now = new Date().toISOString();
-        const migrated: Project = {
-          id: 'project-migrated',
-          title: 'My First Book',
-          subtitle: 'Migrated from your existing Author Hub workspace',
-          category: 'Fantasy',
-          status: 'Drafting',
-          coverUrl: COVER_PRESETS[0].url,
-          accentColor: COVER_PRESETS[0].accentColor,
-          pinned: true,
-          activeFile,
-          nodes,
-          createdAt: now,
-          updatedAt: now,
-        };
-        return {
-          theme: parsed.theme === 'light' ? 'light' : 'dark',
-          activeProjectId: null,
-          activeFile: migrated.activeFile,
-          nodes: migrated.nodes,
-          projects: [migrated],
-        };
-      }
+      const sanitized = sanitizeLoadedState(parsed);
+      if (sanitized) return sanitized;
     }
   } catch (err) {
     console.warn('Failed to read local state:', err);
@@ -226,16 +244,20 @@ export function loadLocalState(): CodexState {
   return structuredClone(DEFAULT_STATE);
 }
 
+export function buildPersistPayload(state: CodexState): CodexState {
+  const activeProj =
+    state.projects.find((p) => p.id === state.activeProjectId) ?? state.projects[0] ?? null;
+  // Active project nodes already live inside state.projects; don't duplicate them at top level
+  return {
+    ...state,
+    activeFile: activeProj?.activeFile ?? null,
+    nodes: [],
+  };
+}
+
 export function persistLocalState(state: CodexState): boolean {
   try {
-    const activeProj =
-      state.projects.find((p) => p.id === state.activeProjectId) ?? state.projects[0] ?? null;
-    // Active project nodes already live inside state.projects; don't duplicate them at top level
-    const payload: CodexState = {
-      ...state,
-      activeFile: activeProj?.activeFile ?? null,
-      nodes: [],
-    };
+    const payload = buildPersistPayload(state);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     return true;
   } catch (err) {

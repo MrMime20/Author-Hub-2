@@ -32,6 +32,12 @@ export interface LoreLinkTarget {
   subId?: string;
   /** Human-readable label shown in titles and inserted when no text is selected */
   label: string;
+  /** Optional in-memory hover preview metadata (never stored in saved files) */
+  previewSubtitle?: string;
+  previewSummary?: string;
+  previewMeta?: string;
+  previewImageUrl?: string;
+  previewColor?: string;
 }
 
 export type CharacterRole =

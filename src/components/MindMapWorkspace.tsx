@@ -1826,9 +1826,11 @@ const MindMapNodeCard = memo(function MindMapNodeCard({
 interface MindMapSnapshot {
   nodes: MindMapNode[];
   edges: MindMapEdge[];
+  categories: MindMapCategory[];
 }
 
 const MAX_UNDO_HISTORY = 40;
+const HISTORY_COALESCE_MS = 600;
 
 export function MindMapWorkspace({
   mindMaps,
@@ -1853,10 +1855,10 @@ export function MindMapWorkspace({
   const [connectingFromId, setConnectingFromId] = useState<string | null>(null);
   const [cursorWorld, setCursorWorld] = useState<{x: number; y: number} | null>(null);
 
-  const [history, setHistory] = useState<{past: MindMapSnapshot[]; future: MindMapSnapshot[]}>({
-    past: [],
-    future: [],
-  });
+  const historyPastRef = useRef<Map<string, MindMapSnapshot[]>>(new Map());
+  const historyFutureRef = useRef<Map<string, MindMapSnapshot[]>>(new Map());
+  const lastHistoryPushRef = useRef<{mapId: string; key: string; at: number} | null>(null);
+  const [, setHistoryVersion] = useState(0);
 
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [addTab, setAddTab] = useState<'custom' | 'characters' | 'events' | 'world'>('custom');
@@ -1960,7 +1962,7 @@ export function MindMapWorkspace({
     setPosOverrides(null);
     setDraggingNodeIds([]);
     setIsArranging(false);
-    setHistory({past: [], future: []});
+    lastHistoryPushRef.current = null;
     if (animRafRef.current !== null) {
       cancelAnimationFrame(animRafRef.current);
       animRafRef.current = null;
@@ -2009,17 +2011,34 @@ export function MindMapWorkspace({
   const cloneSnapshot = (map: MindMap): MindMapSnapshot => ({
     nodes: structuredClone(map.nodes),
     edges: structuredClone(map.edges),
+    categories: structuredClone(map.categories),
   });
 
+  const canUndo = activeMap ? (historyPastRef.current.get(activeMap.id)?.length ?? 0) > 0 : false;
+  const canRedo = activeMap ? (historyFutureRef.current.get(activeMap.id)?.length ?? 0) > 0 : false;
+
   const updateMap = useCallback(
-    (updater: (m: MindMap) => MindMap, recordHistory = false) => {
+    (updater: (m: MindMap) => MindMap, recordHistory = false, coalesceKey?: string) => {
       if (!activeMap) return;
       if (recordHistory) {
-        const snap = cloneSnapshot(activeMap);
-        setHistory((prev) => ({
-          past: [...prev.past.slice(-(MAX_UNDO_HISTORY - 1)), snap],
-          future: [],
-        }));
+        const nowMs = Date.now();
+        const prevMeta = lastHistoryPushRef.current;
+        const shouldCoalesce =
+          Boolean(coalesceKey) &&
+          prevMeta !== null &&
+          prevMeta.mapId === activeMap.id &&
+          prevMeta.key === coalesceKey &&
+          nowMs - prevMeta.at < HISTORY_COALESCE_MS;
+        if (!shouldCoalesce) {
+          const snap = cloneSnapshot(activeMap);
+          const past = historyPastRef.current.get(activeMap.id) ?? [];
+          historyPastRef.current.set(activeMap.id, [...past.slice(-(MAX_UNDO_HISTORY - 1)), snap]);
+          historyFutureRef.current.set(activeMap.id, []);
+          setHistoryVersion((v) => v + 1);
+        }
+        lastHistoryPushRef.current = coalesceKey
+          ? {mapId: activeMap.id, key: coalesceKey, at: nowMs}
+          : null;
       }
       const now = new Date().toISOString();
       onChangeMindMaps(
@@ -2030,46 +2049,64 @@ export function MindMapWorkspace({
   );
 
   const handleUndo = useCallback(() => {
-    if (!activeMap || history.past.length === 0) return;
-    const prevSnap = history.past[history.past.length - 1];
+    if (!activeMap) return;
+    const past = historyPastRef.current.get(activeMap.id) ?? [];
+    if (past.length === 0) return;
+    const prevSnap = past[past.length - 1];
     const currentSnap = cloneSnapshot(activeMap);
-    setHistory((h) => ({
-      past: h.past.slice(0, -1),
-      future: [currentSnap, ...h.future.slice(0, MAX_UNDO_HISTORY - 1)],
-    }));
+    historyPastRef.current.set(activeMap.id, past.slice(0, -1));
+    const future = historyFutureRef.current.get(activeMap.id) ?? [];
+    historyFutureRef.current.set(activeMap.id, [currentSnap, ...future.slice(0, MAX_UNDO_HISTORY - 1)]);
+    lastHistoryPushRef.current = null;
+    setHistoryVersion((v) => v + 1);
     const now = new Date().toISOString();
     onChangeMindMaps(
       mindMaps.map((m) =>
         m.id === activeMap.id
-          ? {...m, nodes: prevSnap.nodes, edges: prevSnap.edges, updatedAt: now}
+          ? {
+              ...m,
+              nodes: prevSnap.nodes,
+              edges: prevSnap.edges,
+              categories: prevSnap.categories,
+              updatedAt: now,
+            }
           : m
       )
     );
     setSelectedNodeId(null);
     setSelectedNodeIds([]);
     setSelectedEdgeId(null);
-  }, [activeMap, history.past, mindMaps, onChangeMindMaps]);
+  }, [activeMap, mindMaps, onChangeMindMaps]);
 
   const handleRedo = useCallback(() => {
-    if (!activeMap || history.future.length === 0) return;
-    const nextSnap = history.future[0];
+    if (!activeMap) return;
+    const future = historyFutureRef.current.get(activeMap.id) ?? [];
+    if (future.length === 0) return;
+    const nextSnap = future[0];
     const currentSnap = cloneSnapshot(activeMap);
-    setHistory((h) => ({
-      past: [...h.past.slice(-(MAX_UNDO_HISTORY - 1)), currentSnap],
-      future: h.future.slice(1),
-    }));
+    const past = historyPastRef.current.get(activeMap.id) ?? [];
+    historyPastRef.current.set(activeMap.id, [...past.slice(-(MAX_UNDO_HISTORY - 1)), currentSnap]);
+    historyFutureRef.current.set(activeMap.id, future.slice(1));
+    lastHistoryPushRef.current = null;
+    setHistoryVersion((v) => v + 1);
     const now = new Date().toISOString();
     onChangeMindMaps(
       mindMaps.map((m) =>
         m.id === activeMap.id
-          ? {...m, nodes: nextSnap.nodes, edges: nextSnap.edges, updatedAt: now}
+          ? {
+              ...m,
+              nodes: nextSnap.nodes,
+              edges: nextSnap.edges,
+              categories: nextSnap.categories,
+              updatedAt: now,
+            }
           : m
       )
     );
     setSelectedNodeId(null);
     setSelectedNodeIds([]);
     setSelectedEdgeId(null);
-  }, [activeMap, history.future, mindMaps, onChangeMindMaps]);
+  }, [activeMap, mindMaps, onChangeMindMaps]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2125,12 +2162,12 @@ export function MindMapWorkspace({
       if (!mod) return;
       const key = e.key.toLowerCase();
       if (key === 'z' && !e.shiftKey) {
-        if (history.past.length > 0) {
+        if (activeMap && (historyPastRef.current.get(activeMap.id)?.length ?? 0) > 0) {
           e.preventDefault();
           handleUndo();
         }
       } else if ((key === 'z' && e.shiftKey) || key === 'y') {
-        if (history.future.length > 0) {
+        if (activeMap && (historyFutureRef.current.get(activeMap.id)?.length ?? 0) > 0) {
           e.preventDefault();
           handleRedo();
         }
@@ -2141,8 +2178,6 @@ export function MindMapWorkspace({
   }, [
     handleUndo,
     handleRedo,
-    history.past.length,
-    history.future.length,
     connectingFromId,
     selectedNodeIds,
     selectedEdgeId,
@@ -3198,7 +3233,7 @@ export function MindMapWorkspace({
               <button
                 type="button"
                 onClick={handleUndo}
-                disabled={history.past.length === 0}
+                disabled={!canUndo}
                 title="Undo (Cmd/Ctrl+Z)"
                 aria-label="Undo"
                 className="glass-icon-btn h-6 w-6 disabled:opacity-35"
@@ -3208,7 +3243,7 @@ export function MindMapWorkspace({
               <button
                 type="button"
                 onClick={handleRedo}
-                disabled={history.future.length === 0}
+                disabled={!canRedo}
                 title="Redo (Cmd/Ctrl+Shift+Z)"
                 aria-label="Redo"
                 className="glass-icon-btn h-6 w-6 disabled:opacity-35"
@@ -3675,12 +3710,16 @@ export function MindMapWorkspace({
                 type="text"
                 value={selectedNode.label}
                 onChange={(e) =>
-                  updateMap((m) => ({
-                    ...m,
-                    nodes: m.nodes.map((n) =>
-                      n.id === selectedNode.id ? {...n, label: e.target.value} : n
-                    ),
-                  }))
+                  updateMap(
+                    (m) => ({
+                      ...m,
+                      nodes: m.nodes.map((n) =>
+                        n.id === selectedNode.id ? {...n, label: e.target.value} : n
+                      ),
+                    }),
+                    true,
+                    `node-label:${selectedNode.id}`
+                  )
                 }
                 aria-label="Node label"
                 className="glass-input w-full px-2.5 py-1.5 text-xs font-medium text-zinc-900 outline-none dark:text-zinc-100"
@@ -3688,12 +3727,15 @@ export function MindMapWorkspace({
               <select
                 value={selectedNode.categoryId}
                 onChange={(e) =>
-                  updateMap((m) => ({
-                    ...m,
-                    nodes: m.nodes.map((n) =>
-                      n.id === selectedNode.id ? {...n, categoryId: e.target.value} : n
-                    ),
-                  }))
+                  updateMap(
+                    (m) => ({
+                      ...m,
+                      nodes: m.nodes.map((n) =>
+                        n.id === selectedNode.id ? {...n, categoryId: e.target.value} : n
+                      ),
+                    }),
+                    true
+                  )
                 }
                 aria-label="Node category"
                 className="glass-input w-full cursor-pointer px-2.5 py-1.5 text-xs text-zinc-900 outline-none dark:text-zinc-100"
@@ -3712,12 +3754,16 @@ export function MindMapWorkspace({
                 rows={3}
                 value={selectedNode.notes ?? ''}
                 onChange={(e) =>
-                  updateMap((m) => ({
-                    ...m,
-                    nodes: m.nodes.map((n) =>
-                      n.id === selectedNode.id ? {...n, notes: e.target.value} : n
-                    ),
-                  }))
+                  updateMap(
+                    (m) => ({
+                      ...m,
+                      nodes: m.nodes.map((n) =>
+                        n.id === selectedNode.id ? {...n, notes: e.target.value} : n
+                      ),
+                    }),
+                    true,
+                    `node-notes:${selectedNode.id}`
+                  )
                 }
                 placeholder="Notes..."
                 className="glass-input w-full resize-none px-2.5 py-1.5 text-xs text-zinc-900 outline-none dark:text-zinc-100"
@@ -3869,12 +3915,16 @@ export function MindMapWorkspace({
                 type="text"
                 value={selectedEdge.label ?? ''}
                 onChange={(e) =>
-                  updateMap((m) => ({
-                    ...m,
-                    edges: m.edges.map((ed) =>
-                      ed.id === selectedEdge.id ? {...ed, label: e.target.value} : ed
-                    ),
-                  }))
+                  updateMap(
+                    (m) => ({
+                      ...m,
+                      edges: m.edges.map((ed) =>
+                        ed.id === selectedEdge.id ? {...ed, label: e.target.value} : ed
+                      ),
+                    }),
+                    true,
+                    `edge-label:${selectedEdge.id}`
+                  )
                 }
                 placeholder="Label (e.g. rival, caused, ally)"
                 className="glass-input w-full px-2.5 py-1.5 text-xs text-zinc-900 outline-none dark:text-zinc-100"
@@ -3889,12 +3939,15 @@ export function MindMapWorkspace({
                       key={opt.id}
                       type="button"
                       onClick={() =>
-                        updateMap((m) => ({
-                          ...m,
-                          edges: m.edges.map((ed) =>
-                            ed.id === selectedEdge.id ? {...ed, style: opt.id} : ed
-                          ),
-                        }))
+                        updateMap(
+                          (m) => ({
+                            ...m,
+                            edges: m.edges.map((ed) =>
+                              ed.id === selectedEdge.id ? {...ed, style: opt.id} : ed
+                            ),
+                          }),
+                          true
+                        )
                       }
                       className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
                         selectedEdge.style === opt.id
@@ -3917,12 +3970,15 @@ export function MindMapWorkspace({
                       key={swatch}
                       type="button"
                       onClick={() =>
-                        updateMap((m) => ({
-                          ...m,
-                          edges: m.edges.map((ed) =>
-                            ed.id === selectedEdge.id ? {...ed, color: swatch} : ed
-                          ),
-                        }))
+                        updateMap(
+                          (m) => ({
+                            ...m,
+                            edges: m.edges.map((ed) =>
+                              ed.id === selectedEdge.id ? {...ed, color: swatch} : ed
+                            ),
+                          }),
+                          true
+                        )
                       }
                       aria-label={`Color ${swatch}`}
                       className={`h-6 w-6 rounded-full transition-transform ${
@@ -4025,12 +4081,16 @@ export function MindMapWorkspace({
                     type="color"
                     value={cat.color}
                     onChange={(e) =>
-                      updateMap((m) => ({
-                        ...m,
-                        categories: m.categories.map((c) =>
-                          c.id === cat.id ? {...c, color: e.target.value} : c
-                        ),
-                      }))
+                      updateMap(
+                        (m) => ({
+                          ...m,
+                          categories: m.categories.map((c) =>
+                            c.id === cat.id ? {...c, color: e.target.value} : c
+                          ),
+                        }),
+                        true,
+                        `cat-color:${cat.id}`
+                      )
                     }
                     aria-label={`Color for ${cat.name}`}
                     className="h-8 w-8 shrink-0 cursor-pointer rounded-lg border-0 bg-transparent p-0"
@@ -4039,12 +4099,16 @@ export function MindMapWorkspace({
                     type="text"
                     value={cat.name}
                     onChange={(e) =>
-                      updateMap((m) => ({
-                        ...m,
-                        categories: m.categories.map((c) =>
-                          c.id === cat.id ? {...c, name: e.target.value} : c
-                        ),
-                      }))
+                      updateMap(
+                        (m) => ({
+                          ...m,
+                          categories: m.categories.map((c) =>
+                            c.id === cat.id ? {...c, name: e.target.value} : c
+                          ),
+                        }),
+                        true,
+                        `cat-name:${cat.id}`
+                      )
                     }
                     className="glass-input flex-1 px-2.5 py-1.5 text-xs text-zinc-900 outline-none dark:text-zinc-100"
                   />
@@ -4052,10 +4116,13 @@ export function MindMapWorkspace({
                     <button
                       type="button"
                       onClick={() =>
-                        updateMap((m) => ({
-                          ...m,
-                          categories: m.categories.filter((c) => c.id !== cat.id),
-                        }))
+                        updateMap(
+                          (m) => ({
+                            ...m,
+                            categories: m.categories.filter((c) => c.id !== cat.id),
+                          }),
+                          true
+                        )
                       }
                       aria-label={`Delete ${cat.name}`}
                       className="glass-icon-btn h-7 w-7 hover:!text-red-500"

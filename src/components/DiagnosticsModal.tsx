@@ -26,6 +26,32 @@ const STOP_WORDS = new Set([
   'thought', 'through', 'under', 'until', 'upon', 'want', 'wanted', 'without', 'word',
 ]);
 
+// Words ending in "-ly" that are typically nouns, verbs, adjectives, or common function words (not manner adverbs)
+const NON_ADVERB_LY = new Set([
+  'only', 'early', 'family', 'friendly', 'daily', 'weekly', 'monthly', 'yearly', 'hourly',
+  'likely', 'unlikely', 'lovely', 'lonely', 'lively', 'holy', 'ugly', 'silly', 'jolly',
+  'belly', 'bully', 'ally', 'rally', 'reply', 'apply', 'supply', 'rely', 'imply', 'comply',
+  'multiply', 'fly', 'sky', 'sly', 'ply', 'curly', 'oily', 'chilly', 'hilly', 'holy', 'lily',
+  'jelly', 'folly', 'dolly', 'holly', 'molly', 'polly', 'sally', 'tally', 'valley', 'alley',
+  'assembly', 'butterfly', 'dragonfly', 'firefly', 'elderly', 'ghastly', 'ghostly', 'godly',
+  'heavenly', 'homely', 'kingly', 'queenly', 'lordly', 'manly', 'womanly', 'brotherly',
+  'sisterly', 'fatherly', 'motherly', 'deadly', 'costly', 'beastly', 'bodily', 'burly',
+  'comely', 'cowardly', 'dastardly', 'easterly', 'westerly', 'northerly', 'southerly',
+  'gingerly', 'gravelly', 'grizzly', 'kindly', 'leisurely', 'lowly', 'measly', 'melancholy',
+  'miserly', 'monopoly', 'neighborly', 'orderly', 'disorderly', 'pearly', 'prickly',
+  'quarterly', 'saintly', 'scholarly', 'shapely', 'sickly', 'slovenly', 'smelly', 'sparkly',
+  'stately', 'surly', 'timely', 'untimely', 'woolly', 'wrinkly', 'july', 'italy', 'sicily',
+  'emily', 'kelly', 'billy', 'charlie', 'anomaly', 'homily', 'panoply', 'truly', 'duly',
+]);
+
+function isLikelyAdverb(lowWord: string): boolean {
+  if (lowWord.length < 4 || !lowWord.endsWith('ly')) return false;
+  if (NON_ADVERB_LY.has(lowWord)) return false;
+  // Filter obvious plural/possessive or hyphenated artifacts
+  if (/[^a-z]/.test(lowWord)) return false;
+  return true;
+}
+
 function countSyllables(word: string): number {
   const clean = word.toLowerCase().replace(/[^a-z]/g, '');
   if (!clean) return 0;
@@ -52,7 +78,9 @@ interface RawCounts {
   medCount: number;
   longCount: number;
   dialogueWords: number;
+  adverbCount: number;
   freq: Map<string, number>;
+  adverbFreq: Map<string, number>;
 }
 
 interface ReadabilityStats {
@@ -67,8 +95,14 @@ interface ReadabilityStats {
   shortPct: number;
   medPct: number;
   longPct: number;
+  dialogueWords: number;
+  narrationWords: number;
   dialoguePct: number;
+  narrationPct: number;
+  adverbCount: number;
+  adverbPct: number;
   overused: Array<[string, number]>;
+  topAdverbs: Array<[string, number]>;
 }
 
 function collectRawCounts(content: string): RawCounts {
@@ -82,7 +116,9 @@ function collectRawCounts(content: string): RawCounts {
       medCount: 0,
       longCount: 0,
       dialogueWords: 0,
+      adverbCount: 0,
       freq: new Map(),
+      adverbFreq: new Map(),
     };
   }
 
@@ -107,14 +143,23 @@ function collectRawCounts(content: string): RawCounts {
   }
 
   const quotedMatches = plain.match(/["“][^"”]{1,800}["”]/g) ?? [];
-  const dialogueWords = quotedMatches.reduce(
-    (acc, q) => acc + (q.match(/[A-Za-z]+(?:['’-][A-Za-z]+)*/g) ?? []).length,
-    0
+  const dialogueWords = Math.min(
+    totalWords,
+    quotedMatches.reduce(
+      (acc, q) => acc + (q.match(/[A-Za-z]+(?:['’-][A-Za-z]+)*/g) ?? []).length,
+      0
+    )
   );
 
   const freq = new Map<string, number>();
+  const adverbFreq = new Map<string, number>();
+  let adverbCount = 0;
   for (const raw of wordTokens) {
     const low = raw.toLowerCase().replace(/^['’-]+|['’-]+$/g, '');
+    if (isLikelyAdverb(low)) {
+      adverbCount += 1;
+      adverbFreq.set(low, (adverbFreq.get(low) ?? 0) + 1);
+    }
     if (low.length < 4 || STOP_WORDS.has(low)) continue;
     freq.set(low, (freq.get(low) ?? 0) + 1);
   }
@@ -127,13 +172,25 @@ function collectRawCounts(content: string): RawCounts {
     medCount,
     longCount,
     dialogueWords,
+    adverbCount,
     freq,
+    adverbFreq,
   };
 }
 
 function finalizeStats(counts: RawCounts, minWords = 10): ReadabilityStats {
-  const {totalWords, totalSentences, totalSyllables, shortCount, medCount, longCount, dialogueWords, freq} =
-    counts;
+  const {
+    totalWords,
+    totalSentences,
+    totalSyllables,
+    shortCount,
+    medCount,
+    longCount,
+    dialogueWords,
+    adverbCount,
+    freq,
+    adverbFreq,
+  } = counts;
   const safeSentences = Math.max(1, totalSentences);
   const safeWords = Math.max(1, totalWords);
 
@@ -159,6 +216,16 @@ function finalizeStats(counts: RawCounts, minWords = 10): ReadabilityStats {
     .sort((a, b) => b[1] - a[1])
     .slice(0, 18);
 
+  const topAdverbs = Array.from(adverbFreq.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 14);
+
+  const cappedDialogue = Math.min(totalWords, dialogueWords);
+  const narrationWords = Math.max(0, totalWords - cappedDialogue);
+  const dialoguePct = totalWords > 0 ? Math.min(100, Math.round((cappedDialogue / totalWords) * 100)) : 0;
+  const narrationPct = totalWords > 0 ? Math.max(0, 100 - dialoguePct) : 0;
+  const adverbPct = totalWords > 0 ? Number(((adverbCount / totalWords) * 100).toFixed(1)) : 0;
+
   return {
     totalWords,
     totalSentences,
@@ -171,8 +238,14 @@ function finalizeStats(counts: RawCounts, minWords = 10): ReadabilityStats {
     shortPct: totalBucketSentences ? Math.round((shortCount / totalBucketSentences) * 100) : 0,
     medPct: totalBucketSentences ? Math.round((medCount / totalBucketSentences) * 100) : 0,
     longPct: totalBucketSentences ? Math.round((longCount / totalBucketSentences) * 100) : 0,
-    dialoguePct: totalWords > 0 ? Math.min(100, Math.round((dialogueWords / totalWords) * 100)) : 0,
+    dialogueWords: cappedDialogue,
+    narrationWords,
+    dialoguePct,
+    narrationPct,
+    adverbCount,
+    adverbPct,
     overused,
+    topAdverbs,
   };
 }
 
@@ -193,6 +266,23 @@ function gradeLabel(grade: number | null): string {
   if (grade <= 12) return `U.S. grade ~${Math.round(grade)}`;
   if (grade <= 16) return 'College level';
   return 'Graduate level';
+}
+
+function adverbBand(pct: number, totalWords: number): {label: string; tone: string} {
+  if (totalWords < 20) return {label: 'Need more text', tone: 'text-zinc-500'};
+  if (pct <= 1.0) return {label: 'Crisp & tight prose', tone: 'text-emerald-600 dark:text-emerald-400'};
+  if (pct <= 2.0) return {label: 'Balanced usage', tone: 'text-[#0058B8] dark:text-[#5AC8FA]'};
+  if (pct <= 3.0) return {label: 'Slightly adverb-heavy', tone: 'text-amber-600 dark:text-amber-400'};
+  return {label: 'Heavy — consider trimming', tone: 'text-rose-600 dark:text-rose-400'};
+}
+
+function dialogueBand(pct: number, totalWords: number): string {
+  if (totalWords < 20) return 'Add more prose to gauge balance';
+  if (pct === 0) return 'No quoted dialogue detected yet';
+  if (pct < 15) return 'Narrative / action heavy';
+  if (pct <= 50) return 'Balanced (typical fiction: 20–50%)';
+  if (pct <= 70) return 'Dialogue-forward scene';
+  return 'Very dialogue heavy';
 }
 
 export function DiagnosticsModal({
@@ -234,7 +324,9 @@ export function DiagnosticsModal({
       medCount: 0,
       longCount: 0,
       dialogueWords: 0,
+      adverbCount: 0,
       freq: new Map(),
+      adverbFreq: new Map(),
     };
     for (const ch of perChapter) {
       merged.totalWords += ch.counts.totalWords;
@@ -244,8 +336,12 @@ export function DiagnosticsModal({
       merged.medCount += ch.counts.medCount;
       merged.longCount += ch.counts.longCount;
       merged.dialogueWords += ch.counts.dialogueWords;
+      merged.adverbCount += ch.counts.adverbCount;
       ch.counts.freq.forEach((cnt, word) => {
         merged.freq.set(word, (merged.freq.get(word) ?? 0) + cnt);
+      });
+      ch.counts.adverbFreq.forEach((cnt, word) => {
+        merged.adverbFreq.set(word, (merged.adverbFreq.get(word) ?? 0) + cnt);
       });
     }
     return finalizeStats(merged);
@@ -255,22 +351,23 @@ export function DiagnosticsModal({
 
   const stats = scope === 'book' ? bookStats : activeChapter?.stats ?? null;
 
-  const handleWordClick = (word: string) => {
+  const handleWordClick = (word: string, source: 'freq' | 'adverb' = 'freq') => {
+    const mapKey = source === 'adverb' ? 'adverbFreq' : 'freq';
     let targetNoteId: string | null = null;
     if (scope === 'chapter') {
       targetNoteId = activeChapter?.ref.id ?? activeFileId;
     } else {
       // Prefer the active chapter if it contains the word; otherwise jump to the chapter with the most hits
       const activeHit = perChapter.find(
-        (c) => c.ref.id === activeFileId && (c.counts.freq.get(word) ?? 0) > 0
+        (c) => c.ref.id === activeFileId && (c.counts[mapKey].get(word) ?? 0) > 0
       );
       if (activeHit) {
         targetNoteId = activeHit.ref.id;
       } else {
         const best = [...perChapter].sort(
-          (a, b) => (b.counts.freq.get(word) ?? 0) - (a.counts.freq.get(word) ?? 0)
+          (a, b) => (b.counts[mapKey].get(word) ?? 0) - (a.counts[mapKey].get(word) ?? 0)
         )[0];
-        targetNoteId = best && (best.counts.freq.get(word) ?? 0) > 0 ? best.ref.id : activeFileId;
+        targetNoteId = best && (best.counts[mapKey].get(word) ?? 0) > 0 ? best.ref.id : activeFileId;
       }
     }
     onFindWordInEditor(word, targetNoteId);
@@ -422,7 +519,7 @@ export function DiagnosticsModal({
               </div>
 
               {/* Raw Totals & Stats */}
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
                 <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
                   <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
                     Total Words
@@ -457,11 +554,51 @@ export function DiagnosticsModal({
                 </div>
                 <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
                   <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                    Adverbs
+                  </div>
+                  <div className={`mt-1 text-lg font-bold tabular-nums ${adverbBand(stats.adverbPct, stats.totalWords).tone}`}>
+                    {stats.adverbPct}%
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-3 dark:border-white/10 dark:bg-zinc-800/50">
+                  <div className="text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
                     Read Time
                   </div>
                   <div className="mt-1 text-lg font-bold tabular-nums text-zinc-900 dark:text-zinc-50">
                     {stats.readingMin}m
                   </div>
+                </div>
+              </div>
+
+              {/* Dialogue vs. Narration Ratio */}
+              <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-4 dark:border-white/10 dark:bg-zinc-800/50">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+                  <span>Dialogue vs. Narration Ratio</span>
+                  <span className="text-[11px] font-normal text-zinc-500 dark:text-zinc-400">
+                    {dialogueBand(stats.dialoguePct, stats.totalWords)}
+                  </span>
+                </div>
+                <div className="flex h-3 w-full overflow-hidden rounded-full bg-zinc-900/10 dark:bg-white/10">
+                  <div
+                    className="h-full bg-violet-500"
+                    style={{width: `${stats.dialoguePct}%`}}
+                    title={`Dialogue: ${stats.dialoguePct}% (${stats.dialogueWords.toLocaleString()} words)`}
+                  />
+                  <div
+                    className="h-full bg-sky-500/80"
+                    style={{width: `${stats.narrationPct}%`}}
+                    title={`Narration: ${stats.narrationPct}% (${stats.narrationWords.toLocaleString()} words)`}
+                  />
+                </div>
+                <div className="mt-2 flex flex-wrap gap-4 text-[11px] text-zinc-600 dark:text-zinc-300">
+                  <span className="flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-violet-500" />
+                    Dialogue: {stats.dialoguePct}% ({stats.dialogueWords.toLocaleString()}w)
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-sky-500/80" />
+                    Narration: {stats.narrationPct}% ({stats.narrationWords.toLocaleString()}w)
+                  </span>
                 </div>
               </div>
 
@@ -543,6 +680,41 @@ export function DiagnosticsModal({
                 )}
               </div>
 
+              {/* Clickable Adverbs Check -> TinyMCE Find & Replace */}
+              <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-4 dark:border-white/10 dark:bg-zinc-800/50">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+                    Adverb Check (-ly words) · {stats.adverbCount.toLocaleString()} total ({stats.adverbPct}%)
+                  </h3>
+                  <span className={`text-[11px] font-medium ${adverbBand(stats.adverbPct, stats.totalWords).tone}`}>
+                    {adverbBand(stats.adverbPct, stats.totalWords).label}
+                  </span>
+                </div>
+                {stats.topAdverbs.length === 0 ? (
+                  <p className="text-xs text-zinc-500">
+                    No -ly adverbs detected in {scope === 'book' ? 'this book' : 'this chapter'}.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {stats.topAdverbs.map(([word, count]) => (
+                      <button
+                        key={word}
+                        type="button"
+                        onClick={() => handleWordClick(word, 'adverb')}
+                        title={`Find & replace "${word}" in editor`}
+                        className="group inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-900/10 bg-white px-2.5 py-1 text-xs font-medium text-zinc-800 transition hover:border-violet-500/60 hover:bg-violet-500/[0.07] hover:text-violet-700 dark:border-white/10 dark:bg-zinc-900/70 dark:text-zinc-200 dark:hover:border-violet-400/60 dark:hover:bg-violet-400/12 dark:hover:text-violet-200"
+                      >
+                        <Search className="h-3 w-3 opacity-45 transition group-hover:opacity-100" />
+                        <span>{word}</span>
+                        <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 tabular-nums dark:text-violet-300">
+                          {count}×
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* Per-Chapter Breakdown table when viewing Whole Book */}
               {scope === 'book' && perChapter.length > 0 && (
                 <div className="rounded-2xl border border-zinc-900/10 bg-white/70 p-4 dark:border-white/10 dark:bg-zinc-800/50">
@@ -555,8 +727,10 @@ export function DiagnosticsModal({
                         <tr>
                           <th className="py-1.5 pr-3">Chapter</th>
                           <th className="px-2 py-1.5 text-right">Words</th>
-                          <th className="px-2 py-1.5 text-right">Reading Ease</th>
+                          <th className="px-2 py-1.5 text-right">Ease</th>
                           <th className="px-2 py-1.5 text-right">Grade</th>
+                          <th className="px-2 py-1.5 text-right">Dialogue</th>
+                          <th className="px-2 py-1.5 text-right">Adverbs</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-zinc-900/8 dark:divide-white/8">
@@ -569,7 +743,7 @@ export function DiagnosticsModal({
                             }}
                             className="cursor-pointer transition hover:bg-[#007AFF]/[0.06] dark:hover:bg-white/[0.06]"
                           >
-                            <td className="max-w-[220px] truncate py-1.5 pr-3 font-medium text-zinc-800 dark:text-zinc-100">
+                            <td className="max-w-[200px] truncate py-1.5 pr-3 font-medium text-zinc-800 dark:text-zinc-100">
                               {ref.name}
                             </td>
                             <td className="px-2 py-1.5 text-right tabular-nums text-zinc-500">
@@ -582,6 +756,14 @@ export function DiagnosticsModal({
                             </td>
                             <td className="px-2 py-1.5 text-right tabular-nums text-zinc-600 dark:text-zinc-300">
                               {cs.fleschGrade ?? '—'}
+                            </td>
+                            <td className="px-2 py-1.5 text-right tabular-nums text-zinc-600 dark:text-zinc-300">
+                              {cs.dialoguePct}%
+                            </td>
+                            <td
+                              className={`px-2 py-1.5 text-right font-medium tabular-nums ${adverbBand(cs.adverbPct, cs.totalWords).tone}`}
+                            >
+                              {cs.adverbPct}%
                             </td>
                           </tr>
                         ))}

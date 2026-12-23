@@ -204,6 +204,27 @@ interface ActiveLinkPopover {
   anchorEl: HTMLAnchorElement;
 }
 
+interface HoverPreviewState {
+  type: LoreLinkType;
+  id: string;
+  subId?: string;
+  fallbackLabel: string;
+  x: number;
+  y: number;
+  placeAbove: boolean;
+}
+
+const LORE_BADGE_STYLE: Record<LoreLinkType, string> = {
+  note: 'bg-[#007AFF]/14 text-[#0058B8] dark:bg-[#5AC8FA]/18 dark:text-[#7DD3FC]',
+  character: 'bg-violet-500/14 text-violet-700 dark:bg-violet-400/20 dark:text-violet-200',
+  world: 'bg-emerald-500/14 text-emerald-700 dark:bg-emerald-400/20 dark:text-emerald-200',
+  map: 'bg-amber-500/16 text-amber-800 dark:bg-amber-400/20 dark:text-amber-200',
+  pin: 'bg-amber-500/16 text-amber-800 dark:bg-amber-400/20 dark:text-amber-200',
+  timeline: 'bg-rose-500/14 text-rose-700 dark:bg-rose-400/20 dark:text-rose-200',
+  event: 'bg-rose-500/14 text-rose-700 dark:bg-rose-400/20 dark:text-rose-200',
+  mindmap: 'bg-indigo-500/14 text-indigo-700 dark:bg-indigo-400/20 dark:text-indigo-200',
+};
+
 interface RichTextEditorProps {
   noteId: string;
   initialContent: string;
@@ -256,6 +277,36 @@ export function RichTextEditor({
   const onTypingActivityRef = useRef(onTypingActivity);
   const onShortcutRef = useRef(onShortcut);
   const [linkPopover, setLinkPopover] = useState<ActiveLinkPopover | null>(null);
+  const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
+  const hoverShowTimerRef = useRef<number | null>(null);
+  const hoverHideTimerRef = useRef<number | null>(null);
+  const hoveredAnchorRef = useRef<HTMLAnchorElement | null>(null);
+  const loreTargetMapRef = useRef<Map<string, LoreLinkTarget>>(new Map());
+
+  const clearHoverTimers = () => {
+    if (hoverShowTimerRef.current !== null) {
+      window.clearTimeout(hoverShowTimerRef.current);
+      hoverShowTimerRef.current = null;
+    }
+    if (hoverHideTimerRef.current !== null) {
+      window.clearTimeout(hoverHideTimerRef.current);
+      hoverHideTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    const map = new Map<string, LoreLinkTarget>();
+    for (const t of loreLinkTargets) {
+      map.set(`${t.type}:${t.id}:${t.subId ?? ''}`, t);
+    }
+    loreTargetMapRef.current = map;
+  }, [loreLinkTargets]);
+
+  useEffect(() => {
+    return () => {
+      clearHoverTimers();
+    };
+  }, []);
 
   onChangeRef.current = onChange;
   onSaveNowRef.current = onSaveNow;
@@ -695,6 +746,9 @@ export function RichTextEditor({
             if (loreAnchor) {
               const parsed = parseLoreAnchor(loreAnchor);
               if (parsed) {
+                clearHoverTimers();
+                hoveredAnchorRef.current = null;
+                setHoverPreview(null);
                 if (e.metaKey || e.ctrlKey) {
                   e.preventDefault();
                   e.stopPropagation();
@@ -729,8 +783,69 @@ export function RichTextEditor({
             }
           });
 
+          const LORE_ANCHOR_SELECTOR =
+            'a[data-lore-type], a[href^="#lore:"], a[data-note-link], a[href^="#lore-note:"]';
+
+          editor.on('mouseover', (e: MouseEvent) => {
+            const target = e.target as HTMLElement | null;
+            const loreAnchor = target?.closest?.(LORE_ANCHOR_SELECTOR) as HTMLAnchorElement | null;
+            if (!loreAnchor) return;
+            const parsed = parseLoreAnchor(loreAnchor);
+            if (!parsed) return;
+            if (hoverHideTimerRef.current !== null) {
+              window.clearTimeout(hoverHideTimerRef.current);
+              hoverHideTimerRef.current = null;
+            }
+            if (hoveredAnchorRef.current === loreAnchor) return;
+            hoveredAnchorRef.current = loreAnchor;
+            if (hoverShowTimerRef.current !== null) {
+              window.clearTimeout(hoverShowTimerRef.current);
+            }
+            hoverShowTimerRef.current = window.setTimeout(() => {
+              hoverShowTimerRef.current = null;
+              if (hoveredAnchorRef.current !== loreAnchor) return;
+              const iframe = editor.getContentAreaContainer()?.querySelector('iframe');
+              const iframeRect = iframe?.getBoundingClientRect();
+              const anchorRect = loreAnchor.getBoundingClientRect();
+              const rawX = (iframeRect?.left ?? 0) + anchorRect.left + anchorRect.width / 2;
+              const bottomY = (iframeRect?.top ?? 0) + anchorRect.bottom + 8;
+              const topY = (iframeRect?.top ?? 0) + anchorRect.top - 8;
+              const placeAbove = bottomY + 180 > window.innerHeight && topY > 180;
+              setHoverPreview({
+                ...parsed,
+                fallbackLabel:
+                  loreAnchor.textContent?.trim() || loreAnchor.getAttribute('title') || 'Link',
+                x: Math.max(156, Math.min(window.innerWidth - 156, rawX)),
+                y: placeAbove ? topY : bottomY,
+                placeAbove,
+              });
+            }, 220);
+          });
+
+          editor.on('mouseout', (e: MouseEvent) => {
+            const target = e.target as HTMLElement | null;
+            const loreAnchor = target?.closest?.(LORE_ANCHOR_SELECTOR) as HTMLAnchorElement | null;
+            if (!loreAnchor) return;
+            const related = e.relatedTarget as Node | null;
+            if (related && loreAnchor.contains(related)) return;
+            hoveredAnchorRef.current = null;
+            if (hoverShowTimerRef.current !== null) {
+              window.clearTimeout(hoverShowTimerRef.current);
+              hoverShowTimerRef.current = null;
+            }
+            if (hoverHideTimerRef.current !== null) {
+              window.clearTimeout(hoverHideTimerRef.current);
+            }
+            hoverHideTimerRef.current = window.setTimeout(() => {
+              hoverHideTimerRef.current = null;
+              setHoverPreview(null);
+            }, 150);
+          });
+
           editor.on('scroll blur', () => {
-            // Keep popover briefly when user clicks into it; hide on editor scroll
+            clearHoverTimers();
+            hoveredAnchorRef.current = null;
+            setHoverPreview(null);
             setLinkPopover(null);
           });
 
@@ -795,6 +910,9 @@ export function RichTextEditor({
             }
             // Leave Ctrl/Cmd+K unhandled so TinyMCE's native Insert/Edit Link shortcut works.
             if (e.key === 'Escape') {
+              clearHoverTimers();
+              hoveredAnchorRef.current = null;
+              setHoverPreview(null);
               setLinkPopover(null);
               onShortcutRef.current?.('escape');
             }
@@ -891,6 +1009,119 @@ export function RichTextEditor({
         ref={hostRef}
         className={sizeMode === 'fit' ? 'h-full w-full' : 'min-h-full w-full'}
       />
+
+      {hoverPreview && !linkPopover && (() => {
+        const key = `${hoverPreview.type}:${hoverPreview.id}:${hoverPreview.subId ?? ''}`;
+        const matched = loreTargetMapRef.current.get(key);
+        const label = matched?.label || hoverPreview.fallbackLabel;
+        const badgeTone = LORE_BADGE_STYLE[hoverPreview.type] ?? LORE_BADGE_STYLE.note;
+        return (
+          <div
+            style={{
+              position: 'fixed',
+              left: `${hoverPreview.x}px`,
+              top: `${hoverPreview.y}px`,
+              transform: hoverPreview.placeAbove
+                ? 'translate(-50%, -100%)'
+                : 'translateX(-50%)',
+            }}
+            onMouseEnter={() => {
+              if (hoverHideTimerRef.current !== null) {
+                window.clearTimeout(hoverHideTimerRef.current);
+                hoverHideTimerRef.current = null;
+              }
+            }}
+            onMouseLeave={() => {
+              hoverHideTimerRef.current = window.setTimeout(() => {
+                hoverHideTimerRef.current = null;
+                setHoverPreview(null);
+              }, 120);
+            }}
+            onMouseDown={(e) => e.preventDefault()}
+            className="z-[64] w-[290px] overflow-hidden rounded-2xl border border-white/75 bg-white/95 p-3 text-left shadow-2xl backdrop-blur-2xl dark:border-white/20 dark:bg-zinc-900/95"
+          >
+            <div className="flex items-start gap-2.5">
+              {matched?.previewImageUrl ? (
+                <img
+                  src={matched.previewImageUrl}
+                  alt=""
+                  className="h-10 w-10 shrink-0 rounded-xl border border-zinc-900/10 object-cover dark:border-white/15"
+                />
+              ) : matched?.previewColor ? (
+                <span
+                  aria-hidden="true"
+                  className="mt-1 h-3 w-3 shrink-0 rounded-full ring-2 ring-white/80 dark:ring-zinc-900"
+                  style={{backgroundColor: matched.previewColor}}
+                />
+              ) : null}
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide ${badgeTone}`}
+                  >
+                    {LORE_TYPE_LABEL[hoverPreview.type] ?? 'Link'}
+                  </span>
+                  {matched?.previewMeta && (
+                    <span className="truncate text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
+                      {matched.previewMeta}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1 truncate text-[13px] font-bold text-zinc-900 dark:text-zinc-50">
+                  {label}
+                </div>
+                {matched?.previewSubtitle && (
+                  <div className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                    {matched.previewSubtitle}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {matched ? (
+              matched.previewSummary && (
+                <p className="mt-2 line-clamp-3 text-[11.5px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                  {matched.previewSummary}
+                </p>
+              )
+            ) : (
+              <p className="mt-2 text-[11px] italic text-zinc-500 dark:text-zinc-400">
+                This linked item was not found in the current book.
+              </p>
+            )}
+
+            <div className="mt-2.5 flex items-center justify-between border-t border-zinc-900/10 pt-2 dark:border-white/10">
+              <span className="text-[10px] text-zinc-400">
+                Click or Ctrl/Cmd+Click to jump
+              </span>
+              {matched && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = {
+                      type: hoverPreview.type,
+                      id: hoverPreview.id,
+                      subId: hoverPreview.subId,
+                    };
+                    clearHoverTimers();
+                    hoveredAnchorRef.current = null;
+                    setHoverPreview(null);
+                    if (onOpenLoreLinkRef.current) {
+                      onOpenLoreLinkRef.current(target);
+                    } else if (target.type === 'note' && onOpenNoteLinkRef.current) {
+                      onOpenNoteLinkRef.current(target.id);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#007AFF] px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-[#0066D6]"
+                >
+                  <ExternalLink className="h-2.5 w-2.5" />
+                  Open
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {linkPopover && (
         <div

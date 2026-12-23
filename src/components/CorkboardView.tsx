@@ -11,8 +11,10 @@ import {
   Pin,
   PinOff,
   Plus,
+  Redo2,
   StickyNote,
   Trash2,
+  Undo2,
   X,
   ZoomIn,
   ZoomOut,
@@ -331,15 +333,162 @@ export function CorkboardView({
     return () => window.removeEventListener('mousedown', handleClick);
   }, [pinMenuOpen]);
 
-  const updateActiveBoard = (updater: (board: Corkboard) => Corkboard) => {
+  const updateActiveBoard = (
+    updater: (board: Corkboard) => Corkboard,
+    options?: {recordHistory?: boolean; coalesceKey?: string}
+  ) => {
     const cur = activeBoardRef.current;
     if (!cur) return;
+    if (options?.recordHistory !== false) {
+      pushBoardHistory(cur, options?.coalesceKey);
+    }
     const now = new Date().toISOString();
     const next = corkboardsRef.current.map((b) =>
       b.id === cur.id ? {...updater(b), updatedAt: now} : b
     );
     onChangeRef.current(next);
   };
+
+  interface CorkboardSnapshot {
+    cards: CorkboardCard[];
+    groups: CorkboardGroup[];
+    links: CorkboardLink[];
+    texture?: 'cork' | 'linen' | 'dots';
+  }
+  const MAX_CB_HISTORY = 40;
+  const CB_COALESCE_MS = 600;
+  const historyPastRef = useRef<Map<string, CorkboardSnapshot[]>>(new Map());
+  const historyFutureRef = useRef<Map<string, CorkboardSnapshot[]>>(new Map());
+  const lastHistoryPushRef = useRef<{boardId: string; key: string; at: number} | null>(null);
+  const [, setHistoryVersion] = useState(0);
+
+  const cloneBoardSnap = (board: Corkboard): CorkboardSnapshot => ({
+    cards: structuredClone(board.cards),
+    groups: structuredClone(board.groups),
+    links: structuredClone(board.links ?? []),
+    texture: board.texture,
+  });
+
+  const pushBoardHistory = (board: Corkboard, coalesceKey?: string) => {
+    const nowMs = Date.now();
+    const prev = lastHistoryPushRef.current;
+    const shouldCoalesce =
+      Boolean(coalesceKey) &&
+      prev !== null &&
+      prev.boardId === board.id &&
+      prev.key === coalesceKey &&
+      nowMs - prev.at < CB_COALESCE_MS;
+    if (!shouldCoalesce) {
+      const past = historyPastRef.current.get(board.id) ?? [];
+      historyPastRef.current.set(board.id, [...past.slice(-(MAX_CB_HISTORY - 1)), cloneBoardSnap(board)]);
+      historyFutureRef.current.set(board.id, []);
+      setHistoryVersion((v) => v + 1);
+    }
+    lastHistoryPushRef.current = coalesceKey ? {boardId: board.id, key: coalesceKey, at: nowMs} : null;
+  };
+
+  const canUndoBoard = activeBoard
+    ? (historyPastRef.current.get(activeBoard.id)?.length ?? 0) > 0
+    : false;
+  const canRedoBoard = activeBoard
+    ? (historyFutureRef.current.get(activeBoard.id)?.length ?? 0) > 0
+    : false;
+
+  const handleUndoBoard = () => {
+    const cur = activeBoardRef.current;
+    if (!cur) return;
+    const past = historyPastRef.current.get(cur.id) ?? [];
+    if (past.length === 0) return;
+    const prevSnap = past[past.length - 1];
+    historyPastRef.current.set(cur.id, past.slice(0, -1));
+    const future = historyFutureRef.current.get(cur.id) ?? [];
+    historyFutureRef.current.set(cur.id, [cloneBoardSnap(cur), ...future.slice(0, MAX_CB_HISTORY - 1)]);
+    lastHistoryPushRef.current = null;
+    setHistoryVersion((v) => v + 1);
+    const now = new Date().toISOString();
+    onChangeRef.current(
+      corkboardsRef.current.map((b) =>
+        b.id === cur.id
+          ? {
+              ...b,
+              cards: prevSnap.cards,
+              groups: prevSnap.groups,
+              links: prevSnap.links,
+              texture: prevSnap.texture,
+              updatedAt: now,
+            }
+          : b
+      )
+    );
+    setSelectedLinkId(null);
+  };
+
+  const handleRedoBoard = () => {
+    const cur = activeBoardRef.current;
+    if (!cur) return;
+    const future = historyFutureRef.current.get(cur.id) ?? [];
+    if (future.length === 0) return;
+    const nextSnap = future[0];
+    const past = historyPastRef.current.get(cur.id) ?? [];
+    historyPastRef.current.set(cur.id, [...past.slice(-(MAX_CB_HISTORY - 1)), cloneBoardSnap(cur)]);
+    historyFutureRef.current.set(cur.id, future.slice(1));
+    lastHistoryPushRef.current = null;
+    setHistoryVersion((v) => v + 1);
+    const now = new Date().toISOString();
+    onChangeRef.current(
+      corkboardsRef.current.map((b) =>
+        b.id === cur.id
+          ? {
+              ...b,
+              cards: nextSnap.cards,
+              groups: nextSnap.groups,
+              links: nextSnap.links,
+              texture: nextSnap.texture,
+              updatedAt: now,
+            }
+          : b
+      )
+    );
+    setSelectedLinkId(null);
+  };
+
+  const handleUndoBoardRef = useRef(handleUndoBoard);
+  handleUndoBoardRef.current = handleUndoBoard;
+  const handleRedoBoardRef = useRef(handleRedoBoard);
+  handleRedoBoardRef.current = handleRedoBoard;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      const boardId = activeBoardRef.current?.id;
+      if (!boardId) return;
+      if (key === 'z' && !e.shiftKey) {
+        if ((historyPastRef.current.get(boardId)?.length ?? 0) > 0) {
+          e.preventDefault();
+          handleUndoBoardRef.current();
+        }
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        if ((historyFutureRef.current.get(boardId)?.length ?? 0) > 0) {
+          e.preventDefault();
+          handleRedoBoardRef.current();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Global pointer drag handler for cards, groups, group resize, and panning (RAF-throttled)
   useEffect(() => {
@@ -366,49 +515,58 @@ export function CorkboardView({
       }
 
       if (drag.kind === 'card') {
-        updateActiveBoard((board) => ({
-          ...board,
-          cards: board.cards.map((c) =>
-            c.id === drag.cardId
-              ? {...c, x: Math.round(drag.origX + dx), y: Math.round(drag.origY + dy)}
-              : c
-          ),
-        }));
+        updateActiveBoard(
+          (board) => ({
+            ...board,
+            cards: board.cards.map((c) =>
+              c.id === drag.cardId
+                ? {...c, x: Math.round(drag.origX + dx), y: Math.round(drag.origY + dy)}
+                : c
+            ),
+          }),
+          {recordHistory: false}
+        );
         return;
       }
 
       if (drag.kind === 'group') {
         const childMap = new Map(drag.childStartPositions.map((p) => [p.id, p]));
-        updateActiveBoard((board) => ({
-          ...board,
-          groups: board.groups.map((g) =>
-            g.id === drag.groupId
-              ? {...g, x: Math.round(drag.origX + dx), y: Math.round(drag.origY + dy)}
-              : g
-          ),
-          cards: board.cards.map((c) => {
-            const orig = childMap.get(c.id);
-            return orig
-              ? {...c, x: Math.round(orig.x + dx), y: Math.round(orig.y + dy)}
-              : c;
+        updateActiveBoard(
+          (board) => ({
+            ...board,
+            groups: board.groups.map((g) =>
+              g.id === drag.groupId
+                ? {...g, x: Math.round(drag.origX + dx), y: Math.round(drag.origY + dy)}
+                : g
+            ),
+            cards: board.cards.map((c) => {
+              const orig = childMap.get(c.id);
+              return orig
+                ? {...c, x: Math.round(orig.x + dx), y: Math.round(orig.y + dy)}
+                : c;
+            }),
           }),
-        }));
+          {recordHistory: false}
+        );
         return;
       }
 
       if (drag.kind === 'resize-group') {
-        updateActiveBoard((board) => ({
-          ...board,
-          groups: board.groups.map((g) =>
-            g.id === drag.groupId
-              ? {
-                  ...g,
-                  width: Math.max(240, Math.round(drag.origW + dx)),
-                  height: Math.max(190, Math.round(drag.origH + dy)),
-                }
-              : g
-          ),
-        }));
+        updateActiveBoard(
+          (board) => ({
+            ...board,
+            groups: board.groups.map((g) =>
+              g.id === drag.groupId
+                ? {
+                    ...g,
+                    width: Math.max(240, Math.round(drag.origW + dx)),
+                    height: Math.max(190, Math.round(drag.origH + dy)),
+                  }
+                : g
+            ),
+          }),
+          {recordHistory: false}
+        );
       }
     };
 
@@ -1031,6 +1189,28 @@ export function CorkboardView({
             <LayoutGrid className="h-3 w-3" />
             Grid
           </button>
+          <div className="ml-0.5 flex items-center gap-0.5 border-l border-zinc-900/10 pl-1.5 dark:border-white/10">
+            <button
+              type="button"
+              onClick={handleUndoBoard}
+              disabled={!canUndoBoard}
+              title="Undo (Ctrl/Cmd+Z)"
+              aria-label="Undo corkboard action"
+              className="glass-icon-btn h-7 w-7 disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedoBoard}
+              disabled={!canRedoBoard}
+              title="Redo (Ctrl/Cmd+Shift+Z)"
+              aria-label="Redo corkboard action"
+              className="glass-icon-btn h-7 w-7 disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1204,6 +1384,7 @@ export function CorkboardView({
                         );
                       })
                       .map((c) => ({id: c.id, x: c.x, y: c.y}));
+                    pushBoardHistory(activeBoard);
                     dragRef.current = {
                       kind: 'group',
                       groupId: group.id,
@@ -1222,12 +1403,15 @@ export function CorkboardView({
                   <input
                     value={group.label}
                     onChange={(e) =>
-                      updateActiveBoard((b) => ({
-                        ...b,
-                        groups: b.groups.map((g) =>
-                          g.id === group.id ? {...g, label: e.target.value} : g
-                        ),
-                      }))
+                      updateActiveBoard(
+                        (b) => ({
+                          ...b,
+                          groups: b.groups.map((g) =>
+                            g.id === group.id ? {...g, label: e.target.value} : g
+                          ),
+                        }),
+                        {coalesceKey: `grp-label:${group.id}`}
+                      )
                     }
                     className="min-w-0 flex-1 rounded bg-white/75 px-2 py-0.5 text-xs font-bold tracking-tight text-zinc-900 outline-none focus:bg-white/95"
                   />
@@ -1274,6 +1458,7 @@ export function CorkboardView({
                   aria-label="Resize group"
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    pushBoardHistory(activeBoard);
                     dragRef.current = {
                       kind: 'resize-group',
                       groupId: group.id,
@@ -1433,6 +1618,7 @@ export function CorkboardView({
                     return;
                   }
                   e.stopPropagation();
+                  pushBoardHistory(activeBoard);
                   dragRef.current = {
                     kind: 'card',
                     cardId: card.id,
@@ -1553,12 +1739,15 @@ export function CorkboardView({
                   <input
                     value={card.title ?? ''}
                     onChange={(e) =>
-                      updateActiveBoard((b) => ({
-                        ...b,
-                        cards: b.cards.map((c) =>
-                          c.id === card.id ? {...c, title: e.target.value} : c
-                        ),
-                      }))
+                      updateActiveBoard(
+                        (b) => ({
+                          ...b,
+                          cards: b.cards.map((c) =>
+                            c.id === card.id ? {...c, title: e.target.value} : c
+                          ),
+                        }),
+                        {coalesceKey: `card-title:${card.id}`}
+                      )
                     }
                     placeholder="Sticky title..."
                     className="mb-1.5 w-full rounded bg-transparent text-[13.5px] font-bold text-zinc-950 placeholder:text-zinc-700/75 outline-none focus:bg-white/55"
@@ -1574,12 +1763,15 @@ export function CorkboardView({
                     if (linkedRef) {
                       onUpdateNoteMeta(linkedRef.id, {synopsis: e.target.value});
                     } else {
-                      updateActiveBoard((b) => ({
-                        ...b,
-                        cards: b.cards.map((c) =>
-                          c.id === card.id ? {...c, body: e.target.value} : c
-                        ),
-                      }));
+                      updateActiveBoard(
+                        (b) => ({
+                          ...b,
+                          cards: b.cards.map((c) =>
+                            c.id === card.id ? {...c, body: e.target.value} : c
+                          ),
+                        }),
+                        {coalesceKey: `card-body:${card.id}`}
+                      );
                     }
                   }}
                   placeholder={
@@ -1680,12 +1872,15 @@ export function CorkboardView({
                 <input
                   value={lk.label ?? ''}
                   onChange={(e) =>
-                    updateActiveBoard((b) => ({
-                      ...b,
-                      links: (b.links ?? []).map((x) =>
-                        x.id === lk.id ? {...x, label: e.target.value} : x
-                      ),
-                    }))
+                    updateActiveBoard(
+                      (b) => ({
+                        ...b,
+                        links: (b.links ?? []).map((x) =>
+                          x.id === lk.id ? {...x, label: e.target.value} : x
+                        ),
+                      }),
+                      {coalesceKey: `link-label:${lk.id}`}
+                    )
                   }
                   placeholder="String label (e.g. causes, foreshadows)..."
                   className="w-48 rounded-lg border border-zinc-900/15 bg-white px-2 py-1 text-xs text-zinc-900 outline-none focus:border-[#007AFF] dark:border-white/15 dark:bg-zinc-950 dark:text-zinc-50"

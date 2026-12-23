@@ -125,6 +125,12 @@ import {
   recordDriveSyncTime,
   trySilentDriveReconnect,
 } from './utils/driveSync.ts';
+import {
+  getLatestProjectTimestamp,
+  loadStateFromIndexedDB,
+  readIdbMeta,
+  saveStateToIndexedDB,
+} from './utils/idbStorage.ts';
 import {formatMapEventDateLabel, parseYearFromDateLabel} from './utils/mapTimelineSync.ts';
 import {parseImportedState, sanitizeHtml} from './utils/sanitize.ts';
 import {
@@ -143,6 +149,7 @@ import {
   findFirstFileId,
   generateId,
   getNoteOutgoingLinkIds,
+  hasStoredLocalState,
   insertChildNode,
   loadLocalState,
   moveNodeInTree,
@@ -620,16 +627,72 @@ export default function App() {
     return () => window.cancelAnimationFrame(rafId);
   }, [sidebarOpen, focusMode, Boolean(activeProject)]);
 
-  // Persist to localStorage automatically (debounced so dragging/typing stays silky smooth, flushed on unload)
+  // Persist to IndexedDB (large capacity for books & images) with a safe localStorage mirror
   const latestStateRef = useRef(state);
   latestStateRef.current = state;
   const persistTimerRef = useRef<number | null>(null);
   const persistDirtyRef = useRef(false);
   const firstPersistRef = useRef(true);
+  const idbHydratedRef = useRef(false);
+  const skipNextLocalPersistRef = useRef(false);
+  const [storageReady, setStorageReady] = useState(false);
+
+  // On startup, check IndexedDB safely without ever clobbering newer localStorage data
+  useEffect(() => {
+    let cancelled = false;
+    const localHadData = hasStoredLocalState();
+    const localLatestIso = getLatestProjectTimestamp(latestStateRef.current);
+    const localLatestMs = localLatestIso ? Date.parse(localLatestIso) : -1;
+    const idbMeta = readIdbMeta();
+
+    const hydrate = async () => {
+      const idbResult = await loadStateFromIndexedDB();
+      if (cancelled) return;
+
+      if (idbResult) {
+        const idbSavedMs = Date.parse(idbResult.savedAt);
+        const idbLatestIso = getLatestProjectTimestamp(idbResult.state);
+        const idbLatestMs = idbLatestIso ? Date.parse(idbLatestIso) : -1;
+        const idbAheadOfLocal =
+          !localHadData ||
+          (idbMeta !== null && !idbMeta.localMirrorOk) ||
+          (Number.isFinite(idbLatestMs) && idbLatestMs > localLatestMs) ||
+          (!localHadData && Number.isFinite(idbSavedMs));
+
+        if (idbAheadOfLocal) {
+          skipNextLocalPersistRef.current = true;
+          skipNextDrivePushRef.current = true;
+          setState(idbResult.state);
+          setSaveLabel('Saved locally (IDB)');
+        } else if (localHadData) {
+          // Keep existing localStorage save backed up in IndexedDB immediately
+          void saveStateToIndexedDB(latestStateRef.current, {localMirrorOk: true});
+        }
+      } else if (localHadData) {
+        // First-time seamless mirror of existing localStorage library into IndexedDB
+        void saveStateToIndexedDB(latestStateRef.current, {localMirrorOk: true});
+      }
+
+      idbHydratedRef.current = true;
+      setStorageReady(true);
+    };
+
+    void hydrate();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (firstPersistRef.current) {
       firstPersistRef.current = false;
+      return;
+    }
+    if (skipNextLocalPersistRef.current) {
+      skipNextLocalPersistRef.current = false;
+      return;
+    }
+    if (!idbHydratedRef.current) {
       return;
     }
     persistDirtyRef.current = true;
@@ -639,16 +702,19 @@ export default function App() {
     persistTimerRef.current = window.setTimeout(() => {
       persistTimerRef.current = null;
       persistDirtyRef.current = false;
-      const saved = persistLocalState(latestStateRef.current);
-      if (!saved) {
-        setSaveLabel('Storage full');
-        setNotice({
-          text: 'Browser storage is full. Export a JSON backup or remove large images.',
-          tone: 'error',
-        });
-      } else if (!driveSignedIn) {
-        setSaveLabel('Saved locally');
-      }
+      const snapshot = latestStateRef.current;
+      const localOk = persistLocalState(snapshot);
+      void saveStateToIndexedDB(snapshot, {localMirrorOk: localOk}).then((idbOk) => {
+        if (!idbOk && !localOk) {
+          setSaveLabel('Storage full');
+          setNotice({
+            text: 'Browser storage is full. Export a JSON backup or remove large images.',
+            tone: 'error',
+          });
+        } else if (!driveSignedIn) {
+          setSaveLabel(localOk ? 'Saved locally' : 'Saved locally (IDB)');
+        }
+      });
     }, 350);
   }, [state, driveSignedIn]);
 
@@ -658,9 +724,11 @@ export default function App() {
         window.clearTimeout(persistTimerRef.current);
         persistTimerRef.current = null;
       }
-      if (persistDirtyRef.current) {
+      if (persistDirtyRef.current && idbHydratedRef.current) {
         persistDirtyRef.current = false;
-        persistLocalState(latestStateRef.current);
+        const snapshot = latestStateRef.current;
+        const localOk = persistLocalState(snapshot);
+        void saveStateToIndexedDB(snapshot, {localMirrorOk: localOk});
       }
     };
     const onVisibility = () => {
@@ -719,9 +787,9 @@ export default function App() {
     };
   }, [driveConfigured]);
 
-  // Debounced sync to Drive only after initial Drive sync decision is complete
+  // Debounced sync to Drive only after initial Drive sync decision & IndexedDB check complete
   useEffect(() => {
-    if (!driveSignedIn || !driveReadyRef.current) return;
+    if (!driveSignedIn || !driveReadyRef.current || !storageReady) return;
     if (skipNextDrivePushRef.current) {
       skipNextDrivePushRef.current = false;
       return;
@@ -754,7 +822,7 @@ export default function App() {
         window.clearTimeout(driveTimeoutRef.current);
       }
     };
-  }, [state, driveSignedIn]);
+  }, [state, driveSignedIn, storageReady]);
 
   // Auto-dismiss transient notices
   useEffect(() => {
@@ -1921,30 +1989,102 @@ export default function App() {
   };
 
   const loreLinkTargets = useMemo<LoreLinkTarget[]>(() => {
+    const snippet = (raw?: string, max = 160) => {
+      if (!raw) return undefined;
+      const clean = stripHtml(raw).replace(/\s+/g, ' ').trim();
+      if (!clean) return undefined;
+      return clean.length > max ? `${clean.slice(0, max).trimEnd()}…` : clean;
+    };
+
     const out: LoreLinkTarget[] = [];
     for (const n of allBookNotes) {
-      out.push({type: 'note', id: n.id, label: n.name});
+      const words = countWordStats(n.node.content).words;
+      out.push({
+        type: 'note',
+        id: n.id,
+        label: n.name,
+        previewSubtitle: n.folderPath || 'Note',
+        previewMeta: `${words.toLocaleString()} words${n.node.status ? ` · ${n.node.status}` : ''}`,
+        previewSummary: snippet(n.node.synopsis || n.node.content),
+      });
     }
     for (const c of activeCharacters) {
-      out.push({type: 'character', id: c.id, label: c.name});
+      out.push({
+        type: 'character',
+        id: c.id,
+        label: c.name,
+        previewSubtitle: c.alias ? `aka "${c.alias}"` : c.role,
+        previewMeta: c.role,
+        previewSummary: snippet(c.backstory || c.personality || c.appearance),
+        previewImageUrl: c.avatarUrl,
+        previewColor: c.accentColor,
+      });
     }
     for (const w of activeWorldEntries) {
-      out.push({type: 'world', id: w.id, label: w.name});
+      out.push({
+        type: 'world',
+        id: w.id,
+        label: w.name,
+        previewSubtitle: [w.kind, w.subtype].filter(Boolean).join(' · '),
+        previewMeta: w.rarity || w.origin || undefined,
+        previewSummary: snippet(w.summary || w.properties || w.notes),
+        previewImageUrl: w.imageUrl,
+        previewColor: w.color,
+      });
     }
     for (const mp of activeMaps) {
-      out.push({type: 'map', id: mp.id, label: mp.name});
+      out.push({
+        type: 'map',
+        id: mp.id,
+        label: mp.name,
+        previewSubtitle: `${mp.locations.length} location${mp.locations.length === 1 ? '' : 's'}`,
+        previewMeta: mp.events?.length ? `${mp.events.length} event${mp.events.length === 1 ? '' : 's'}` : undefined,
+        previewSummary: snippet(mp.description),
+        previewImageUrl: mp.imageUrl,
+      });
       for (const loc of mp.locations) {
-        out.push({type: 'pin', id: mp.id, subId: loc.id, label: loc.name});
+        out.push({
+          type: 'pin',
+          id: mp.id,
+          subId: loc.id,
+          label: loc.name,
+          previewSubtitle: mp.name,
+          previewMeta: loc.kind || undefined,
+          previewSummary: snippet(loc.notes),
+          previewImageUrl: loc.customImageUrl,
+          previewColor: loc.color,
+        });
       }
     }
     for (const tl of activeTimelines) {
-      out.push({type: 'timeline', id: tl.id, label: tl.name});
+      out.push({
+        type: 'timeline',
+        id: tl.id,
+        label: tl.name,
+        previewSubtitle: `${tl.events.length} event${tl.events.length === 1 ? '' : 's'}`,
+        previewSummary: snippet(tl.description),
+      });
       for (const ev of tl.events) {
-        out.push({type: 'event', id: tl.id, subId: ev.id, label: ev.title});
+        out.push({
+          type: 'event',
+          id: tl.id,
+          subId: ev.id,
+          label: ev.title,
+          previewSubtitle: tl.name,
+          previewMeta: ev.dateLabel || undefined,
+          previewSummary: snippet(ev.summary),
+          previewColor: ev.color,
+        });
       }
     }
     for (const mm of activeMindMaps) {
-      out.push({type: 'mindmap', id: mm.id, label: mm.name});
+      out.push({
+        type: 'mindmap',
+        id: mm.id,
+        label: mm.name,
+        previewSubtitle: `${mm.nodes.length} node${mm.nodes.length === 1 ? '' : 's'}`,
+        previewMeta: `${mm.edges.length} link${mm.edges.length === 1 ? '' : 's'}`,
+      });
     }
     return out;
   }, [allBookNotes, activeCharacters, activeWorldEntries, activeMaps, activeTimelines, activeMindMaps]);

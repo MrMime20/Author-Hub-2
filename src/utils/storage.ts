@@ -230,10 +230,11 @@ export function persistLocalState(state: CodexState): boolean {
   try {
     const activeProj =
       state.projects.find((p) => p.id === state.activeProjectId) ?? state.projects[0] ?? null;
+    // Active project nodes already live inside state.projects; don't duplicate them at top level
     const payload: CodexState = {
       ...state,
       activeFile: activeProj?.activeFile ?? null,
-      nodes: activeProj?.nodes ?? [],
+      nodes: [],
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     return true;
@@ -506,13 +507,59 @@ export function moveNodeToRootEnd(nodes: CodexNode[], dragId: string): CodexNode
   return [...withoutMoving, moving];
 }
 
+const TEXT_CACHE_MAX = 300;
+const stripHtmlCache = new Map<string, string>();
+const wordStatsCache = new Map<string, {words: number; chars: number}>();
+const inlineLinksCache = new Map<string, Array<{type: string; id: string; subId?: string}>>();
+let entityDecoderEl: HTMLTextAreaElement | null = null;
+
+function decodeEntities(text: string): string {
+  if (!text.includes('&')) return text;
+  if (typeof document === 'undefined') {
+    return text
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'");
+  }
+  if (!entityDecoderEl) {
+    entityDecoderEl = document.createElement('textarea');
+  }
+  entityDecoderEl.innerHTML = text;
+  return entityDecoderEl.value;
+}
+
+function lruGet<V>(cache: Map<string, V>, key: string): V | undefined {
+  const hit = cache.get(key);
+  if (hit !== undefined) {
+    cache.delete(key);
+    cache.set(key, hit);
+  }
+  return hit;
+}
+
+function lruSet<V>(cache: Map<string, V>, key: string, value: V): void {
+  if (cache.size >= TEXT_CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+
 export function stripHtml(html: string): string {
-  const spaced = html.replace(
-    /<\/(p|div|h[1-6]|li|blockquote|tr|td|th|pre|section|article)>|<br\s*\/?>/gi,
-    ' '
-  );
-  const doc = new DOMParser().parseFromString(spaced, 'text/html');
-  return doc.body.textContent ?? '';
+  if (!html) return '';
+  if (!html.includes('<') && !html.includes('&')) return html;
+  const cached = html.length <= 200_000 ? lruGet(stripHtmlCache, html) : undefined;
+  if (cached !== undefined) return cached;
+  const stripped = html
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<\/(p|div|h[1-6]|li|blockquote|tr|td|th|pre|section|article)>|<br\s*\/?>/gi, ' ')
+    .replace(/<[^>]+>/g, '');
+  const decoded = decodeEntities(stripped);
+  if (html.length <= 200_000) lruSet(stripHtmlCache, html, decoded);
+  return decoded;
 }
 
 export function countPlainTextWords(text: string): number {
@@ -542,12 +589,13 @@ export function filterNodes(nodes: CodexNode[], query: string): CodexNode[] {
 }
 
 export function countWordStats(html: string): {words: number; chars: number} {
+  if (!html) return {words: 0, chars: 0};
+  const cached = html.length <= 200_000 ? lruGet(wordStatsCache, html) : undefined;
+  if (cached !== undefined) return cached;
   const text = stripHtml(html).replace(/\s+/g, ' ').trim();
-  if (!text) return {words: 0, chars: 0};
-  return {
-    words: countPlainTextWords(text),
-    chars: text.length,
-  };
+  const res = text ? {words: countPlainTextWords(text), chars: text.length} : {words: 0, chars: 0};
+  if (html.length <= 200_000) lruSet(wordStatsCache, html, res);
+  return res;
 }
 
 export function countCodexTotals(nodes: CodexNode[]): {notes: number; folders: number} {
@@ -619,6 +667,8 @@ export function extractInlineLoreLinks(
   if (!html || (!html.includes('lore-note') && !html.includes('data-lore-type') && !html.includes('#lore:'))) {
     return [];
   }
+  const cached = html.length <= 200_000 ? lruGet(inlineLinksCache, html) : undefined;
+  if (cached !== undefined) return cached;
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const seen = new Set<string>();
   const out: Array<{type: string; id: string; subId?: string}> = [];
@@ -656,6 +706,7 @@ export function extractInlineLoreLinks(
         if (parsed) push('note', parsed);
       }
     });
+  if (html.length <= 200_000) lruSet(inlineLinksCache, html, out);
   return out;
 }
 

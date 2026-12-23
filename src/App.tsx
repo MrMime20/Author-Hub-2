@@ -125,6 +125,7 @@ import {
   recordDriveSyncTime,
   trySilentDriveReconnect,
 } from './utils/driveSync.ts';
+import {formatMapEventDateLabel, parseYearFromDateLabel} from './utils/mapTimelineSync.ts';
 import {parseImportedState, sanitizeHtml} from './utils/sanitize.ts';
 import {
   collectNotesWithPath,
@@ -244,6 +245,7 @@ export default function App() {
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
   const [pendingCommentQuote, setPendingCommentQuote] = useState<string | null>(null);
   const [highlightedEventId, setHighlightedEventId] = useState<string | null>(null);
+  const [focusedMapEventId, setFocusedMapEventId] = useState<string | null>(null);
   const [customMetaOpen, setCustomMetaOpen] = useState(false);
   const [newTimelineModalOpen, setNewTimelineModalOpen] = useState(false);
   const [wallpaperModalOpen, setWallpaperModalOpen] = useState(false);
@@ -618,19 +620,62 @@ export default function App() {
     return () => window.cancelAnimationFrame(rafId);
   }, [sidebarOpen, focusMode, Boolean(activeProject)]);
 
-  // Persist to localStorage automatically whenever state changes
+  // Persist to localStorage automatically (debounced so dragging/typing stays silky smooth, flushed on unload)
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
+  const persistTimerRef = useRef<number | null>(null);
+  const persistDirtyRef = useRef(false);
+  const firstPersistRef = useRef(true);
+
   useEffect(() => {
-    const saved = persistLocalState(state);
-    if (!saved) {
-      setSaveLabel('Storage full');
-      setNotice({
-        text: 'Browser storage is full. Export a JSON backup or remove large images.',
-        tone: 'error',
-      });
-    } else if (!driveSignedIn) {
-      setSaveLabel('Saved locally');
+    if (firstPersistRef.current) {
+      firstPersistRef.current = false;
+      return;
     }
+    persistDirtyRef.current = true;
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+    }
+    persistTimerRef.current = window.setTimeout(() => {
+      persistTimerRef.current = null;
+      persistDirtyRef.current = false;
+      const saved = persistLocalState(latestStateRef.current);
+      if (!saved) {
+        setSaveLabel('Storage full');
+        setNotice({
+          text: 'Browser storage is full. Export a JSON backup or remove large images.',
+          tone: 'error',
+        });
+      } else if (!driveSignedIn) {
+        setSaveLabel('Saved locally');
+      }
+    }, 350);
   }, [state, driveSignedIn]);
+
+  useEffect(() => {
+    const flushPersist = () => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      if (persistDirtyRef.current) {
+        persistDirtyRef.current = false;
+        persistLocalState(latestStateRef.current);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushPersist();
+    };
+    window.addEventListener('beforeunload', flushPersist);
+    window.addEventListener('pagehide', flushPersist);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('beforeunload', flushPersist);
+      window.removeEventListener('pagehide', flushPersist);
+      document.removeEventListener('visibilitychange', onVisibility);
+      flushPersist();
+    };
+  }, []);
 
   // Restore remembered Google Drive connection silently on page reload
   useEffect(() => {
@@ -741,31 +786,35 @@ export default function App() {
     };
   }, [editorToolsPos]);
 
+  const activeProjectNodes = activeProject?.nodes;
+  const activeProjectFileId = activeProject?.activeFile ?? null;
+
   const activeFile = useMemo(
-    () => (activeProject ? findFileById(activeProject.nodes, activeProject.activeFile) : null),
-    [activeProject]
+    () => (activeProjectNodes ? findFileById(activeProjectNodes, activeProjectFileId) : null),
+    [activeProjectNodes, activeProjectFileId]
   );
 
   const visibleNodes = useMemo(
-    () => (activeProject ? filterNodes(activeProject.nodes, searchQuery) : []),
-    [activeProject, searchQuery]
+    () => (activeProjectNodes ? filterNodes(activeProjectNodes, searchQuery) : []),
+    [activeProjectNodes, searchQuery]
   );
 
   const totals = useMemo(
-    () => (activeProject ? countCodexTotals(activeProject.nodes) : {notes: 0, folders: 0}),
-    [activeProject]
+    () => (activeProjectNodes ? countCodexTotals(activeProjectNodes) : {notes: 0, folders: 0}),
+    [activeProjectNodes]
   );
 
   const totalBookWords = useMemo(
-    () => (activeProject ? countProjectWords(activeProject.nodes) : 0),
-    [activeProject]
+    () => (activeProjectNodes ? countProjectWords(activeProjectNodes) : 0),
+    [activeProjectNodes]
   );
 
   const isFocusActive = focusMode && workspaceSection === 'notes' && Boolean(activeFile);
 
+  const activeFileContent = activeFile?.content ?? '';
   const activeFileWords = useMemo(
-    () => (activeFile ? countWordStats(activeFile.content).words : 0),
-    [activeFile]
+    () => (activeFile ? countWordStats(activeFileContent).words : 0),
+    [activeFile, activeFileContent]
   );
 
   // Flush a queued repeated-word Find & Replace once the target note editor is ready
@@ -1187,11 +1236,59 @@ export default function App() {
 
   const handleChangeTimelines = (next: Timeline[]) => {
     const now = new Date().toISOString();
-    updateActiveProject((proj) => ({
-      ...proj,
-      updatedAt: now,
-      timelines: next,
-    }));
+    updateActiveProject((proj) => {
+      const prevTimelines = proj.timelines ?? [];
+      const prevEvByKey = new Map<string, TimelineEvent>();
+      for (const tl of prevTimelines) {
+        for (const ev of tl.events) {
+          prevEvByKey.set(`${tl.id}:${ev.id}`, ev);
+        }
+      }
+      // Collect updates for linked map events whose source timeline event changed
+      const mapEventPatches = new Map<
+        string,
+        {title?: string; year?: number; color?: string; notes?: string}
+      >();
+      for (const tl of next) {
+        for (const ev of tl.events) {
+          if (!ev.linkedMapId || !ev.linkedMapEventId) continue;
+          const prevEv = prevEvByKey.get(`${tl.id}:${ev.id}`);
+          if (!prevEv) continue;
+          const patch: {title?: string; year?: number; color?: string; notes?: string} = {};
+          if (ev.title !== prevEv.title) patch.title = ev.title;
+          if (ev.color !== prevEv.color) patch.color = ev.color;
+          if (ev.dateLabel !== prevEv.dateLabel) {
+            const parsed = parseYearFromDateLabel(ev.dateLabel);
+            if (parsed !== null) patch.year = parsed;
+          }
+          if ((ev.summary ?? '') !== (prevEv.summary ?? '')) patch.notes = ev.summary ?? '';
+          if (Object.keys(patch).length > 0) {
+            mapEventPatches.set(`${ev.linkedMapId}:${ev.linkedMapEventId}`, patch);
+          }
+        }
+      }
+
+      const nextMaps =
+        mapEventPatches.size > 0 && (proj.maps ?? []).length > 0
+          ? (proj.maps ?? []).map((mp) => {
+              let touched = false;
+              const events = (mp.events ?? []).map((me) => {
+                const patch = mapEventPatches.get(`${mp.id}:${me.id}`);
+                if (!patch) return me;
+                touched = true;
+                return {...me, ...patch};
+              });
+              return touched ? {...mp, events, updatedAt: now} : mp;
+            })
+          : proj.maps;
+
+      return {
+        ...proj,
+        updatedAt: now,
+        timelines: next,
+        maps: nextMaps,
+      };
+    });
   };
 
   const handleSaveNewTimeline = (name: string, description: string) => {
@@ -1298,10 +1395,92 @@ export default function App() {
     });
   };
 
+  const handleOpenMapEvent = (mapId: string, eventId: string) => {
+    setActiveMapId(mapId);
+    setFocusedMapEventId(eventId);
+    setWorkspaceSection('maps');
+    closeSidebarOnMobile();
+  };
+
   // --- Interactive Map Library actions ---
   const handleChangeMaps = (next: StoryMap[]) => {
     const now = new Date().toISOString();
-    updateActiveProject((proj) => ({...proj, updatedAt: now, maps: next}));
+    updateActiveProject((proj) => {
+      const prevMaps = proj.maps ?? [];
+      const prevEvByKey = new Map<string, import('./types.ts').MapEvent>();
+      for (const mp of prevMaps) {
+        for (const ev of mp.events ?? []) {
+          prevEvByKey.set(`${mp.id}:${ev.id}`, ev);
+        }
+      }
+
+      const tlEventPatches = new Map<
+        string,
+        {
+          title?: string;
+          dateLabel?: string;
+          color?: string;
+          summary?: string;
+          linkedMapId?: string;
+          linkedMapEventId?: string;
+        }
+      >();
+      for (const mp of next) {
+        for (const ev of mp.events ?? []) {
+          if (!ev.linkedTimelineId || !ev.linkedTimelineEventId) continue;
+          const prevEv = prevEvByKey.get(`${mp.id}:${ev.id}`);
+          const tlKey = `${ev.linkedTimelineId}:${ev.linkedTimelineEventId}`;
+          if (!prevEv) {
+            // Newly placed map event linked from a timeline: ensure reverse pointer exists
+            tlEventPatches.set(tlKey, {
+              linkedMapId: mp.id,
+              linkedMapEventId: ev.id,
+            });
+            continue;
+          }
+          const patch: {
+            title?: string;
+            dateLabel?: string;
+            color?: string;
+            summary?: string;
+            linkedMapId?: string;
+            linkedMapEventId?: string;
+          } = {};
+          if (ev.title !== prevEv.title) patch.title = ev.title;
+          if (ev.color !== prevEv.color) patch.color = ev.color;
+          if (ev.year !== prevEv.year || (ev.yearOffset ?? 0) !== (prevEv.yearOffset ?? 0)) {
+            patch.dateLabel = formatMapEventDateLabel(ev, mp);
+          }
+          if ((ev.notes ?? '') !== (prevEv.notes ?? '')) patch.summary = ev.notes ?? '';
+          if (
+            ev.linkedTimelineId !== prevEv.linkedTimelineId ||
+            ev.linkedTimelineEventId !== prevEv.linkedTimelineEventId
+          ) {
+            patch.linkedMapId = mp.id;
+            patch.linkedMapEventId = ev.id;
+          }
+          if (Object.keys(patch).length > 0) {
+            tlEventPatches.set(tlKey, patch);
+          }
+        }
+      }
+
+      const nextTimelines =
+        tlEventPatches.size > 0 && (proj.timelines ?? []).length > 0
+          ? (proj.timelines ?? []).map((tl) => {
+              let touched = false;
+              const events = tl.events.map((te) => {
+                const patch = tlEventPatches.get(`${tl.id}:${te.id}`);
+                if (!patch) return te;
+                touched = true;
+                return {...te, ...patch, updatedAt: now};
+              });
+              return touched ? {...tl, events, updatedAt: now} : tl;
+            })
+          : proj.timelines;
+
+      return {...proj, updatedAt: now, maps: next, timelines: nextTimelines};
+    });
   };
 
   const handleRequestDeleteMap = (map: StoryMap) => {
@@ -1329,6 +1508,8 @@ export default function App() {
     summary?: string;
     color: string;
     characterIds: string[];
+    sourceMapId?: string;
+    sourceMapEventId?: string;
   }) => {
     const now = new Date().toISOString();
     const targetTimeline = activeTimeline ?? activeTimelines[0] ?? createDefaultTimeline('Main Story');
@@ -1343,30 +1524,52 @@ export default function App() {
       periodId: targetTimeline.periods[0]?.id ?? 'default',
       labels: [],
       connectedEventIds: [],
+      ...(draft.sourceMapId ? {linkedMapId: draft.sourceMapId} : {}),
+      ...(draft.sourceMapEventId ? {linkedMapEventId: draft.sourceMapEventId} : {}),
       createdAt: now,
       updatedAt: now,
     };
     updateActiveProject((proj) => {
       const existing = proj.timelines ?? [];
-      if (existing.length === 0) {
-        return {
-          ...proj,
-          updatedAt: now,
-          timelines: [{...targetTimeline, events: [newEvent], updatedAt: now}],
-        };
-      }
+      const nextTimelines =
+        existing.length === 0
+          ? [{...targetTimeline, events: [newEvent], updatedAt: now}]
+          : existing.map((tl) =>
+              tl.id === targetTimeline.id
+                ? {...tl, events: [...tl.events, newEvent], updatedAt: now}
+                : tl
+            );
+      const nextMaps =
+        draft.sourceMapId && draft.sourceMapEventId
+          ? (proj.maps ?? []).map((mp) =>
+              mp.id === draft.sourceMapId
+                ? {
+                    ...mp,
+                    updatedAt: now,
+                    events: (mp.events ?? []).map((me) =>
+                      me.id === draft.sourceMapEventId
+                        ? {
+                            ...me,
+                            linkedTimelineId: targetTimeline.id,
+                            linkedTimelineEventId: newEvent.id,
+                          }
+                        : me
+                    ),
+                  }
+                : mp
+            )
+          : proj.maps;
       return {
         ...proj,
         updatedAt: now,
-        timelines: existing.map((tl) =>
-          tl.id === targetTimeline.id
-            ? {...tl, events: [...tl.events, newEvent], updatedAt: now}
-            : tl
-        ),
+        timelines: nextTimelines,
+        maps: nextMaps,
       };
     });
     setNotice({
-      text: `Added "${draft.title}" to timeline "${targetTimeline.name}".`,
+      text: draft.sourceMapEventId
+        ? `Linked "${draft.title}" to timeline "${targetTimeline.name}".`
+        : `Added "${draft.title}" to timeline "${targetTimeline.name}".`,
       tone: 'info',
     });
   };
@@ -1666,8 +1869,8 @@ export default function App() {
 
   // --- Note-to-Note Linking & Backlinks ---
   const allBookNotes = useMemo(
-    () => (activeProject ? collectNotesWithPath(activeProject.nodes) : []),
-    [activeProject]
+    () => (activeProjectNodes ? collectNotesWithPath(activeProjectNodes) : []),
+    [activeProjectNodes]
   );
 
   const noteRefById = useMemo(
@@ -1675,23 +1878,26 @@ export default function App() {
     [allBookNotes]
   );
 
+  const activeFileId = activeFile?.id ?? null;
+  const activeFileLinkedNoteIds = activeFile?.linkedNoteIds;
+
   const activeOutgoingNoteLinks = useMemo(() => {
     if (!activeFile) return [];
-    const manualSet = new Set(activeFile.linkedNoteIds ?? []);
+    const manualSet = new Set(activeFileLinkedNoteIds ?? []);
     return getNoteOutgoingLinkIds(activeFile)
       .map((id) => {
         const ref = noteRefById.get(id);
         return ref ? {ref, isManual: manualSet.has(id)} : null;
       })
       .filter((x): x is {ref: (typeof allBookNotes)[number]; isManual: boolean} => x !== null);
-  }, [activeFile, noteRefById]);
+  }, [activeFileId, activeFileContent, activeFileLinkedNoteIds, noteRefById]);
 
   const activeBacklinks = useMemo(() => {
-    if (!activeFile) return [];
+    if (!activeFileId) return [];
     return allBookNotes.filter(
-      (n) => n.id !== activeFile.id && getNoteOutgoingLinkIds(n.node).includes(activeFile.id)
+      (n) => n.id !== activeFileId && getNoteOutgoingLinkIds(n.node).includes(activeFileId)
     );
-  }, [activeFile, allBookNotes]);
+  }, [activeFileId, allBookNotes]);
 
   const handleOpenLinkedNote = (targetNoteId: string) => {
     const exists = noteRefById.get(targetNoteId);
@@ -4411,6 +4617,7 @@ export default function App() {
                       setWorkspaceSection('maps');
                       closeSidebarOnMobile();
                     }}
+                    onOpenMapEvent={handleOpenMapEvent}
                     onNotice={(text, tone = 'info') => setNotice({text, tone})}
                   />
                 ) : workspaceSection === 'mindmaps' ? (
@@ -4441,6 +4648,9 @@ export default function App() {
                     onDeleteMap={handleRequestDeleteMap}
                     onOpenCharacter={handleOpenCharacterFromTimeline}
                     onOpenWorldEntry={handleOpenWorldEntry}
+                    onOpenTimelineEvent={handleOpenTimelineEvent}
+                    focusedEventId={focusedMapEventId}
+                    onClearFocusedEvent={() => setFocusedMapEventId(null)}
                     onAddEventToTimeline={handleAddEventFromMap}
                     onNotice={(text, tone = 'info') => setNotice({text, tone})}
                   />

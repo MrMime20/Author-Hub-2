@@ -118,6 +118,7 @@ export interface TimelineEvent {
   linkedNoteId?: string;
   linkedMapId?: string;
   linkedPinId?: string;
+  linkedMapEventId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -237,6 +238,7 @@ export interface MapRegion {
   opacity?: number;
   points: {x: number; y: number}[];
   notes?: string;
+  showLabel?: boolean;
   linkedWorldEntryId?: string;
 }
 
@@ -251,6 +253,7 @@ export interface MapLocationPin {
   x: number; // percentage 0..100
   y: number; // percentage 0..100
   color: string;
+  showLabel?: boolean;
   linkedWorldEntryId?: string;
 }
 
@@ -271,7 +274,10 @@ export interface MapEvent {
   notes?: string;
   /** Whether playback should briefly pause on this event when pause-on-events is enabled */
   pauseOnEvent?: boolean;
+  showLabel?: boolean;
   linkedWorldEntryId?: string;
+  linkedTimelineId?: string;
+  linkedTimelineEventId?: string;
 }
 
 export interface MapCharacterToken {
@@ -280,6 +286,7 @@ export interface MapCharacterToken {
   x: number; // percentage 0..100
   y: number; // percentage 0..100
   note?: string;
+  showLabel?: boolean;
 }
 
 export interface MapJourneyPoint {
@@ -291,6 +298,7 @@ export interface MapJourneyPoint {
   yearOffset?: number;
   /** Optional milestone stop label */
   label?: string;
+  showLabel?: boolean;
 }
 
 export interface MapJourneyPath {
@@ -309,6 +317,7 @@ export interface MapJourneyPath {
   rejoinPathId?: string;
   rejoinPointIndex?: number;
   points: MapJourneyPoint[];
+  showLabel?: boolean;
   notes?: string;
 }
 

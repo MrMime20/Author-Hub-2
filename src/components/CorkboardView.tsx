@@ -341,23 +341,26 @@ export function CorkboardView({
     onChangeRef.current(next);
   };
 
-  // Global pointer drag handler for cards, groups, group resize, and panning
+  // Global pointer drag handler for cards, groups, group resize, and panning (RAF-throttled)
   useEffect(() => {
-    const handleMove = (e: PointerEvent) => {
+    let rafId: number | null = null;
+    let pending: {clientX: number; clientY: number} | null = null;
+
+    const flushMove = (clientX: number, clientY: number) => {
       const drag = dragRef.current;
       if (!drag) return;
       const z = zoomRef.current;
-      const dx = (e.clientX - drag.startX) / z;
-      const dy = (e.clientY - drag.startY) / z;
+      const dx = (clientX - drag.startX) / z;
+      const dy = (clientY - drag.startY) / z;
 
-      if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 4) {
+      if (Math.hypot(clientX - drag.startX, clientY - drag.startY) > 4) {
         justDraggedRef.current = true;
       }
 
       if (drag.kind === 'pan') {
         setPan({
-          x: drag.origPanX + (e.clientX - drag.startX),
-          y: drag.origPanY + (e.clientY - drag.startY),
+          x: drag.origPanX + (clientX - drag.startX),
+          y: drag.origPanY + (clientY - drag.startY),
         });
         return;
       }
@@ -409,7 +412,29 @@ export function CorkboardView({
       }
     };
 
+    const handleMove = (e: PointerEvent) => {
+      if (!dragRef.current) return;
+      pending = {clientX: e.clientX, clientY: e.clientY};
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          const p = pending;
+          pending = null;
+          if (p) flushMove(p.clientX, p.clientY);
+        });
+      }
+    };
+
     const handleUp = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (pending) {
+        const p = pending;
+        pending = null;
+        flushMove(p.clientX, p.clientY);
+      }
       if (!dragRef.current) return;
       dragRef.current = null;
       setDraggingCardId(null);
@@ -427,6 +452,8 @@ export function CorkboardView({
     window.addEventListener('pointerup', handleUp);
     window.addEventListener('pointercancel', handleUp);
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      pending = null;
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);

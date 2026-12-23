@@ -274,8 +274,19 @@ function sanitizeNode(node: Node, doc: Document): Node | null {
   return cleanEl;
 }
 
+const SANITIZE_HTML_CACHE_MAX = 150;
+const sanitizeHtmlCache = new Map<string, string>();
+
 export function sanitizeHtml(input: string): string {
   if (!input) return '';
+  if (input.length <= 200_000) {
+    const cached = sanitizeHtmlCache.get(input);
+    if (cached !== undefined) {
+      sanitizeHtmlCache.delete(input);
+      sanitizeHtmlCache.set(input, cached);
+      return cached;
+    }
+  }
   const parser = new DOMParser();
   const parsed = parser.parseFromString(input, 'text/html');
   const outDoc = document.implementation.createHTMLDocument('');
@@ -286,7 +297,15 @@ export function sanitizeHtml(input: string): string {
     if (clean) container.appendChild(clean);
   }
 
-  return container.innerHTML;
+  const result = container.innerHTML;
+  if (input.length <= 200_000) {
+    if (sanitizeHtmlCache.size >= SANITIZE_HTML_CACHE_MAX) {
+      const oldest = sanitizeHtmlCache.keys().next().value;
+      if (oldest !== undefined) sanitizeHtmlCache.delete(oldest);
+    }
+    sanitizeHtmlCache.set(input, result);
+  }
+  return result;
 }
 
 function validateCommentReply(raw: unknown) {
@@ -606,6 +625,9 @@ function validateTimelineEvent(raw: unknown) {
     ...(typeof ev.linkedPinId === 'string' && ev.linkedPinId.trim()
       ? {linkedPinId: ev.linkedPinId.trim()}
       : {}),
+    ...(typeof ev.linkedMapEventId === 'string' && ev.linkedMapEventId.trim()
+      ? {linkedMapEventId: ev.linkedMapEventId.trim()}
+      : {}),
     createdAt: typeof ev.createdAt === 'string' ? ev.createdAt : now,
     updatedAt: typeof ev.updatedAt === 'string' ? ev.updatedAt : now,
   };
@@ -786,6 +808,7 @@ function validateStoryMap(raw: unknown) {
             x: clampPct(l.x),
             y: clampPct(l.y),
             color: sanitizeColor(l.color),
+            ...(typeof l.showLabel === 'boolean' ? {showLabel: l.showLabel} : {}),
             linkedWorldEntryId:
               typeof l.linkedWorldEntryId === 'string' && l.linkedWorldEntryId
                 ? l.linkedWorldEntryId
@@ -827,8 +850,15 @@ function validateStoryMap(raw: unknown) {
               ? {notes: ev.notes.trim().slice(0, 1000)}
               : {}),
             ...(typeof ev.pauseOnEvent === 'boolean' ? {pauseOnEvent: ev.pauseOnEvent} : {}),
+            ...(typeof ev.showLabel === 'boolean' ? {showLabel: ev.showLabel} : {}),
             ...(typeof ev.linkedWorldEntryId === 'string' && ev.linkedWorldEntryId
               ? {linkedWorldEntryId: ev.linkedWorldEntryId}
+              : {}),
+            ...(typeof ev.linkedTimelineId === 'string' && ev.linkedTimelineId.trim()
+              ? {linkedTimelineId: ev.linkedTimelineId.trim()}
+              : {}),
+            ...(typeof ev.linkedTimelineEventId === 'string' && ev.linkedTimelineEventId.trim()
+              ? {linkedTimelineEventId: ev.linkedTimelineEventId.trim()}
               : {}),
           };
         })
@@ -850,6 +880,7 @@ function validateStoryMap(raw: unknown) {
           ...(typeof r.notes === 'string' && r.notes.trim()
             ? {notes: r.notes.trim().slice(0, 1000)}
             : {}),
+          ...(typeof r.showLabel === 'boolean' ? {showLabel: r.showLabel} : {}),
           ...(typeof r.linkedWorldEntryId === 'string' && r.linkedWorldEntryId
             ? {linkedWorldEntryId: r.linkedWorldEntryId}
             : {}),
@@ -866,6 +897,7 @@ function validateStoryMap(raw: unknown) {
           x: clampPct(t.x),
           y: clampPct(t.y),
           note: typeof t.note === 'string' ? t.note.trim().slice(0, 300) : '',
+          ...(typeof t.showLabel === 'boolean' ? {showLabel: t.showLabel} : {}),
         }))
     : [];
   const paths = Array.isArray(m.paths)
@@ -900,6 +932,7 @@ function validateStoryMap(raw: unknown) {
               typeof p.rejoinPointIndex === 'number' && Number.isInteger(p.rejoinPointIndex)
                 ? p.rejoinPointIndex
                 : undefined,
+            ...(typeof p.showLabel === 'boolean' ? {showLabel: p.showLabel} : {}),
             notes: typeof p.notes === 'string' ? p.notes.trim().slice(0, 1000) : '',
             points: Array.isArray(p.points)
               ? p.points
@@ -921,6 +954,7 @@ function validateStoryMap(raw: unknown) {
                         typeof pt.label === 'string' && pt.label.trim()
                           ? pt.label.trim().slice(0, 60)
                           : undefined,
+                      ...(typeof pt.showLabel === 'boolean' ? {showLabel: pt.showLabel} : {}),
                     };
                   })
               : [],

@@ -1917,6 +1917,7 @@ const TWIST_SLOTS: Record<TwistCategory, readonly (readonly string[])[]> = {
 "and nobody knows who is actually giving the orders anymore.",
 "meaning the real history of this empire begins tomorrow.",
 ],
+],
 Character: [
 [
 "The ruthless rival commander",
@@ -2522,6 +2523,7 @@ Character: [
 "forcing them to burn every bridge they spent years building.",
 "leaving them ready to face whatever waits past the gate.",
 "while the whole town holds its breath waiting for their move.",
+],
 ],
 Escalation: [
     [

@@ -18,11 +18,13 @@ import {
   Pentagon,
   Play,
   Plus,
+  Redo2,
   Route,
   Ruler,
   Settings2,
   Square,
   Swords,
+  Tag,
   Timer,
   Trash2,
   Undo2,
@@ -45,6 +47,7 @@ import type {
   WorldEntry,
 } from '../types.ts';
 import {MAP_PRESETS, type MapPreset} from '../utils/imagePresets.ts';
+import {parseYearFromDateLabel} from '../utils/mapTimelineSync.ts';
 import {generateId} from '../utils/storage.ts';
 import {resizeWallpaperToDataUrl} from '../utils/wallpapers.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
@@ -61,12 +64,17 @@ interface MapLibraryWorkspaceProps {
   onDeleteMap: (map: StoryMap) => void;
   onOpenCharacter: (characterId: string) => void;
   onOpenWorldEntry?: (entryId: string) => void;
+  onOpenTimelineEvent?: (timelineId: string, eventId: string) => void;
+  focusedEventId?: string | null;
+  onClearFocusedEvent?: () => void;
   onAddEventToTimeline: (event: {
     title: string;
     dateLabel?: string;
     summary?: string;
     color: string;
     characterIds: string[];
+    sourceMapId?: string;
+    sourceMapEventId?: string;
   }) => void;
   onNotice: (text: string, tone?: 'info' | 'error') => void;
 }
@@ -961,16 +969,21 @@ function computeJourneyFrameState(
   return results;
 }
 
-function parseYearFromDateLabel(label?: string): number | null {
-  if (!label) return null;
-  const trimmed = label.trim();
-  if (!trimmed) return null;
-  const match = trimmed.match(/(-?\d{1,6})/);
-  if (!match) return null;
-  const num = Number(match[1]);
-  if (!Number.isFinite(num)) return null;
-  if (num > 0 && /\b(bc|bce|before)\b/i.test(trimmed)) return -Math.round(num);
-  return Math.round(num);
+function MapEventSyncBadge({
+  timelineName,
+  eventTitle,
+}: {
+  timelineName: string;
+  eventTitle: string;
+}) {
+  return (
+    <div className="flex items-center gap-1.5 rounded-lg bg-emerald-500/12 px-2 py-1 text-[10.5px] font-medium text-emerald-800 dark:bg-emerald-400/15 dark:text-emerald-200">
+      <Link2 className="h-3 w-3 shrink-0" />
+      <span className="truncate">
+        Synced: {eventTitle} ({timelineName})
+      </span>
+    </div>
+  );
 }
 
 export function MapLibraryWorkspace({
@@ -984,6 +997,9 @@ export function MapLibraryWorkspace({
   onDeleteMap,
   onOpenCharacter,
   onOpenWorldEntry,
+  onOpenTimelineEvent,
+  focusedEventId,
+  onClearFocusedEvent,
   onAddEventToTimeline,
   onNotice,
 }: MapLibraryWorkspaceProps) {
@@ -1020,6 +1036,7 @@ export function MapLibraryWorkspace({
   const [draftRegionPoints, setDraftRegionPoints] = useState<{x: number; y: number}[]>([]);
   const [selectedRegionId, setSelectedRegionId] = useState<string | null>(null);
   const [showRegions, setShowRegions] = useState(true);
+  const [showMapLabels, setShowMapLabels] = useState(true);
   const [travelPaceId, setTravelPaceId] = useState('walk');
   const [mapAspect, setMapAspect] = useState(1.5);
 
@@ -1066,7 +1083,27 @@ export function MapLibraryWorkspace({
   const panDragRef = useRef<{startX: number; startY: number; origX: number; origY: number} | null>(
     null
   );
+  const dragRafRef = useRef<number | null>(null);
+  const pendingPointerRef = useRef<{clientX: number; clientY: number} | null>(null);
   const suppressMapClickRef = useRef(false);
+
+  const sortedWorldEntries = useMemo(
+    () =>
+      [...worldEntries].sort((a, b) => {
+        if (a.kind === 'place' && b.kind !== 'place') return -1;
+        if (b.kind === 'place' && a.kind !== 'place') return 1;
+        return a.name.localeCompare(b.name);
+      }),
+    [worldEntries]
+  );
+
+  const allTimelineEvents = useMemo(
+    () =>
+      timelines.flatMap((tl) =>
+        tl.events.map((te) => ({tl, te, key: `${tl.id}:${te.id}`}))
+      ),
+    [timelines]
+  );
 
   const activeMap = useMemo(
     () => (activeMapId ? maps.find((m) => m.id === activeMapId) ?? null : null),
@@ -1157,19 +1194,107 @@ export function MapLibraryWorkspace({
     setEraPopoverOpen(false);
   }, [activeMap?.id]);
 
+  // Per-map in-memory Undo/Redo history (never modifies save format)
+  const historyPastRef = useRef<StoryMap[]>([]);
+  const historyFutureRef = useRef<StoryMap[]>([]);
+  const lastHistoryPushRef = useRef<number>(0);
+  const [historyVersion, setHistoryVersion] = useState(0);
+  const canUndo = historyVersion >= 0 && historyPastRef.current.length > 0;
+  const canRedo = historyVersion >= 0 && historyFutureRef.current.length > 0;
+
+  useEffect(() => {
+    historyPastRef.current = [];
+    historyFutureRef.current = [];
+    lastHistoryPushRef.current = 0;
+    setHistoryVersion((v) => v + 1);
+  }, [activeMap?.id]);
+
   // Reset simValue to start when map changes
   useEffect(() => {
     setSimValue(timeRange.min);
   }, [activeMap?.id]);
 
+  // Focus & spotlight a map event when jumping from a Timeline card
+  useEffect(() => {
+    if (!focusedEventId || !activeMap) return;
+    const ev = (activeMap.events ?? []).find((e) => e.id === focusedEventId);
+    if (!ev) {
+      onClearFocusedEvent?.();
+      return;
+    }
+    const t = ev.year + (ev.yearOffset ?? 0);
+    setSimPlaying(false);
+    setSimValue(t);
+    simValueRef.current = t;
+    setSelectedEventId(ev.id);
+    setSelectedLocId(null);
+    setSelectedRegionId(null);
+    setSelectedTokenId(null);
+    setSelectedPathId(null);
+    setSelectedWaypointIdx(null);
+    setSpotlightEventId(ev.id);
+    onClearFocusedEvent?.();
+  }, [focusedEventId, activeMap, onClearFocusedEvent]);
+
   const updateMap = useCallback(
     (updater: (m: StoryMap) => StoryMap) => {
       if (!activeMap) return;
+      const nowMs = Date.now();
+      // Coalesce continuous drags / rapid typing into a single undo snapshot
+      if (nowMs - lastHistoryPushRef.current > 600) {
+        historyPastRef.current = [...historyPastRef.current.slice(-39), activeMap];
+        historyFutureRef.current = [];
+        setHistoryVersion((v) => v + 1);
+      }
+      lastHistoryPushRef.current = nowMs;
       const now = new Date().toISOString();
       onChangeMaps(maps.map((m) => (m.id === activeMap.id ? {...updater(m), updatedAt: now} : m)));
     },
     [activeMap, maps, onChangeMaps]
   );
+
+  const handleUndo = useCallback(() => {
+    if (!activeMap || historyPastRef.current.length === 0) return;
+    const previous = historyPastRef.current[historyPastRef.current.length - 1];
+    historyPastRef.current = historyPastRef.current.slice(0, -1);
+    historyFutureRef.current = [...historyFutureRef.current.slice(-39), activeMap];
+    lastHistoryPushRef.current = 0;
+    setHistoryVersion((v) => v + 1);
+    onChangeMaps(maps.map((m) => (m.id === activeMap.id ? previous : m)));
+  }, [activeMap, maps, onChangeMaps]);
+
+  const handleRedo = useCallback(() => {
+    if (!activeMap || historyFutureRef.current.length === 0) return;
+    const nextSnapshot = historyFutureRef.current[historyFutureRef.current.length - 1];
+    historyFutureRef.current = historyFutureRef.current.slice(0, -1);
+    historyPastRef.current = [...historyPastRef.current.slice(-39), activeMap];
+    lastHistoryPushRef.current = 0;
+    setHistoryVersion((v) => v + 1);
+    onChangeMaps(maps.map((m) => (m.id === activeMap.id ? nextSnapshot : m)));
+  }, [activeMap, maps, onChangeMaps]);
+
+  useEffect(() => {
+    if (!activeMap) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (historyPastRef.current.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        if (historyFutureRef.current.length > 0) {
+          e.preventDefault();
+          handleRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeMap, handleUndo, handleRedo]);
 
   const updateMapRef = useRef(updateMap);
   updateMapRef.current = updateMap;
@@ -1184,12 +1309,12 @@ export function MapLibraryWorkspace({
     return {x: Number(x.toFixed(2)), y: Number(y.toFixed(2))};
   }, []);
 
-  // Global Pointer Listeners for locations, tokens, path waypoints, whole-path moves & map pan
+  // Global Pointer Listeners for locations, tokens, path waypoints, whole-path moves & map pan (RAF-throttled)
   useEffect(() => {
-    const handleMove = (e: PointerEvent) => {
+    const flushDrag = (clientX: number, clientY: number) => {
       const drag = dragRef.current;
       if (drag) {
-        const pt = clientToPercent(e.clientX, e.clientY);
+        const pt = clientToPercent(clientX, clientY);
         if (!pt) return;
         suppressMapClickRef.current = true;
 
@@ -1265,14 +1390,34 @@ export function MapLibraryWorkspace({
 
       if (panDragRef.current) {
         const p = panDragRef.current;
-        const dx = e.clientX - p.startX;
-        const dy = e.clientY - p.startY;
+        const dx = clientX - p.startX;
+        const dy = clientY - p.startY;
         if (Math.hypot(dx, dy) > 3) suppressMapClickRef.current = true;
         setPan({x: p.origX + dx, y: p.origY + dy});
       }
     };
 
+    const handleMove = (e: PointerEvent) => {
+      if (!dragRef.current && !panDragRef.current) return;
+      pendingPointerRef.current = {clientX: e.clientX, clientY: e.clientY};
+      if (dragRafRef.current === null) {
+        dragRafRef.current = window.requestAnimationFrame(() => {
+          dragRafRef.current = null;
+          const pending = pendingPointerRef.current;
+          pendingPointerRef.current = null;
+          if (pending) flushDrag(pending.clientX, pending.clientY);
+        });
+      }
+    };
+
     const handleUp = () => {
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      const pending = pendingPointerRef.current;
+      pendingPointerRef.current = null;
+      if (pending) flushDrag(pending.clientX, pending.clientY);
       if (dragRef.current || panDragRef.current) {
         document.body.style.userSelect = '';
         document.body.style.cursor = '';
@@ -1288,6 +1433,11 @@ export function MapLibraryWorkspace({
     window.addEventListener('pointerup', handleUp);
     window.addEventListener('pointercancel', handleUp);
     return () => {
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+      pendingPointerRef.current = null;
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
@@ -1542,6 +1692,8 @@ export function MapLibraryWorkspace({
           customEmoji: inferredMeta.emoji,
           notes: [picked.te.summary, picked.te.notes].filter(Boolean).join('\n'),
           pauseOnEvent: true,
+          linkedTimelineId: picked.tl.id,
+          linkedTimelineEventId: picked.te.id,
         };
         updateMap((m) => ({...m, events: [...(m.events ?? []), ev]}));
         setSelectedEventId(ev.id);
@@ -2145,9 +2297,42 @@ export function MapLibraryWorkspace({
                 Areas
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setShowMapLabels((v) => !v)}
+              title={showMapLabels ? 'Hide all marker names' : 'Show marker names'}
+              className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors ${
+                showMapLabels
+                  ? 'text-[#0058B8] dark:text-[#5AC8FA]'
+                  : 'text-zinc-400 line-through'
+              }`}
+            >
+              <Tag className="h-3 w-3" />
+              <span className="hidden sm:inline">Names</span>
+            </button>
           </div>
 
           <div className="hidden items-center gap-0.5 rounded-full bg-zinc-900/[0.06] p-0.5 md:flex dark:bg-white/[0.08]">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={!canUndo}
+              title="Undo (Ctrl/Cmd+Z)"
+              aria-label="Undo map edit"
+              className="glass-icon-btn h-6 w-6 disabled:opacity-35"
+            >
+              <Undo2 className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={!canRedo}
+              title="Redo (Ctrl/Cmd+Shift+Z)"
+              aria-label="Redo map edit"
+              className="glass-icon-btn h-6 w-6 disabled:opacity-35"
+            >
+              <Redo2 className="h-3 w-3" />
+            </button>
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
@@ -2215,18 +2400,20 @@ export function MapLibraryWorkspace({
                       ctx.setLineDash([8, 6]);
                       ctx.stroke();
                       ctx.setLineDash([]);
-                      const cx =
-                        reg.points.reduce((acc, p) => acc + (p.x / 100) * w, 0) / reg.points.length;
-                      const cy =
-                        reg.points.reduce((acc, p) => acc + (p.y / 100) * h, 0) / reg.points.length;
-                      ctx.font = `700 ${Math.max(14, Math.round(w * 0.013))}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-                      ctx.textAlign = 'center';
-                      ctx.textBaseline = 'middle';
-                      ctx.lineWidth = 4;
-                      ctx.strokeStyle = 'rgba(15,23,42,0.75)';
-                      ctx.strokeText(reg.name.toUpperCase(), cx, cy);
-                      ctx.fillStyle = '#ffffff';
-                      ctx.fillText(reg.name.toUpperCase(), cx, cy);
+                      if (showMapLabels && reg.showLabel !== false) {
+                        const cx =
+                          reg.points.reduce((acc, p) => acc + (p.x / 100) * w, 0) / reg.points.length;
+                        const cy =
+                          reg.points.reduce((acc, p) => acc + (p.y / 100) * h, 0) / reg.points.length;
+                        ctx.font = `700 ${Math.max(14, Math.round(w * 0.013))}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        ctx.lineWidth = 4;
+                        ctx.strokeStyle = 'rgba(15,23,42,0.75)';
+                        ctx.strokeText(reg.name.toUpperCase(), cx, cy);
+                        ctx.fillStyle = '#ffffff';
+                        ctx.fillText(reg.name.toUpperCase(), cx, cy);
+                      }
                       ctx.restore();
                     }
                   }
@@ -2264,17 +2451,19 @@ export function MapLibraryWorkspace({
                     ctx.fill();
                     ctx.stroke();
 
-                    ctx.font = `600 ${Math.max(13, Math.round(w * 0.011))}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-                    const tw = ctx.measureText(loc.name).width;
-                    const lh = Math.max(20, Math.round(w * 0.017));
-                    ctx.fillStyle = 'rgba(15,23,42,0.78)';
-                    ctx.beginPath();
-                    ctx.roundRect(px - tw / 2 - 7, py + r + 4, tw + 14, lh, 8);
-                    ctx.fill();
-                    ctx.fillStyle = '#ffffff';
-                    ctx.textAlign = 'center';
-                    ctx.textBaseline = 'middle';
-                    ctx.fillText(loc.name, px, py + r + 4 + lh / 2);
+                    if (showMapLabels && loc.showLabel !== false) {
+                      ctx.font = `600 ${Math.max(13, Math.round(w * 0.011))}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                      const tw = ctx.measureText(loc.name).width;
+                      const lh = Math.max(20, Math.round(w * 0.017));
+                      ctx.fillStyle = 'rgba(15,23,42,0.78)';
+                      ctx.beginPath();
+                      ctx.roundRect(px - tw / 2 - 7, py + r + 4, tw + 14, lh, 8);
+                      ctx.fill();
+                      ctx.fillStyle = '#ffffff';
+                      ctx.textAlign = 'center';
+                      ctx.textBaseline = 'middle';
+                      ctx.fillText(loc.name, px, py + r + 4 + lh / 2);
+                    }
                     ctx.restore();
                   }
 
@@ -2418,10 +2607,8 @@ export function MapLibraryWorkspace({
         })()}
 
         {tool === 'event' && (() => {
-          const totalTlEvents = timelines.reduce((sum, tl) => sum + tl.events.length, 0);
-          const allTlEvents = timelines.flatMap((tl) =>
-            tl.events.map((te) => ({tl, te, key: `${tl.id}:${te.id}`}))
-          );
+          const totalTlEvents = allTimelineEvents.length;
+          const allTlEvents = allTimelineEvents;
           const activeSourceKey = pendingEventSourceKey || allTlEvents[0]?.key || '';
           return (
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
@@ -3136,8 +3323,8 @@ export function MapLibraryWorkspace({
                       isWpSel ? 'scale-125 ring-2 ring-white/80' : 'hover:scale-115'
                     }`}
                   >
-                    {(hasYear || pt.label) && (
-                      <span className="pointer-events-none absolute -top-6 whitespace-nowrap rounded-md bg-zinc-950/85 px-1.5 py-0.5 text-[9.5px] font-semibold text-white shadow">
+                    {showMapLabels && pt.showLabel !== false && (hasYear || pt.label) && (
+                      <span className="pointer-events-none absolute -top-6 whitespace-nowrap rounded-md bg-zinc-950/88 px-1.5 py-0.5 text-[9.5px] font-semibold text-white shadow">
                         {pt.label ? `${pt.label}` : ''}
                         {pt.label && hasYear ? ' · ' : ''}
                         {hasYear
@@ -3247,8 +3434,9 @@ export function MapLibraryWorkspace({
 
           {/* Region Centroid Labels */}
           {showRegions &&
+            showMapLabels &&
             (activeMap.regions ?? []).map((reg) => {
-              if (reg.points.length < 3) return null;
+              if (reg.points.length < 3 || reg.showLabel === false) return null;
               const cx = reg.points.reduce((acc, p) => acc + p.x, 0) / reg.points.length;
               const cy = reg.points.reduce((acc, p) => acc + p.y, 0) / reg.points.length;
               const canSelect = tool === 'select' && !pickingReconnectForPathId;
@@ -3266,8 +3454,8 @@ export function MapLibraryWorkspace({
                     setSelectedPathId(null);
                   }}
                   style={{left: `${cx}%`, top: `${cy}%`}}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-full bg-zinc-950/55 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white/95 shadow backdrop-blur-sm transition ${
-                    canSelect ? 'pointer-events-auto hover:bg-zinc-950/80' : 'pointer-events-none opacity-80'
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap rounded-full bg-zinc-950/72 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white/95 shadow transition ${
+                    canSelect ? 'pointer-events-auto hover:bg-zinc-950/90' : 'pointer-events-none opacity-80'
                   }`}
                 >
                   {reg.name}
@@ -3348,9 +3536,11 @@ export function MapLibraryWorkspace({
                     style={{backgroundColor: loc.color}}
                   />
                 )}
-                <span className="mt-1 whitespace-nowrap rounded-md bg-zinc-950/78 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow backdrop-blur-sm">
-                  {loc.name}
-                </span>
+                {showMapLabels && loc.showLabel !== false && (
+                  <span className="mt-1 whitespace-nowrap rounded-md bg-zinc-950/85 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow">
+                    {loc.name}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -3453,8 +3643,8 @@ export function MapLibraryWorkspace({
                       <EvGlyph className={showCard ? 'h-4.5 w-4.5' : 'h-3.5 w-3.5'} />
                     </span>
                   )}
-                  {!showCard && (
-                    <span className="mt-1 whitespace-nowrap rounded-md bg-zinc-950/82 px-1.5 py-0.5 text-[9.5px] font-semibold text-white shadow backdrop-blur-sm">
+                  {!showCard && showMapLabels && ev.showLabel !== false && (
+                    <span className="mt-1 whitespace-nowrap rounded-md bg-zinc-950/86 px-1.5 py-0.5 text-[9.5px] font-semibold text-white shadow">
                       {ev.title} · {yearLabel}
                     </span>
                   )}
@@ -3528,17 +3718,28 @@ export function MapLibraryWorkspace({
                 }}
                 title={char.name}
                 style={{left: `${tk.x}%`, top: `${tk.y}%`, touchAction: 'none'}}
-                className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-[0_4px_14px_rgba(0,0,0,0.5)] transition-transform ${
-                  isSel ? 'scale-115 ring-2 ring-[#007AFF]' : 'hover:scale-110'
-                } ${canSelect ? 'pointer-events-auto cursor-grab active:cursor-grabbing' : 'pointer-events-none opacity-85'}`}
+                className={`absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center ${
+                  canSelect ? 'pointer-events-auto cursor-grab active:cursor-grabbing' : 'pointer-events-none opacity-85'
+                }`}
               >
-                <CharacterAvatar
-                  name={char.name}
-                  avatarUrl={char.avatarUrl}
-                  accentColor={char.accentColor}
-                  className="h-8 w-8 rounded-full"
-                  textClassName="text-[10px]"
-                />
+                <span
+                  className={`rounded-full border-2 border-white shadow-[0_4px_14px_rgba(0,0,0,0.5)] transition-transform ${
+                    isSel ? 'scale-115 ring-2 ring-[#007AFF]' : 'hover:scale-110'
+                  }`}
+                >
+                  <CharacterAvatar
+                    name={char.name}
+                    avatarUrl={char.avatarUrl}
+                    accentColor={char.accentColor}
+                    className="h-8 w-8 rounded-full"
+                    textClassName="text-[10px]"
+                  />
+                </span>
+                {showMapLabels && tk.showLabel !== false && (
+                  <span className="mt-1 whitespace-nowrap rounded-md bg-zinc-950/85 px-1.5 py-0.5 text-[9.5px] font-semibold text-white shadow">
+                    {char.name}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -3578,8 +3779,8 @@ export function MapLibraryWorkspace({
                   style={{backgroundColor: path.color}}
                 />
               )}
-              {sample.active && (
-                <span className="mt-0.5 whitespace-nowrap rounded bg-zinc-950/80 px-1 py-0.5 text-[9px] font-medium text-white shadow">
+              {sample.active && showMapLabels && path.showLabel !== false && (
+                <span className="mt-0.5 whitespace-nowrap rounded bg-zinc-950/84 px-1 py-0.5 text-[9px] font-medium text-white shadow">
                   {path.name}
                 </span>
               )}
@@ -3968,6 +4169,22 @@ export function MapLibraryWorkspace({
                   />
                 ))}
               </div>
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-700 dark:text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={selectedLoc.showLabel !== false}
+                  onChange={(e) =>
+                    updateMap((m) => ({
+                      ...m,
+                      locations: m.locations.map((l) =>
+                        l.id === selectedLoc.id ? {...l, showLabel: e.target.checked} : l
+                      ),
+                    }))
+                  }
+                  className="accent-[#007AFF]"
+                />
+                Show name on map
+              </label>
               <textarea
                 rows={2}
                 value={selectedLoc.notes ?? ''}
@@ -4000,17 +4217,11 @@ export function MapLibraryWorkspace({
                       className="glass-input min-w-0 flex-1 px-2 py-1 text-[11px] outline-none"
                     >
                       <option value="">None</option>
-                      {[...worldEntries]
-                        .sort((a, b) => {
-                          if (a.kind === 'place' && b.kind !== 'place') return -1;
-                          if (b.kind === 'place' && a.kind !== 'place') return 1;
-                          return a.name.localeCompare(b.name);
-                        })
-                        .map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.name} ({w.kind})
-                          </option>
-                        ))}
+                      {sortedWorldEntries.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name} ({w.kind})
+                        </option>
+                      ))}
                     </select>
                     {selectedLoc.linkedWorldEntryId && onOpenWorldEntry && (
                       <button
@@ -4189,6 +4400,22 @@ export function MapLibraryWorkspace({
               <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-700 dark:text-zinc-200">
                 <input
                   type="checkbox"
+                  checked={selectedEvent.showLabel !== false}
+                  onChange={(e) =>
+                    updateMap((m) => ({
+                      ...m,
+                      events: (m.events ?? []).map((ev) =>
+                        ev.id === selectedEvent.id ? {...ev, showLabel: e.target.checked} : ev
+                      ),
+                    }))
+                  }
+                  className="accent-[#007AFF]"
+                />
+                Show name on map
+              </label>
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-700 dark:text-zinc-200">
+                <input
+                  type="checkbox"
                   checked={selectedEvent.pauseOnEvent !== false}
                   onChange={(e) =>
                     updateMap((m) => ({
@@ -4264,44 +4491,113 @@ export function MapLibraryWorkspace({
                 <Play className="h-3 w-3" />
                 Preview Event on Scrubber
               </button>
-              <div className="flex gap-1.5 pt-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const yrLabel = formatWorldYear(
-                      selectedEvent.year + (selectedEvent.yearOffset ?? 0),
-                      activeMap.eraBeforeLabel,
-                      activeMap.eraAfterLabel,
-                      Boolean(selectedEvent.yearOffset)
-                    );
-                    onAddEventToTimeline({
-                      title: selectedEvent.title,
-                      dateLabel: yrLabel,
-                      summary: `${selectedEvent.kind ? selectedEvent.kind + ' · ' : ''}From map "${activeMap.name}"${selectedEvent.notes ? ' — ' + selectedEvent.notes : ''}`,
-                      color: selectedEvent.color,
-                      characterIds: [],
-                    });
-                  }}
-                  className="glass-btn flex-1 py-1.5 text-xs font-medium"
-                >
-                  <CalendarPlus className="h-3.5 w-3.5" />
-                  To Timeline
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    updateMap((m) => ({
-                      ...m,
-                      events: (m.events ?? []).filter((ev) => ev.id !== selectedEvent.id),
-                    }));
-                    setSelectedEventId(null);
-                  }}
-                  aria-label="Delete event"
-                  className="glass-btn h-8 w-8 p-0 text-red-600 dark:text-red-400"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              {(() => {
+                const linkedTl = selectedEvent.linkedTimelineId
+                  ? timelines.find((t) => t.id === selectedEvent.linkedTimelineId)
+                  : undefined;
+                const linkedTlEv =
+                  linkedTl && selectedEvent.linkedTimelineEventId
+                    ? linkedTl.events.find((te) => te.id === selectedEvent.linkedTimelineEventId)
+                    : undefined;
+                if (linkedTl && linkedTlEv) {
+                  return (
+                    <div className="space-y-1.5 pt-0.5">
+                      <MapEventSyncBadge timelineName={linkedTl.name} eventTitle={linkedTlEv.title} />
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onOpenTimelineEvent?.(linkedTl.id, linkedTlEv.id)}
+                          className="glass-btn flex-1 py-1.5 text-xs font-medium"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          Open on Timeline
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateMap((m) => ({
+                              ...m,
+                              events: (m.events ?? []).map((ev) =>
+                                ev.id === selectedEvent.id
+                                  ? {
+                                      ...ev,
+                                      linkedTimelineId: undefined,
+                                      linkedTimelineEventId: undefined,
+                                    }
+                                  : ev
+                              ),
+                            }));
+                            onNotice('Unlinked from timeline event.');
+                          }}
+                          title="Unlink from timeline"
+                          aria-label="Unlink from timeline"
+                          className="glass-btn h-8 w-8 p-0"
+                        >
+                          <Unlink2 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateMap((m) => ({
+                              ...m,
+                              events: (m.events ?? []).filter((ev) => ev.id !== selectedEvent.id),
+                            }));
+                            setSelectedEventId(null);
+                          }}
+                          aria-label="Delete event"
+                          className="glass-btn h-8 w-8 p-0 text-red-600 dark:text-red-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div className="flex gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const yrLabel = formatWorldYear(
+                          selectedEvent.year + (selectedEvent.yearOffset ?? 0),
+                          activeMap.eraBeforeLabel,
+                          activeMap.eraAfterLabel,
+                          Boolean(selectedEvent.yearOffset)
+                        );
+                        onAddEventToTimeline({
+                          title: selectedEvent.title,
+                          dateLabel: yrLabel,
+                          summary:
+                            selectedEvent.notes ||
+                            `${selectedEvent.kind ? selectedEvent.kind + ' · ' : ''}From map "${activeMap.name}"`,
+                          color: selectedEvent.color,
+                          characterIds: [],
+                          sourceMapId: activeMap.id,
+                          sourceMapEventId: selectedEvent.id,
+                        });
+                      }}
+                      className="glass-btn flex-1 py-1.5 text-xs font-medium"
+                    >
+                      <CalendarPlus className="h-3.5 w-3.5" />
+                      Sync to Timeline
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateMap((m) => ({
+                          ...m,
+                          events: (m.events ?? []).filter((ev) => ev.id !== selectedEvent.id),
+                        }));
+                        setSelectedEventId(null);
+                      }}
+                      aria-label="Delete event"
+                      className="glass-btn h-8 w-8 p-0 text-red-600 dark:text-red-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         )}
@@ -4381,6 +4677,22 @@ export function MapLibraryWorkspace({
                 }
                 className="w-full accent-[#007AFF]"
               />
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-700 dark:text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={selectedRegion.showLabel !== false}
+                  onChange={(e) =>
+                    updateMap((m) => ({
+                      ...m,
+                      regions: (m.regions ?? []).map((r) =>
+                        r.id === selectedRegion.id ? {...r, showLabel: e.target.checked} : r
+                      ),
+                    }))
+                  }
+                  className="accent-[#007AFF]"
+                />
+                Show name on map
+              </label>
               <textarea
                 rows={2}
                 value={selectedRegion.notes ?? ''}
@@ -4470,6 +4782,22 @@ export function MapLibraryWorkspace({
               </button>
             </div>
             <div className="space-y-2">
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-700 dark:text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={selectedToken.showLabel !== false}
+                  onChange={(e) =>
+                    updateMap((m) => ({
+                      ...m,
+                      tokens: m.tokens.map((t) =>
+                        t.id === selectedToken.id ? {...t, showLabel: e.target.checked} : t
+                      ),
+                    }))
+                  }
+                  className="accent-[#007AFF]"
+                />
+                Show name on map
+              </label>
               <textarea
                 rows={2}
                 value={selectedToken.note ?? ''}
@@ -4580,6 +4908,22 @@ export function MapLibraryWorkspace({
                   {selectedPath.dashed ? 'Dashed' : 'Solid'}
                 </button>
               </div>
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-700 dark:text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={selectedPath.showLabel !== false}
+                  onChange={(e) =>
+                    updateMap((m) => ({
+                      ...m,
+                      paths: m.paths.map((p) =>
+                        p.id === selectedPath.id ? {...p, showLabel: e.target.checked} : p
+                      ),
+                    }))
+                  }
+                  className="accent-[#007AFF]"
+                />
+                Show journey name while animating
+              </label>
 
               {/* Colors */}
               <div className="flex flex-wrap gap-1.5">
@@ -4859,6 +5203,31 @@ export function MapLibraryWorkspace({
                       className="glass-input px-2 py-1 text-xs outline-none"
                     />
                   </div>
+                  <label className="flex cursor-pointer items-center gap-2 text-[10.5px] text-zinc-700 dark:text-zinc-200">
+                    <input
+                      type="checkbox"
+                      checked={selectedWaypoint.showLabel !== false}
+                      onChange={(e) =>
+                        updateMap((m) => ({
+                          ...m,
+                          paths: m.paths.map((p) =>
+                            p.id === selectedPath.id
+                              ? {
+                                  ...p,
+                                  points: p.points.map((wp, i) =>
+                                    i === selectedWaypointIdx
+                                      ? {...wp, showLabel: e.target.checked}
+                                      : wp
+                                  ),
+                                }
+                              : p
+                          ),
+                        }))
+                      }
+                      className="accent-[#007AFF]"
+                    />
+                    Show stop label on map
+                  </label>
                   {typeof selectedWaypoint.year === 'number' && Number.isFinite(selectedWaypoint.year) && (
                     <div className="space-y-1.5 pt-0.5">
                       <div className="flex items-center justify-between gap-2 text-[10.5px] text-zinc-500 dark:text-zinc-400">

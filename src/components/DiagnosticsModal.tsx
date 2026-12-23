@@ -376,14 +376,14 @@ export function DiagnosticsModal({
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+      className="animate-glass-backdrop fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label="Readability Analyzer"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-white/55 bg-white/94 shadow-2xl backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
+        className="animate-glass-modal flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-white/55 bg-white/96 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

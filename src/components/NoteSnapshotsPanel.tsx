@@ -104,7 +104,7 @@ export function NoteSnapshotsPanel({
 
   return (
     <>
-      <aside className="flex w-72 shrink-0 flex-col border-l border-zinc-900/10 bg-white/55 backdrop-blur-xl sm:w-80 dark:border-white/10 dark:bg-zinc-950/40">
+      <aside className="flex h-full w-72 shrink-0 flex-col border-l border-zinc-900/10 bg-white/78 sm:w-80 dark:border-white/10 dark:bg-zinc-950/72">
         <div className="flex shrink-0 items-center justify-between border-b border-zinc-900/10 px-4 py-3 dark:border-white/10">
           <div className="flex min-w-0 items-center gap-2">
             <History className="h-4 w-4 shrink-0 text-[#007AFF] dark:text-[#5AC8FA]" />
@@ -149,19 +149,20 @@ export function NoteSnapshotsPanel({
 
         <div className="min-h-0 flex-1 overflow-y-auto p-3">
           {ordered.length === 0 ? (
-            <div className="py-10 text-center text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+            <div className="animate-fade-slide-up py-10 text-center text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
               No snapshots yet. Save a version before big edits so you can compare or restore it anytime.
             </div>
           ) : (
             <div className="space-y-2">
-              {ordered.map((snap) => {
+              {ordered.map((snap, idx) => {
                 const expanded = previewId === snap.id;
                 const excerpt = stripHtml(snap.content).replace(/\s+/g, ' ').trim();
                 const delta = currentWords - snap.words;
                 return (
                   <div
                     key={snap.id}
-                    className="rounded-xl border border-zinc-900/8 bg-white/65 p-3 dark:border-white/10 dark:bg-white/[0.05]"
+                    style={{animationDelay: `${Math.min(idx, 8) * 30}ms`}}
+                    className="animate-card-in perf-card rounded-xl border border-zinc-900/8 bg-white/74 p-3 transition-all duration-200 hover:-translate-y-0.5 hover:bg-white/90 hover:shadow-sm dark:border-white/10 dark:bg-white/[0.06] dark:hover:bg-white/[0.1]"
                   >
                     <button
                       type="button"
@@ -197,11 +198,13 @@ export function NoteSnapshotsPanel({
                         )}
                       </div>
                     </button>
-                    {expanded && (
-                      <p className="mt-2 max-h-28 overflow-y-auto rounded-lg bg-zinc-900/[0.04] p-2 text-[11px] leading-relaxed text-zinc-600 dark:bg-black/25 dark:text-zinc-300">
-                        {excerpt || '(Empty note)'}
-                      </p>
-                    )}
+                    <div className="panel-collapse" data-open={expanded ? 'true' : 'false'}>
+                      <div>
+                        <p className="mt-2 max-h-28 overflow-y-auto rounded-lg bg-zinc-900/[0.04] p-2 text-[11px] leading-relaxed text-zinc-600 dark:bg-black/25 dark:text-zinc-300">
+                          {excerpt || '(Empty note)'}
+                        </p>
+                      </div>
+                    </div>
                     <div className="mt-2 flex items-center justify-end gap-1.5">
                       <button
                         type="button"

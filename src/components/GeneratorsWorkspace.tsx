@@ -2356,13 +2356,13 @@ export function GeneratorsWorkspace({
       {/* Custom Markov List Modal */}
       {listModal.open && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          className="animate-glass-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
           onClick={() => setListModal((m) => ({...m, open: false}))}
         >
           <form
             onSubmit={handleSaveCustomList}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md space-y-3.5 rounded-3xl border border-white/55 bg-white/95 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/95"
+            className="animate-glass-modal w-full max-w-md space-y-3.5 rounded-3xl border border-white/55 bg-white/96 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-50" style={{fontFamily: 'var(--font-display)'}}>

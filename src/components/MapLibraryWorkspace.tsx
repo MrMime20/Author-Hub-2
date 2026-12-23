@@ -4100,7 +4100,7 @@ export function MapLibraryWorkspace({
         {selectedLoc && (
           <div
             data-map-interactive
-            className="absolute right-3 top-3 z-20 max-h-[calc(100%-24px)] w-68 overflow-y-auto rounded-2xl border border-white/60 bg-white/94 p-3.5 shadow-2xl backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
+            className="animate-drawer-right absolute right-3 top-3 z-20 max-h-[calc(100%-24px)] w-68 overflow-y-auto rounded-2xl border border-white/60 bg-white/95 p-3.5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
           >
             <div className="mb-2 flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
@@ -4273,7 +4273,7 @@ export function MapLibraryWorkspace({
         {selectedEvent && (
           <div
             data-map-interactive
-            className="absolute right-3 top-3 z-20 max-h-[calc(100%-24px)] w-68 overflow-y-auto rounded-2xl border border-white/60 bg-white/94 p-3.5 shadow-2xl backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
+            className="animate-drawer-right absolute right-3 top-3 z-20 max-h-[calc(100%-24px)] w-68 overflow-y-auto rounded-2xl border border-white/60 bg-white/95 p-3.5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
           >
             <div className="mb-2 flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
@@ -4606,7 +4606,7 @@ export function MapLibraryWorkspace({
         {selectedRegion && (
           <div
             data-map-interactive
-            className="absolute right-3 top-3 z-20 w-64 rounded-2xl border border-white/60 bg-white/94 p-3.5 shadow-2xl backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
+            className="animate-drawer-right absolute right-3 top-3 z-20 w-64 rounded-2xl border border-white/60 bg-white/95 p-3.5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
           >
             <div className="mb-2 flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
@@ -4764,7 +4764,7 @@ export function MapLibraryWorkspace({
         {selectedToken && selectedTokenChar && (
           <div
             data-map-interactive
-            className="absolute right-3 top-3 z-20 w-64 rounded-2xl border border-white/60 bg-white/94 p-3.5 shadow-2xl backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
+            className="animate-drawer-right absolute right-3 top-3 z-20 w-64 rounded-2xl border border-white/60 bg-white/95 p-3.5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
           >
             <div className="mb-2.5 flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
@@ -4850,7 +4850,7 @@ export function MapLibraryWorkspace({
         {selectedPath && (
           <div
             data-map-interactive
-            className="absolute right-3 top-3 z-20 max-h-[calc(100%-96px)] w-72 overflow-y-auto rounded-2xl border border-white/60 bg-white/94 p-3.5 shadow-2xl backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
+            className="animate-drawer-right absolute right-3 top-3 z-20 max-h-[calc(100%-96px)] w-72 overflow-y-auto rounded-2xl border border-white/60 bg-white/95 p-3.5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
           >
             <div className="mb-2 flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
@@ -5397,7 +5397,7 @@ export function MapLibraryWorkspace({
       {/* Edit Map Details Modal */}
       {renameOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          className="animate-glass-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
           onClick={() => setRenameOpen(false)}
         >
           <form
@@ -5409,7 +5409,7 @@ export function MapLibraryWorkspace({
               setRenameOpen(false);
             }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm space-y-3 rounded-3xl border border-white/55 bg-white/95 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/95"
+            className="animate-glass-modal w-full max-w-sm space-y-3 rounded-3xl border border-white/55 bg-white/96 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
           >
             <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-50">
               Edit Map Details

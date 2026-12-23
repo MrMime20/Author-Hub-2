@@ -900,8 +900,17 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [workspaceSection, notesViewMode, activeFile?.id]);
 
-  const handleEditorShortcut = (action: 'focus' | 'escape') => {
+  const handleEditorShortcut = (action: 'focus' | 'escape' | 'wpm-toggle' | 'wpm-stop') => {
     if (!activeProject) return;
+    if (action === 'wpm-toggle') {
+      if (wpmTrackerRef.current) handleTogglePauseWpm();
+      else handleStartWpm();
+      return;
+    }
+    if (action === 'wpm-stop') {
+      if (wpmTrackerRef.current) handleStopWpm();
+      return;
+    }
     if (action === 'focus') {
       if (workspaceSection === 'notes' && activeFile) {
         setFocusMode((prev) => !prev);
@@ -926,12 +935,25 @@ export default function App() {
     }
   };
 
-  // Global keyboard shortcuts: Cmd/Ctrl+K quick switcher, Cmd/Ctrl+Shift+F focus mode, Shift+? shortcuts, Escape exits focus mode
+  // Global keyboard shortcuts: Cmd/Ctrl+K quick switcher, Cmd/Ctrl+Shift+F focus mode, Alt+Shift+W/S WPM tracker, Shift+? shortcuts, Escape exits focus mode
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!activeProject) return;
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
+      if (!mod && e.altKey && e.shiftKey && (e.code === 'KeyW' || key === 'w')) {
+        e.preventDefault();
+        if (wpmTrackerRef.current) handleTogglePauseWpm();
+        else handleStartWpm();
+        return;
+      }
+      if (!mod && e.altKey && e.shiftKey && (e.code === 'KeyS' || key === 's')) {
+        if (wpmTrackerRef.current) {
+          e.preventDefault();
+          handleStopWpm();
+        }
+        return;
+      }
       if (mod && !e.shiftKey && (e.code === 'KeyK' || key === 'k')) {
         e.preventDefault();
         setQuickSwitcherOpen((prev) => !prev);
@@ -1933,9 +1955,15 @@ export default function App() {
 
   // --- Google Docs-style Inline Comment actions ---
   const activeFileComments: DocumentComment[] = activeFile?.comments ?? [];
-  const openCommentCount = activeFileComments.filter((c) => !c.resolved).length;
+  const openCommentCount = useMemo(
+    () => activeFileComments.reduce((acc, c) => acc + (c.resolved ? 0 : 1), 0),
+    [activeFileComments]
+  );
 
-  // --- Note-to-Note Linking & Backlinks ---
+  // --- Note-to-Note Linking & Backlinks (WeakMap-cached per note node for fast typing) ---
+  const outgoingIdsCacheRef = useRef(new WeakMap<object, string[]>());
+  const notePreviewCacheRef = useRef(new WeakMap<object, {words: number; summary?: string}>());
+
   const allBookNotes = useMemo(
     () => (activeProjectNodes ? collectNotesWithPath(activeProjectNodes) : []),
     [activeProjectNodes]
@@ -1949,21 +1977,29 @@ export default function App() {
   const activeFileId = activeFile?.id ?? null;
   const activeFileLinkedNoteIds = activeFile?.linkedNoteIds;
 
+  const getCachedOutgoingIds = (node: FileNode): string[] => {
+    const hit = outgoingIdsCacheRef.current.get(node);
+    if (hit) return hit;
+    const ids = getNoteOutgoingLinkIds(node);
+    outgoingIdsCacheRef.current.set(node, ids);
+    return ids;
+  };
+
   const activeOutgoingNoteLinks = useMemo(() => {
     if (!activeFile) return [];
     const manualSet = new Set(activeFileLinkedNoteIds ?? []);
-    return getNoteOutgoingLinkIds(activeFile)
+    return getCachedOutgoingIds(activeFile)
       .map((id) => {
         const ref = noteRefById.get(id);
         return ref ? {ref, isManual: manualSet.has(id)} : null;
       })
       .filter((x): x is {ref: (typeof allBookNotes)[number]; isManual: boolean} => x !== null);
-  }, [activeFileId, activeFileContent, activeFileLinkedNoteIds, noteRefById]);
+  }, [activeFileId, activeFile, activeFileLinkedNoteIds, noteRefById]);
 
   const activeBacklinks = useMemo(() => {
     if (!activeFileId) return [];
     return allBookNotes.filter(
-      (n) => n.id !== activeFileId && getNoteOutgoingLinkIds(n.node).includes(activeFileId)
+      (n) => n.id !== activeFileId && getCachedOutgoingIds(n.node).includes(activeFileId)
     );
   }, [activeFileId, allBookNotes]);
 
@@ -1998,14 +2034,21 @@ export default function App() {
 
     const out: LoreLinkTarget[] = [];
     for (const n of allBookNotes) {
-      const words = countWordStats(n.node.content).words;
+      let cached = notePreviewCacheRef.current.get(n.node);
+      if (!cached) {
+        cached = {
+          words: countWordStats(n.node.content).words,
+          summary: snippet(n.node.synopsis || n.node.content),
+        };
+        notePreviewCacheRef.current.set(n.node, cached);
+      }
       out.push({
         type: 'note',
         id: n.id,
         label: n.name,
         previewSubtitle: n.folderPath || 'Note',
-        previewMeta: `${words.toLocaleString()} words${n.node.status ? ` · ${n.node.status}` : ''}`,
-        previewSummary: snippet(n.node.synopsis || n.node.content),
+        previewMeta: `${cached.words.toLocaleString()} words${n.node.status ? ` · ${n.node.status}` : ''}`,
+        previewSummary: cached.summary,
       });
     }
     for (const c of activeCharacters) {
@@ -3034,7 +3077,7 @@ export default function App() {
               <div
                 aria-hidden="true"
                 onClick={() => setSidebarOpen(false)}
-                className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px] md:hidden"
+                className="animate-glass-backdrop fixed inset-0 z-40 bg-black/35 backdrop-blur-[2px] md:hidden"
               />
             )}
 
@@ -4067,7 +4110,7 @@ export default function App() {
 
               {/* Floating Focus Mode Exit Pill */}
               {isFocusActive && (
-                <div className="fixed right-4 top-4 z-30 flex items-center gap-2 rounded-full border border-white/60 bg-white/80 px-3 py-1.5 text-xs font-medium text-zinc-800 shadow-[0_14px_34px_-12px_rgba(15,23,42,0.3)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/80 dark:text-zinc-100">
+                <div className="animate-fade-slide-down fixed right-4 top-4 z-30 flex items-center gap-2 rounded-full border border-white/60 bg-white/88 px-3 py-1.5 text-xs font-medium text-zinc-800 shadow-[0_14px_34px_-12px_rgba(15,23,42,0.3)] backdrop-blur-lg dark:border-white/15 dark:bg-zinc-900/88 dark:text-zinc-100">
                   <span className="max-w-[140px] truncate text-[11px] text-zinc-500 sm:max-w-[180px] dark:text-zinc-400">
                     {activeFile?.name}
                   </span>
@@ -4135,7 +4178,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={handleStartWpm}
-                        title="Start WPM tracker in Focus Mode"
+                        title="Start WPM tracker in Focus Mode (Alt+Shift+W)"
                         aria-label="Start WPM tracker"
                         className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-700 hover:text-[#0058B8] dark:text-zinc-200 dark:hover:text-[#5AC8FA]"
                       >
@@ -4243,13 +4286,19 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => setChapterMetaOpen((p) => !p)}
-                                  className="text-[10.5px] font-medium text-[#0058B8] hover:underline dark:text-[#5AC8FA]"
+                                  aria-expanded={chapterMetaOpen}
+                                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium text-[#0058B8] transition-all hover:bg-[#007AFF]/10 dark:text-[#5AC8FA] dark:hover:bg-[#5AC8FA]/15"
                                 >
-                                  {chapterMetaOpen ? 'Hide details' : 'Scene details'}
+                                  <span>{chapterMetaOpen ? 'Hide details' : 'Scene details'}</span>
+                                  <ChevronDown
+                                    data-open={chapterMetaOpen ? 'true' : 'false'}
+                                    className="chevron-rotate h-3 w-3"
+                                  />
                                 </button>
                               </div>
-                              {chapterMetaOpen && (
-                                <div className="mt-2 grid grid-cols-1 gap-2 pb-1 sm:grid-cols-3">
+                              <div className="panel-collapse" data-open={chapterMetaOpen ? 'true' : 'false'}>
+                                <div>
+                                  <div className="mt-2 grid grid-cols-1 gap-2 pb-1 sm:grid-cols-3">
                                   <label className="text-[10.5px] text-zinc-500 dark:text-zinc-400">
                                     POV Character
                                     <select
@@ -4308,12 +4357,13 @@ export default function App() {
                                     />
                                   </label>
                                 </div>
-                              )}
+                              </div>
+                              </div>
                             </div>
                           );
                         })()}
-                        <div className={splitRefOpen && !isFocusActive ? 'flex min-h-0 flex-1 overflow-hidden' : 'contents'}>
-                          <div className={splitRefOpen && !isFocusActive ? 'flex min-w-0 flex-1 flex-col overflow-hidden' : 'contents'}>
+                        <div className="flex min-h-0 flex-1 overflow-hidden">
+                          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
                             <RichTextEditor
                               noteId={activeFile.id}
                               initialContent={activeFile.content}
@@ -4322,6 +4372,7 @@ export default function App() {
                               activeCommentId={activeCommentId}
                               actionsRef={editorActionsRef}
                               loreLinkTargets={loreLinkTargets}
+                              wpmActive={Boolean(wpmSession)}
                               onSelectComment={handleSelectComment}
                               onOpenNoteLink={handleOpenLinkedNote}
                               onOpenLoreLink={handleOpenLoreLink}
@@ -4335,13 +4386,14 @@ export default function App() {
                               onSaveNow={handleSaveNow}
                             />
                           </div>
-                          {splitRefOpen && !isFocusActive && (() => {
+                          {!isFocusActive && (() => {
                             const [refKind, refId] = splitRefKey.split(':');
                             const refNote = refKind === 'note' ? allBookNotes.find((n) => n.id === refId) : undefined;
                             const refChar = refKind === 'char' ? activeCharacters.find((c) => c.id === refId) : undefined;
                             const refWorld = refKind === 'world' ? activeWorldEntries.find((w) => w.id === refId) : undefined;
                             return (
-                              <aside className="hidden w-[38%] min-w-[260px] max-w-[460px] shrink-0 flex-col border-l border-zinc-900/10 bg-white/58 backdrop-blur-xl md:flex dark:border-white/10 dark:bg-zinc-950/55">
+                              <div className="split-ref-shell" data-open={splitRefOpen ? 'true' : 'false'} aria-hidden={!splitRefOpen}>
+                                <aside className="flex flex-col border-l border-zinc-900/10 bg-white/82 dark:border-white/10 dark:bg-zinc-950/76">
                                 <div className="flex items-center justify-between gap-2 border-b border-zinc-900/10 px-3 py-2 dark:border-white/10">
                                   <select
                                     value={splitRefKey}
@@ -4545,7 +4597,8 @@ export default function App() {
                                     </p>
                                   )}
                                 </div>
-                              </aside>
+                                </aside>
+                              </div>
                             );
                           })()}
                         </div>
@@ -4553,7 +4606,7 @@ export default function App() {
                           (activeOutgoingNoteLinks.length > 0 ||
                             activeBacklinks.length > 0 ||
                             activeLinkedWorldEntries.length > 0) && (
-                          <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-zinc-900/10 bg-white/45 px-4 py-2 text-[11px] backdrop-blur-md dark:border-white/10 dark:bg-zinc-950/35">
+                          <div className="animate-fade-slide-up flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-zinc-900/10 bg-white/70 px-4 py-2 text-[11px] dark:border-white/10 dark:bg-zinc-950/55">
                             {activeOutgoingNoteLinks.length > 0 && (
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
@@ -4650,32 +4703,44 @@ export default function App() {
                           </div>
                         )}
                       </div>
-                      {!isFocusActive && commentsOpen && (
-                        <CommentsPanel
-                          comments={activeFileComments}
-                          activeCommentId={activeCommentId}
-                          pendingQuote={pendingCommentQuote}
-                          onCancelPending={() => setPendingCommentQuote(null)}
-                          onSubmitPending={handleSubmitComment}
-                          onSelectComment={handleSelectComment}
-                          onReplyComment={handleReplyComment}
-                          onToggleResolve={handleToggleResolveComment}
-                          onDeleteComment={handleDeleteComment}
-                          onRequestStartComment={handleStartComment}
-                          onClose={() => setCommentsOpen(false)}
-                        />
+                      {!isFocusActive && (
+                        <div
+                          className="side-drawer-shell"
+                          data-open={commentsOpen ? 'true' : 'false'}
+                          aria-hidden={!commentsOpen}
+                        >
+                          <CommentsPanel
+                            comments={activeFileComments}
+                            activeCommentId={activeCommentId}
+                            pendingQuote={pendingCommentQuote}
+                            onCancelPending={() => setPendingCommentQuote(null)}
+                            onSubmitPending={handleSubmitComment}
+                            onSelectComment={handleSelectComment}
+                            onReplyComment={handleReplyComment}
+                            onToggleResolve={handleToggleResolveComment}
+                            onDeleteComment={handleDeleteComment}
+                            onRequestStartComment={handleStartComment}
+                            onClose={() => setCommentsOpen(false)}
+                          />
+                        </div>
                       )}
-                      {!isFocusActive && snapshotsOpen && (
-                        <NoteSnapshotsPanel
-                          noteName={activeFile.name}
-                          currentContent={activeFile.content}
-                          currentWords={countWordStats(activeFile.content).words}
-                          snapshots={activeFile.snapshots ?? []}
-                          onCreateSnapshot={handleCreateSnapshot}
-                          onRestoreSnapshot={handleRestoreSnapshot}
-                          onDeleteSnapshot={handleDeleteSnapshot}
-                          onClose={() => setSnapshotsOpen(false)}
-                        />
+                      {!isFocusActive && (
+                        <div
+                          className="side-drawer-shell"
+                          data-open={snapshotsOpen ? 'true' : 'false'}
+                          aria-hidden={!snapshotsOpen}
+                        >
+                          <NoteSnapshotsPanel
+                            noteName={activeFile.name}
+                            currentContent={activeFile.content}
+                            currentWords={activeFileWords}
+                            snapshots={activeFile.snapshots ?? []}
+                            onCreateSnapshot={handleCreateSnapshot}
+                            onRestoreSnapshot={handleRestoreSnapshot}
+                            onDeleteSnapshot={handleDeleteSnapshot}
+                            onClose={() => setSnapshotsOpen(false)}
+                          />
+                        </div>
                       )}
                     </div>
                   ) : (
@@ -5019,6 +5084,9 @@ export default function App() {
                 >
                   <Gauge className="h-3.5 w-3.5 text-[#007AFF] dark:text-[#5AC8FA]" />
                   <span className="flex-1">Start WPM Tracker</span>
+                  <kbd className="rounded border border-zinc-900/12 bg-zinc-900/[0.04] px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-zinc-500 dark:border-white/15 dark:bg-white/[0.07] dark:text-zinc-400">
+                    Alt+Shift+W
+                  </kbd>
                 </button>
               )}
               <button

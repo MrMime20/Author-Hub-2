@@ -3690,7 +3690,7 @@ export function MindMapWorkspace({
         {selectedNode && (
           <div
             data-mm-interactive
-            className="absolute right-3 top-3 z-20 w-64 rounded-2xl border border-white/60 bg-white/92 p-3.5 shadow-[0_20px_50px_-16px_rgba(15,23,42,0.35)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/94"
+            className="animate-drawer-right absolute right-3 top-3 z-20 w-64 rounded-2xl border border-white/60 bg-white/95 p-3.5 shadow-[0_20px_50px_-16px_rgba(15,23,42,0.35)] dark:border-white/15 dark:bg-zinc-900/95"
           >
             <div className="mb-2.5 flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
@@ -3895,7 +3895,7 @@ export function MindMapWorkspace({
         {selectedEdge && (
           <div
             data-mm-interactive
-            className="absolute right-3 top-3 z-20 w-64 rounded-2xl border border-white/60 bg-white/92 p-3.5 shadow-[0_20px_50px_-16px_rgba(15,23,42,0.35)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/94"
+            className="animate-drawer-right absolute right-3 top-3 z-20 w-64 rounded-2xl border border-white/60 bg-white/95 p-3.5 shadow-[0_20px_50px_-16px_rgba(15,23,42,0.35)] dark:border-white/15 dark:bg-zinc-900/95"
           >
             <div className="mb-2.5 flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:text-zinc-400">
@@ -4050,11 +4050,11 @@ export function MindMapWorkspace({
       {/* Categories Modal */}
       {categoriesOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          className="animate-glass-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
           onClick={() => setCategoriesOpen(false)}
         >
           <div
-            className="w-full max-w-md rounded-3xl border border-white/55 bg-white/95 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/95"
+            className="animate-glass-modal w-full max-w-md rounded-3xl border border-white/55 bg-white/96 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-4 flex items-center justify-between">
@@ -4164,7 +4164,7 @@ export function MindMapWorkspace({
       {/* Rename Mind Map Modal */}
       {renameOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          className="animate-glass-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
           onClick={() => setRenameOpen(false)}
         >
           <form
@@ -4176,7 +4176,7 @@ export function MindMapWorkspace({
               setRenameOpen(false);
             }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm space-y-3 rounded-3xl border border-white/55 bg-white/95 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/95"
+            className="animate-glass-modal w-full max-w-sm space-y-3 rounded-3xl border border-white/55 bg-white/96 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
           >
             <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-50">
               Rename Mind Map
@@ -4207,7 +4207,7 @@ export function MindMapWorkspace({
       {/* Create Mind Map Modal */}
       {createMapOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          className="animate-glass-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
           onClick={() => setCreateMapOpen(false)}
         >
           <form
@@ -4219,7 +4219,7 @@ export function MindMapWorkspace({
               setCreateMapOpen(false);
             }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm space-y-3 rounded-3xl border border-white/55 bg-white/95 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/95"
+            className="animate-glass-modal w-full max-w-sm space-y-3 rounded-3xl border border-white/55 bg-white/96 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
           >
             <h3 className="text-base font-semibold text-zinc-900 dark:text-zinc-50">
               New Mind Map

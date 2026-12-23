@@ -52,7 +52,7 @@ export function ScratchpadDrawer({
 
   return (
     <div
-      className="fixed bottom-4 right-4 z-[95] flex h-[min(520px,calc(100vh-110px))] w-[min(360px,calc(100vw-32px))] flex-col overflow-hidden rounded-3xl border border-white/60 bg-white/94 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.45)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
+      className="animate-drawer-bottom fixed bottom-4 right-4 z-[95] flex h-[min(520px,calc(100vh-110px))] w-[min(360px,calc(100vw-32px))] flex-col overflow-hidden rounded-3xl border border-white/60 bg-white/95 shadow-[0_24px_60px_-14px_rgba(0,0,0,0.45)] dark:border-white/15 dark:bg-zinc-900/96"
       role="dialog"
       aria-label="Global Scratchpad"
     >

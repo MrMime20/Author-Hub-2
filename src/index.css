@@ -199,6 +199,297 @@ body {
   min-height: 0;
 }
 
+/* Smooth reusable accordion expand/collapse (Scene Details, Help cards, Snapshots, etc.) */
+.panel-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition:
+    grid-template-rows 280ms var(--ease-sheet),
+    opacity 220ms ease,
+    transform 280ms var(--ease-spring);
+}
+
+.panel-collapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.panel-collapse > div {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* Rotating disclosure chevron */
+.chevron-rotate {
+  transition: transform 240ms var(--ease-spring);
+}
+
+.chevron-rotate[data-open="true"] {
+  transform: rotate(180deg);
+}
+
+/* Animated right-side drawers (Comments, Snapshots, Split-Screen Reference) */
+.side-drawer-shell {
+  display: flex;
+  flex-shrink: 0;
+  width: 0px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition:
+    width 320ms var(--ease-sheet),
+    opacity 220ms ease;
+}
+
+.side-drawer-shell[data-open="true"] {
+  width: 18rem;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (min-width: 640px) {
+  .side-drawer-shell[data-open="true"] {
+    width: 20rem;
+  }
+}
+
+.side-drawer-shell > aside {
+  transform: translateX(22px);
+  transition: transform 320ms var(--ease-sheet);
+}
+
+.side-drawer-shell[data-open="true"] > aside {
+  transform: translateX(0);
+}
+
+.split-ref-shell {
+  display: none;
+  flex-shrink: 0;
+  width: 0px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  transition:
+    width 320ms var(--ease-sheet),
+    opacity 220ms ease;
+}
+
+@media (min-width: 768px) {
+  .split-ref-shell {
+    display: flex;
+  }
+}
+
+.split-ref-shell[data-open="true"] {
+  width: min(38%, 440px);
+  min-width: 260px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.split-ref-shell > aside {
+  width: 100%;
+  transform: translateX(20px);
+  transition: transform 320ms var(--ease-sheet);
+}
+
+.split-ref-shell[data-open="true"] > aside {
+  transform: translateX(0);
+}
+
+/* Extra universal motion keyframes (GPU-only transform + opacity) */
+@keyframes drawer-right-in {
+  from {
+    opacity: 0;
+    transform: translateX(22px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes drawer-bottom-in {
+  from {
+    opacity: 0;
+    transform: translateY(20px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes chip-in {
+  from {
+    opacity: 0;
+    transform: scale(0.88) translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes fade-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade-slide-down {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes swimlane-row-in {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes swimlane-card-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.9) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes subtle-pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(0, 122, 255, 0.4);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(0, 122, 255, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(0, 122, 255, 0);
+  }
+}
+
+.animate-drawer-right {
+  animation: drawer-right-in 260ms var(--ease-spring) both;
+}
+
+.animate-drawer-bottom {
+  transform-origin: bottom right;
+  animation: drawer-bottom-in 260ms var(--ease-spring) both;
+}
+
+.animate-card-in {
+  animation: card-in 280ms var(--ease-spring) both;
+}
+
+.animate-chip-in {
+  animation: chip-in 220ms var(--ease-spring) both;
+}
+
+.animate-fade-slide-up {
+  animation: fade-slide-up 240ms var(--ease-spring) both;
+}
+
+.animate-fade-slide-down {
+  animation: fade-slide-down 240ms var(--ease-spring) both;
+}
+
+.animate-popover-in {
+  transform-origin: top right;
+  animation: popover-in 190ms var(--ease-spring) both;
+}
+
+.animate-swimlane-row {
+  animation: swimlane-row-in 280ms var(--ease-spring) both;
+}
+
+.animate-swimlane-card {
+  animation: swimlane-card-pop 260ms var(--ease-spring) both;
+}
+
+.animate-pulse-ring {
+  animation: subtle-pulse-ring 1.8s ease-out infinite;
+}
+
+/* Smooth layout containment for heavy repeating card grids */
+.perf-card {
+  contain: layout style;
+}
+
+/* Universal smooth micro-interactions so no button, tab, or control snaps abruptly */
+button:not(.no-motion),
+select:not(.no-motion),
+a:not(.no-motion),
+summary {
+  transition-property: transform, opacity, background-color, border-color, color, box-shadow, filter;
+  transition-duration: 180ms;
+  transition-timing-function: var(--ease-spring);
+}
+
+button:not(:disabled):not(.no-motion):active {
+  transform: scale(0.965);
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  transition: transform 150ms var(--ease-spring), accent-color 150ms ease;
+}
+
+input[type="checkbox"]:active,
+input[type="radio"]:active {
+  transform: scale(0.88);
+}
+
+/* Smooth scrollable content fade for switching inner sections */
+.tab-content-fade {
+  animation: fade-slide-up 220ms var(--ease-spring) both;
+}
+
 /* Smooth collapsible sidebar shell & expand trigger */
 .sidebar-shell {
   position: relative;

@@ -278,8 +278,9 @@ interface RichTextEditorProps {
   onOpenLoreLink?: (target: {type: LoreLinkType; id: string; subId?: string}) => void;
   onRequestLoreLink?: (selectedText: string) => void;
   loreLinkTargets?: LoreLinkTarget[];
+  wpmActive?: boolean;
   onTypingActivity?: (event: TypingActivityEvent) => void;
-  onShortcut?: (action: 'focus' | 'escape') => void;
+  onShortcut?: (action: 'focus' | 'escape' | 'wpm-toggle' | 'wpm-stop') => void;
   onChange: (noteId: string, html: string) => void;
   onSaveNow: (noteId: string, html: string) => void;
 }
@@ -296,6 +297,7 @@ export function RichTextEditor({
   onOpenLoreLink,
   onRequestLoreLink,
   loreLinkTargets = [],
+  wpmActive = false,
   onTypingActivity,
   onShortcut,
   onChange,
@@ -315,6 +317,8 @@ export function RichTextEditor({
   const onOpenLoreLinkRef = useRef(onOpenLoreLink);
   const onRequestLoreLinkRef = useRef(onRequestLoreLink);
   const loreLinkTargetsRef = useRef(loreLinkTargets);
+  const wpmActiveRef = useRef(wpmActive);
+  const emitTimerRef = useRef<number | null>(null);
   const onTypingActivityRef = useRef(onTypingActivity);
   const onShortcutRef = useRef(onShortcut);
   const [linkPopover, setLinkPopover] = useState<ActiveLinkPopover | null>(null);
@@ -382,6 +386,7 @@ export function RichTextEditor({
   onOpenLoreLinkRef.current = onOpenLoreLink;
   onRequestLoreLinkRef.current = onRequestLoreLink;
   loreLinkTargetsRef.current = loreLinkTargets;
+  wpmActiveRef.current = wpmActive;
   onTypingActivityRef.current = onTypingActivity;
   onShortcutRef.current = onShortcut;
   initialContentRef.current = initialContent;
@@ -920,15 +925,32 @@ export function RichTextEditor({
             setLinkPopover(null);
           });
 
-          const emit = () => {
+          const flushEmit = () => {
+            if (emitTimerRef.current !== null) {
+              window.clearTimeout(emitTimerRef.current);
+              emitTimerRef.current = null;
+            }
             if (cancelled) return;
             const clean = sanitizeHtml(editor.getContent());
             onChangeRef.current(noteIdRef.current, clean);
           };
 
+          const scheduleEmit = () => {
+            if (cancelled) return;
+            if (emitTimerRef.current !== null) {
+              window.clearTimeout(emitTimerRef.current);
+            }
+            emitTimerRef.current = window.setTimeout(() => {
+              emitTimerRef.current = null;
+              if (cancelled) return;
+              const clean = sanitizeHtml(editor.getContent());
+              onChangeRef.current(noteIdRef.current, clean);
+            }, 130);
+          };
+
           let recentSpecial: {kind: 'paste' | 'cut' | 'undo'; at: number} | null = null;
           const emitActivity = (kind: TypingActivityEvent['kind']) => {
-            if (cancelled || !onTypingActivityRef.current) return;
+            if (cancelled || !wpmActiveRef.current || !onTypingActivityRef.current) return;
             const text = editor.getContent({format: 'text'}) ?? '';
             onTypingActivityRef.current({
               noteId: noteIdRef.current,
@@ -958,7 +980,7 @@ export function RichTextEditor({
           });
 
           editor.on('input', () => {
-            emit();
+            scheduleEmit();
             const now = performance.now();
             if (recentSpecial && now - recentSpecial.at < 250) {
               const specialKind = recentSpecial.kind;
@@ -969,14 +991,24 @@ export function RichTextEditor({
             }
           });
 
-          editor.on('change undo redo SetAttrib', emit);
-          editor.on('keyup', emit);
+          editor.on('change undo redo SetAttrib', scheduleEmit);
+          editor.on('blur', flushEmit);
           editor.on('keydown', (e: KeyboardEvent) => {
             const mod = e.metaKey || e.ctrlKey;
             const key = e.key.toLowerCase();
             if (mod && e.shiftKey && (e.code === 'KeyF' || key === 'f')) {
               e.preventDefault();
               onShortcutRef.current?.('focus');
+              return;
+            }
+            if (!mod && e.altKey && e.shiftKey && (e.code === 'KeyW' || key === 'w')) {
+              e.preventDefault();
+              onShortcutRef.current?.('wpm-toggle');
+              return;
+            }
+            if (!mod && e.altKey && e.shiftKey && (e.code === 'KeyS' || key === 's')) {
+              e.preventDefault();
+              onShortcutRef.current?.('wpm-stop');
               return;
             }
             // Leave Ctrl/Cmd+K unhandled so TinyMCE's native Insert/Edit Link shortcut works.
@@ -995,6 +1027,14 @@ export function RichTextEditor({
       });
 
     return () => {
+      if (emitTimerRef.current !== null) {
+        window.clearTimeout(emitTimerRef.current);
+        emitTimerRef.current = null;
+        if (editorRef.current) {
+          const clean = sanitizeHtml(editorRef.current.getContent());
+          onChangeRef.current(noteIdRef.current, clean);
+        }
+      }
       cancelled = true;
       if (editorRef.current) {
         editorRef.current.remove();
@@ -1025,6 +1065,14 @@ export function RichTextEditor({
   // Swap editor content cleanly when switching notes without tearing down TinyMCE
   useEffect(() => {
     if (noteIdRef.current === noteId) return;
+    if (emitTimerRef.current !== null) {
+      window.clearTimeout(emitTimerRef.current);
+      emitTimerRef.current = null;
+      if (editorRef.current) {
+        const flushed = sanitizeHtml(editorRef.current.getContent());
+        onChangeRef.current(noteIdRef.current, flushed);
+      }
+    }
     noteIdRef.current = noteId;
     savedRangeRef.current = null;
     savedLinkRangeRef.current = null;

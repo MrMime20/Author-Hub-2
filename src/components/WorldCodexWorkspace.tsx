@@ -394,12 +394,13 @@ export function WorldCodexWorkspace({
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {visibleEntries.map((entry) => (
+          <div key={`${filterKind}-${query ? 'q' : 'all'}`} className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {visibleEntries.map((entry, idx) => (
               <article
                 key={entry.id}
                 onClick={() => openEdit(entry)}
-                className="project-card group cursor-pointer overflow-hidden rounded-2xl border border-white/55 bg-white/64 p-4 transition-all hover:-translate-y-0.5 hover:bg-white/80 dark:border-white/14 dark:bg-zinc-900/58 dark:hover:bg-zinc-900/76"
+                style={{animationDelay: `${Math.min(idx, 12) * 28}ms`}}
+                className="project-card animate-card-in perf-card group cursor-pointer overflow-hidden rounded-2xl border border-white/55 bg-white/68 p-4 transition-all duration-200 hover:-translate-y-0.5 hover:bg-white/84 dark:border-white/14 dark:bg-zinc-900/62 dark:hover:bg-zinc-900/80"
               >
                 {entry.imageUrl && (
                   <img
@@ -478,13 +479,13 @@ export function WorldCodexWorkspace({
       {/* Add / Edit Entry Modal */}
       {modalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          className="animate-glass-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
           onClick={() => setModalOpen(false)}
         >
           <form
             onSubmit={handleSave}
             onClick={(e) => e.stopPropagation()}
-            className="max-h-[90vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-3xl border border-white/55 bg-white/96 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
+            className="animate-glass-modal max-h-[90vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-3xl border border-white/55 bg-white/96 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
           >
             <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
 
@@ -552,7 +553,7 @@ export function WorldCodexWorkspace({
             </div>
 
             {draft.imageUrl && (
-              <div className="relative">
+              <div className="animate-card-in relative">
                 <img src={draft.imageUrl} alt="" className="h-32 w-full rounded-xl object-cover" />
                 <button
                   type="button"

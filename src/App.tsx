@@ -36,6 +36,7 @@ import {
   Rows3,
   Search,
   Share2,
+  ShieldCheck,
   SlidersHorizontal,
   Square,
   Sun,
@@ -43,6 +44,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import {BackupsModal} from './components/BackupsModal.tsx';
 import {BookSearchReplaceModal} from './components/BookSearchReplaceModal.tsx';
 import {CharacterAvatar} from './components/CharacterAvatar.tsx';
 import {CharacterDirectory} from './components/CharacterDirectory.tsx';
@@ -128,12 +130,14 @@ import {
 import {
   getLatestProjectTimestamp,
   loadStateFromIndexedDB,
+  maybeAutoBackup,
   readIdbMeta,
   saveStateToIndexedDB,
 } from './utils/idbStorage.ts';
 import {formatMapEventDateLabel, parseYearFromDateLabel} from './utils/mapTimelineSync.ts';
 import {parseImportedState, sanitizeHtml} from './utils/sanitize.ts';
 import {
+  buildPersistPayload,
   collectNotesWithPath,
   countCodexTotals,
   countPlainTextWords,
@@ -256,6 +260,7 @@ export default function App() {
   const [customMetaOpen, setCustomMetaOpen] = useState(false);
   const [newTimelineModalOpen, setNewTimelineModalOpen] = useState(false);
   const [wallpaperModalOpen, setWallpaperModalOpen] = useState(false);
+  const [backupsOpen, setBackupsOpen] = useState(false);
   const [linkNoteModalOpen, setLinkNoteModalOpen] = useState(false);
   const [selectedLinkText, setSelectedLinkText] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -703,8 +708,9 @@ export default function App() {
       persistTimerRef.current = null;
       persistDirtyRef.current = false;
       const snapshot = latestStateRef.current;
-      const localOk = persistLocalState(snapshot);
-      void saveStateToIndexedDB(snapshot, {localMirrorOk: localOk}).then((idbOk) => {
+      const payload = buildPersistPayload(snapshot);
+      const localOk = persistLocalState(snapshot, payload);
+      void saveStateToIndexedDB(snapshot, {localMirrorOk: localOk, prebuiltPayload: payload}).then((idbOk) => {
         if (!idbOk && !localOk) {
           setSaveLabel('Storage full');
           setNotice({
@@ -715,7 +721,8 @@ export default function App() {
           setSaveLabel(localOk ? 'Saved locally' : 'Saved locally (IDB)');
         }
       });
-    }, 350);
+      maybeAutoBackup(snapshot, payload);
+    }, 900);
   }, [state, driveSignedIn]);
 
   useEffect(() => {
@@ -727,8 +734,9 @@ export default function App() {
       if (persistDirtyRef.current && idbHydratedRef.current) {
         persistDirtyRef.current = false;
         const snapshot = latestStateRef.current;
-        const localOk = persistLocalState(snapshot);
-        void saveStateToIndexedDB(snapshot, {localMirrorOk: localOk});
+        const payload = buildPersistPayload(snapshot);
+        const localOk = persistLocalState(snapshot, payload);
+        void saveStateToIndexedDB(snapshot, {localMirrorOk: localOk, prebuiltPayload: payload});
       }
     };
     const onVisibility = () => {
@@ -3676,11 +3684,11 @@ export default function App() {
 
                 {/* Footer controls */}
                 <div className="shrink-0 space-y-2.5 border-t border-white/40 p-3 dark:border-white/10">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-1.5">
                     <button
                       type="button"
                       onClick={handleExportBackup}
-                      className="glass-btn flex-1 px-2.5 py-1.5 text-xs font-medium"
+                      className="glass-btn flex-1 px-2 py-1.5 text-xs font-medium"
                     >
                       <Download className="h-3.5 w-3.5" />
                       Export
@@ -3688,10 +3696,19 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="glass-btn flex-1 px-2.5 py-1.5 text-xs font-medium"
+                      className="glass-btn flex-1 px-2 py-1.5 text-xs font-medium"
                     >
                       <Upload className="h-3.5 w-3.5" />
                       Import
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBackupsOpen(true)}
+                      title="Rolling safety backups & restore points"
+                      aria-label="Open safety backups"
+                      className="glass-btn px-2 py-1.5 text-xs font-medium"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                     </button>
                   </div>
 
@@ -5065,7 +5082,7 @@ export default function App() {
           role="menu"
           aria-label="Editor tools"
           style={{position: 'fixed', top: `${editorToolsPos.top}px`, right: `${editorToolsPos.right}px`}}
-          className="animate-glass-modal z-[90] w-60 overflow-hidden rounded-2xl border border-white/65 bg-white/94 p-1.5 shadow-[0_24px_56px_-16px_rgba(15,23,42,0.4)] backdrop-blur-2xl backdrop-saturate-[190%] dark:border-white/18 dark:bg-zinc-900/95"
+          className="animate-glass-modal z-[90] w-60 overflow-hidden rounded-2xl border border-white/65 bg-white/94 p-1.5 shadow-[0_24px_56px_-16px_rgba(15,23,42,0.4)] backdrop-blur-md dark:border-white/18 dark:bg-zinc-900/95"
         >
           {activeFile && (
             <>
@@ -5210,16 +5227,31 @@ export default function App() {
         </div>
       )}
 
-      {/* Readability Analyzer Modal */}
+      {/* Readability Analyzer & Continuity Checker Modal */}
       {activeProject && (
         <DiagnosticsModal
           open={diagnosticsOpen}
           notes={allBookNotes}
           activeFileId={activeFile?.id ?? null}
+          characters={activeCharacters}
+          timelines={activeTimelines}
+          maps={activeMaps}
           onOpenNote={(fileId) => {
             setWorkspaceSection('notes');
             setNotesViewMode('editor');
             handleSelectFile(fileId);
+          }}
+          onOpenCharacter={(charId) => {
+            setWorkspaceSection('characters');
+            setSelectedCharacterId(charId);
+          }}
+          onOpenTimeline={(timelineId) => {
+            setWorkspaceSection('timelines');
+            setActiveTimelineId(timelineId);
+          }}
+          onOpenMap={(mapId) => {
+            setWorkspaceSection('maps');
+            setActiveMapId(mapId);
           }}
           onFindWordInEditor={(word, targetNoteId) => {
             setWorkspaceSection('notes');
@@ -5236,6 +5268,21 @@ export default function App() {
           onClose={() => setDiagnosticsOpen(false)}
         />
       )}
+
+      {/* Rolling Safety Backups Modal */}
+      <BackupsModal
+        open={backupsOpen}
+        currentState={state}
+        onRestoreState={(restored, label) => {
+          setState(restored);
+          setNotice({
+            text: `Restored backup (${label}). Previous library saved as Pre-Restore.`,
+            tone: 'info',
+          });
+        }}
+        onNotice={(text, tone) => setNotice({text, tone: tone ?? 'info'})}
+        onClose={() => setBackupsOpen(false)}
+      />
 
       {/* Global Scratchpad Drawer */}
       {activeProject && (
@@ -5259,7 +5306,7 @@ export default function App() {
       {notice && (
         <div
           role="status"
-          className={`animate-glass-toast fixed bottom-5 right-5 z-40 flex max-w-md items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-xs shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.68),0_18px_40px_-14px_rgba(15,23,42,0.38)] backdrop-blur-2xl backdrop-saturate-[190%] ${
+          className={`animate-glass-toast fixed bottom-5 right-5 z-40 flex max-w-md items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-xs shadow-[inset_0_1px_0.5px_rgba(255,255,255,0.68),0_18px_40px_-14px_rgba(15,23,42,0.38)] backdrop-blur-md ${
             notice.tone === 'error'
               ? 'border-red-300/65 bg-red-50/82 text-red-800 dark:border-red-500/40 dark:bg-red-950/76 dark:text-red-200'
               : 'border-white/65 bg-white/76 text-zinc-800 dark:border-white/18 dark:bg-zinc-900/78 dark:text-zinc-100'

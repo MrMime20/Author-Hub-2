@@ -1,6 +1,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {
   Compass,
+  Crown,
   FileText,
   FlaskConical,
   Gem,
@@ -11,7 +12,9 @@ import {
   Plus,
   Search,
   Share2,
+  Shield,
   Sparkles,
+  Sword,
   Trash2,
   X,
 } from 'lucide-react';
@@ -46,10 +49,10 @@ const KIND_META: Record<
     subtypes: ['Fauna', 'Flora', 'Humanoid', 'Mythic', 'Fungi', 'Aquatic'],
   },
   material: {
-    label: 'Materials & Items',
+    label: 'Materials',
     shortLabel: 'Materials',
     color: '#0891b2',
-    subtypes: ['Metal', 'Mineral', 'Herb', 'Textile', 'Relic', 'Alchemy'],
+    subtypes: ['Metal', 'Mineral', 'Herb', 'Textile', 'Alchemy', 'Wood'],
   },
   spell: {
     label: 'Spell Book',
@@ -62,6 +65,24 @@ const KIND_META: Record<
     shortLabel: 'Places',
     color: '#b8761b',
     subtypes: ['City', 'Town', 'Harbor', 'Fortress', 'Ruins', 'Region', 'Landmark', 'Wilderness'],
+  },
+  faction: {
+    label: 'Factions',
+    shortLabel: 'Factions',
+    color: '#c2591e',
+    subtypes: ['Guild', 'Kingdom', 'Order', 'House', 'Syndicate', 'Army', 'Council', 'Rebel Group'],
+  },
+  item: {
+    label: 'Items & Relics',
+    shortLabel: 'Items',
+    color: '#c74b7b',
+    subtypes: ['Artifact', 'Weapon', 'Armor', 'Tool', 'Heirloom', 'Book', 'Key', 'Vessel'],
+  },
+  culture: {
+    label: 'Cultures',
+    shortLabel: 'Cultures',
+    color: '#0071e3',
+    subtypes: ['Tradition', 'Religion', 'Language', 'Law', 'Holiday', 'Art', 'Myth', 'Diet'],
   },
 };
 
@@ -298,6 +319,9 @@ export function WorldCodexWorkspace({
     if (kind === 'species') return <Leaf className={className} />;
     if (kind === 'material') return <Gem className={className} />;
     if (kind === 'place') return <MapPin className={className} />;
+    if (kind === 'faction') return <Shield className={className} />;
+    if (kind === 'item') return <Sword className={className} />;
+    if (kind === 'culture') return <Crown className={className} />;
     return <Sparkles className={className} />;
   };
 
@@ -310,10 +334,13 @@ export function WorldCodexWorkspace({
             {(
               [
                 {id: 'all', label: 'All'},
-                {id: 'species', label: 'Species & Flora'},
+                {id: 'species', label: 'Species'},
                 {id: 'material', label: 'Materials'},
-                {id: 'spell', label: 'Spell Book'},
+                {id: 'item', label: 'Items'},
+                {id: 'spell', label: 'Spells'},
                 {id: 'place', label: 'Places'},
+                {id: 'faction', label: 'Factions'},
+                {id: 'culture', label: 'Cultures'},
               ] as const
             ).map((tab) => (
               <button
@@ -368,7 +395,7 @@ export function WorldCodexWorkspace({
               {entries.length === 0 ? 'Build your world database' : 'No matching entries'}
             </h3>
             <p className="mt-1.5 max-w-sm text-sm text-zinc-600 dark:text-zinc-300/80">
-              Track species, flora, rare materials, artifacts, spells, and places in one searchable codex.
+              Track species, materials, items, spells, places, factions, and cultures in one searchable codex.
             </p>
             <div className="mt-5 flex flex-wrap justify-center gap-2.5">
               {entries.length === 0 && (
@@ -499,8 +526,8 @@ export function WorldCodexWorkspace({
             </div>
 
             {/* Kind Switcher */}
-            <div className="grid grid-cols-4 gap-1 rounded-xl bg-zinc-900/[0.06] p-1 dark:bg-white/[0.08]">
-              {(['species', 'material', 'spell', 'place'] as const).map((k) => (
+            <div className="grid grid-cols-4 gap-1 rounded-xl bg-zinc-900/[0.06] p-1 sm:grid-cols-7 dark:bg-white/[0.08]">
+              {(['species', 'material', 'item', 'spell', 'place', 'faction', 'culture'] as const).map((k) => (
                 <button
                   key={k}
                   type="button"
@@ -622,7 +649,13 @@ export function WorldCodexWorkspace({
                     ? 'Where found / Source'
                     : draft.kind === 'place'
                       ? 'Region / Continent / Kingdom'
-                      : 'Tradition / Origin'
+                      : draft.kind === 'faction'
+                        ? 'Headquarters / Territory'
+                        : draft.kind === 'item'
+                          ? 'Current owner / Creator / Location'
+                          : draft.kind === 'culture'
+                            ? 'People / Region / Era'
+                            : 'Tradition / Origin'
               }
               className="glass-input w-full px-3 py-1.5 text-xs outline-none"
             />
@@ -644,7 +677,13 @@ export function WorldCodexWorkspace({
                   ? 'Effects & capabilities...'
                   : draft.kind === 'place'
                     ? 'Climate, architecture, landmarks, culture...'
-                    : 'Traits, uses, or properties...'
+                    : draft.kind === 'faction'
+                      ? 'Goals, leadership, allies, emblem...'
+                      : draft.kind === 'item'
+                        ? 'Appearance, powers, craftsmanship...'
+                        : draft.kind === 'culture'
+                          ? 'Customs, values, beliefs, ceremonies...'
+                          : 'Traits, uses, or properties...'
               }
               className="glass-input w-full resize-none rounded-2xl px-3 py-2 text-xs outline-none"
             />
@@ -658,7 +697,13 @@ export function WorldCodexWorkspace({
                   ? 'Cost, components, or drawbacks...'
                   : draft.kind === 'place'
                     ? 'Hazards, tensions, or hidden secrets...'
-                    : 'Risks, weaknesses, or drawbacks...'
+                    : draft.kind === 'faction'
+                      ? 'Rivals, internal fractures, or secrets...'
+                      : draft.kind === 'item'
+                        ? 'Curse, limits, or maintenance cost...'
+                        : draft.kind === 'culture'
+                          ? 'Taboos, conflicts, or misconceptions...'
+                          : 'Risks, weaknesses, or drawbacks...'
               }
               className="glass-input w-full resize-none rounded-2xl px-3 py-2 text-xs outline-none"
             />

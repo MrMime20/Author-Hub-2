@@ -945,7 +945,7 @@ export function WritingStatsWorkspace({
           return (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               {povRows.length > 0 && (
-                <div className="rounded-3xl border border-white/55 bg-white/62 p-5 shadow-sm backdrop-blur-xl dark:border-white/12 dark:bg-zinc-900/55">
+                <div className="rounded-3xl border border-white/55 bg-white/70 p-5 shadow-sm backdrop-blur-sm dark:border-white/12 dark:bg-zinc-900/62">
                   <div className="mb-3 flex items-center justify-between">
                     <h3 className="flex items-center gap-2 text-sm font-bold text-zinc-900 dark:text-zinc-50">
                       <Users className="h-4 w-4 text-[#007AFF] dark:text-[#5AC8FA]" />
@@ -1008,7 +1008,7 @@ export function WritingStatsWorkspace({
               )}
 
               {arcRows.length > 0 && (
-                <div className="rounded-3xl border border-white/55 bg-white/62 p-5 shadow-sm backdrop-blur-xl dark:border-white/12 dark:bg-zinc-900/55">
+                <div className="rounded-3xl border border-white/55 bg-white/70 p-5 shadow-sm backdrop-blur-sm dark:border-white/12 dark:bg-zinc-900/62">
                   <div className="mb-3 flex items-center justify-between">
                     <h3 className="flex items-center gap-2 text-sm font-bold text-zinc-900 dark:text-zinc-50">
                       <TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />

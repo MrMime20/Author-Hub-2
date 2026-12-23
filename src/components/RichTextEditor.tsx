@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {ExternalLink, Unlink, X} from 'lucide-react';
 import tinymce, {type Editor as TinyMCEEditor} from 'tinymce';
@@ -323,14 +323,51 @@ export function RichTextEditor({
   const onShortcutRef = useRef(onShortcut);
   const [linkPopover, setLinkPopover] = useState<ActiveLinkPopover | null>(null);
   const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
+  const [mentionMenu, setMentionMenu] = useState<{
+    query: string;
+    anchorBox: {left: number; right: number; top: number; bottom: number};
+    activeIndex: number;
+    textNode: Text;
+    startOffset: number;
+    endOffset: number;
+  } | null>(null);
   const [hoverPos, setHoverPos] = useState<OverlayPos>({left: -9999, top: -9999, placeAbove: false, ready: false});
   const [popoverPos, setPopoverPos] = useState<OverlayPos>({left: -9999, top: -9999, placeAbove: false, ready: false});
+  const [mentionPos, setMentionPos] = useState<OverlayPos>({left: -9999, top: -9999, placeAbove: false, ready: false});
   const hoverCardRef = useRef<HTMLDivElement>(null);
   const popoverCardRef = useRef<HTMLDivElement>(null);
+  const mentionCardRef = useRef<HTMLDivElement>(null);
+  const mentionMenuRef = useRef(mentionMenu);
+  mentionMenuRef.current = mentionMenu;
   const hoverShowTimerRef = useRef<number | null>(null);
   const hoverHideTimerRef = useRef<number | null>(null);
   const hoveredAnchorRef = useRef<HTMLAnchorElement | null>(null);
   const loreTargetMapRef = useRef<Map<string, LoreLinkTarget>>(new Map());
+
+  const mentionMatches = useMemo(() => {
+    if (!mentionMenu) return [] as LoreLinkTarget[];
+    const q = mentionMenu.query.trim().toLowerCase();
+    const list = loreLinkTargets.filter((t) => {
+      if (!q) return true;
+      return (
+        t.label.toLowerCase().includes(q) ||
+        (t.previewSubtitle ?? '').toLowerCase().includes(q) ||
+        LORE_TYPE_LABEL[t.type].toLowerCase().includes(q)
+      );
+    });
+    // Prefer starts-with matches, then exact alphabetical
+    if (q) {
+      list.sort((a, b) => {
+        const aStarts = a.label.toLowerCase().startsWith(q) ? 0 : 1;
+        const bStarts = b.label.toLowerCase().startsWith(q) ? 0 : 1;
+        if (aStarts !== bStarts) return aStarts - bStarts;
+        return a.label.localeCompare(b.label);
+      });
+    }
+    return list.slice(0, 8);
+  }, [mentionMenu, loreLinkTargets]);
+  const mentionMatchesRef = useRef(mentionMatches);
+  mentionMatchesRef.current = mentionMatches;
 
   useLayoutEffect(() => {
     if (!hoverPreview) {
@@ -353,6 +390,17 @@ export function RichTextEditor({
     const rect = el.getBoundingClientRect();
     setPopoverPos(computeOverlayPosition(linkPopover.anchorBox, rect.width || 240, rect.height || 40));
   }, [linkPopover]);
+
+  useLayoutEffect(() => {
+    if (!mentionMenu) {
+      setMentionPos((p) => (p.ready ? {...p, ready: false} : p));
+      return;
+    }
+    const el = mentionCardRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setMentionPos(computeOverlayPosition(mentionMenu.anchorBox, rect.width || 280, rect.height || 240));
+  }, [mentionMenu, mentionMatches.length]);
 
   const clearHoverTimers = () => {
     if (hoverShowTimerRef.current !== null) {
@@ -923,6 +971,73 @@ export function RichTextEditor({
             hoveredAnchorRef.current = null;
             setHoverPreview(null);
             setLinkPopover(null);
+            setMentionMenu(null);
+          });
+
+          const updateMentionTrigger = () => {
+            if (cancelled) return;
+            const targets = loreLinkTargetsRef.current;
+            if (!targets || targets.length === 0) {
+              setMentionMenu(null);
+              return;
+            }
+            const rng = editor.selection.getRng();
+            if (!rng || !rng.collapsed || rng.startContainer.nodeType !== Node.TEXT_NODE) {
+              setMentionMenu(null);
+              return;
+            }
+            const textNode = rng.startContainer as Text;
+            // Don't trigger inside existing lore links
+            const parentEl = textNode.parentElement;
+            if (parentEl && parentEl.closest('a')) {
+              setMentionMenu(null);
+              return;
+            }
+            const caretOffset = rng.startOffset;
+            const before = (textNode.textContent ?? '').slice(0, caretOffset);
+            const match = before.match(/(?:^|[\s([{"'“‘—–])@([^\n@]{0,28})$/);
+            if (!match) {
+              setMentionMenu(null);
+              return;
+            }
+            const query = match[1];
+            const startOffset = caretOffset - query.length - 1;
+            const iframeEl = editor.getContainer().querySelector('iframe');
+            const iframeRect = iframeEl ? iframeEl.getBoundingClientRect() : null;
+            const caretRange = editor.getDoc().createRange();
+            try {
+              caretRange.setStart(textNode, Math.max(0, startOffset));
+              caretRange.setEnd(textNode, caretOffset);
+            } catch {
+              setMentionMenu(null);
+              return;
+            }
+            const rawRect = caretRange.getBoundingClientRect();
+            const anchorBox = iframeRect
+              ? {
+                  left: iframeRect.left + rawRect.left,
+                  right: iframeRect.left + Math.max(rawRect.right, rawRect.left + 8),
+                  top: iframeRect.top + rawRect.top,
+                  bottom: iframeRect.top + Math.max(rawRect.bottom, rawRect.top + 18),
+                }
+              : {
+                  left: rawRect.left,
+                  right: Math.max(rawRect.right, rawRect.left + 8),
+                  top: rawRect.top,
+                  bottom: Math.max(rawRect.bottom, rawRect.top + 18),
+                };
+            setMentionMenu((prev) => ({
+              query,
+              anchorBox,
+              activeIndex: prev && prev.query === query ? prev.activeIndex : 0,
+              textNode,
+              startOffset,
+              endOffset: caretOffset,
+            }));
+          };
+
+          editor.on('click', () => {
+            updateMentionTrigger();
           });
 
           const flushEmit = () => {
@@ -981,6 +1096,7 @@ export function RichTextEditor({
 
           editor.on('input', () => {
             scheduleEmit();
+            updateMentionTrigger();
             const now = performance.now();
             if (recentSpecial && now - recentSpecial.at < 250) {
               const specialKind = recentSpecial.kind;
@@ -994,6 +1110,34 @@ export function RichTextEditor({
           editor.on('change undo redo SetAttrib', scheduleEmit);
           editor.on('blur', flushEmit);
           editor.on('keydown', (e: KeyboardEvent) => {
+            const activeMention = mentionMenuRef.current;
+            const matches = mentionMatchesRef.current;
+            if (activeMention && matches.length > 0) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setMentionMenu((prev) =>
+                  prev ? {...prev, activeIndex: (prev.activeIndex + 1) % matches.length} : null
+                );
+                return;
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setMentionMenu((prev) =>
+                  prev
+                    ? {...prev, activeIndex: (prev.activeIndex - 1 + matches.length) % matches.length}
+                    : null
+                );
+                return;
+              }
+              if (e.key === 'Enter' || e.key === 'Tab') {
+                e.preventDefault();
+                const picked = matches[Math.min(activeMention.activeIndex, matches.length - 1)];
+                if (picked) {
+                  insertMentionTarget(picked, activeMention);
+                }
+                return;
+              }
+            }
             const mod = e.metaKey || e.ctrlKey;
             const key = e.key.toLowerCase();
             if (mod && e.shiftKey && (e.code === 'KeyF' || key === 'f')) {
@@ -1017,6 +1161,7 @@ export function RichTextEditor({
               hoveredAnchorRef.current = null;
               setHoverPreview(null);
               setLinkPopover(null);
+              setMentionMenu(null);
               onShortcutRef.current?.('escape');
             }
           });
@@ -1097,6 +1242,55 @@ export function RichTextEditor({
     }
   };
 
+  const insertMentionTarget = (
+    target: LoreLinkTarget,
+    menu: {textNode: Text; startOffset: number; endOffset: number}
+  ) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    setMentionMenu(null);
+    editor.focus();
+    const doc = editor.getDoc();
+    const sel = editor.selection;
+    const href = target.subId
+      ? `#lore:${target.type}:${target.id}:${target.subId}`
+      : `#lore:${target.type}:${target.id}`;
+    editor.undoManager.transact(() => {
+      try {
+        const rng = doc.createRange();
+        const maxLen = menu.textNode.textContent?.length ?? 0;
+        rng.setStart(menu.textNode, Math.min(menu.startOffset, maxLen));
+        rng.setEnd(menu.textNode, Math.min(menu.endOffset, maxLen));
+        rng.deleteContents();
+        const anchor = doc.createElement('a');
+        anchor.setAttribute('href', href);
+        anchor.setAttribute('data-lore-type', target.type);
+        anchor.setAttribute('data-lore-id', target.id);
+        if (target.subId) {
+          anchor.setAttribute('data-lore-sub-id', target.subId);
+        }
+        if (target.type === 'note') {
+          anchor.setAttribute('data-note-link', target.id);
+        }
+        anchor.setAttribute('class', `lore-link lore-link-${target.type}`);
+        anchor.setAttribute('title', `${LORE_TYPE_PREFIX[target.type]}: ${target.label}`);
+        anchor.textContent = target.label || 'Untitled';
+        rng.insertNode(anchor);
+        const space = doc.createTextNode('\u00A0');
+        anchor.parentNode?.insertBefore(space, anchor.nextSibling);
+        const afterRng = doc.createRange();
+        afterRng.setStartAfter(space);
+        afterRng.collapse(true);
+        sel.setRng(afterRng);
+      } catch {
+        // Fallback if text node was invalidated
+        actionsRef?.current?.insertLoreLink(target);
+      }
+    });
+    const clean = sanitizeHtml(editor.getContent());
+    onChangeRef.current(noteIdRef.current, clean);
+  };
+
   const handleUnlinkPopover = () => {
     const editor = editorRef.current;
     if (!editor || !linkPopover) return;
@@ -1166,7 +1360,7 @@ export function RichTextEditor({
                   }, 120);
                 }}
                 onMouseDown={(e) => e.preventDefault()}
-                className={`z-[120] w-[290px] overflow-hidden rounded-2xl border border-white/75 bg-white/96 p-3 text-left shadow-2xl backdrop-blur-2xl dark:border-white/20 dark:bg-zinc-900/96 ${animClass}`}
+                className={`z-[120] w-[290px] overflow-hidden rounded-2xl border border-white/75 bg-white/96 p-3 text-left shadow-2xl backdrop-blur-md dark:border-white/20 dark:bg-zinc-900/96 ${animClass}`}
               >
                 <div className="flex items-start gap-2.5">
                   {matched?.previewImageUrl ? (
@@ -1265,7 +1459,7 @@ export function RichTextEditor({
               maxWidth: 'calc(100vw - 24px)',
             }}
             onMouseDown={(e) => e.preventDefault()}
-            className={`z-[121] flex items-center gap-1 rounded-xl border border-white/70 bg-white/96 px-2 py-1 text-[11px] shadow-xl backdrop-blur-2xl dark:border-white/20 dark:bg-zinc-900/96 ${
+            className={`z-[121] flex items-center gap-1 rounded-xl border border-white/70 bg-white/96 px-2 py-1 text-[11px] shadow-xl backdrop-blur-md dark:border-white/20 dark:bg-zinc-900/96 ${
               popoverPos.ready
                 ? popoverPos.placeAbove
                   ? 'animate-lore-card-above'
@@ -1304,6 +1498,87 @@ export function RichTextEditor({
             >
               <X className="h-3 w-3" />
             </button>
+          </div>,
+          document.body
+        )}
+
+      {typeof document !== 'undefined' &&
+        mentionMenu &&
+        createPortal(
+          <div
+            ref={mentionCardRef}
+            style={{
+              position: 'fixed',
+              left: `${mentionPos.left}px`,
+              top: `${mentionPos.top}px`,
+              maxWidth: 'calc(100vw - 24px)',
+            }}
+            onMouseDown={(e) => e.preventDefault()}
+            className={`z-[122] w-[280px] overflow-hidden rounded-2xl border border-white/75 bg-white/96 p-1.5 text-left shadow-2xl backdrop-blur-md dark:border-white/20 dark:bg-zinc-900/96 ${
+              mentionPos.ready
+                ? mentionPos.placeAbove
+                  ? 'animate-lore-card-above'
+                  : 'animate-lore-card-below'
+                : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            <div className="flex items-center justify-between px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+              <span>Link lore {mentionMenu.query ? `· "@${mentionMenu.query}"` : ''}</span>
+              <span>↑↓ Enter</span>
+            </div>
+            {mentionMatches.length === 0 ? (
+              <div className="px-2.5 py-2.5 text-xs text-zinc-500 dark:text-zinc-400">
+                No match for “@{mentionMenu.query}”
+              </div>
+            ) : (
+              <div className="max-h-60 overflow-y-auto space-y-0.5">
+                {mentionMatches.map((item, idx) => {
+                  const active = idx === Math.min(mentionMenu.activeIndex, mentionMatches.length - 1);
+                  const badgeTone = LORE_BADGE_STYLE[item.type] ?? LORE_BADGE_STYLE.note;
+                  return (
+                    <button
+                      key={`${item.type}:${item.id}:${item.subId ?? ''}`}
+                      type="button"
+                      onMouseEnter={() =>
+                        setMentionMenu((prev) => (prev ? {...prev, activeIndex: idx} : null))
+                      }
+                      onClick={() => insertMentionTarget(item, mentionMenu)}
+                      className={`flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition ${
+                        active
+                          ? 'bg-[#007AFF]/12 text-zinc-900 dark:bg-[#5AC8FA]/18 dark:text-white'
+                          : 'text-zinc-700 hover:bg-zinc-900/[0.05] dark:text-zinc-200 dark:hover:bg-white/[0.07]'
+                      }`}
+                    >
+                      {item.previewImageUrl ? (
+                        <img
+                          src={item.previewImageUrl}
+                          alt=""
+                          className="h-6 w-6 shrink-0 rounded-lg object-cover"
+                        />
+                      ) : (
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{backgroundColor: item.previewColor || '#007AFF'}}
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-semibold">{item.label}</div>
+                        {item.previewSubtitle && (
+                          <div className="truncate text-[10px] text-zinc-500 dark:text-zinc-400">
+                            {item.previewSubtitle}
+                          </div>
+                        )}
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-md px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide ${badgeTone}`}
+                      >
+                        {LORE_TYPE_LABEL[item.type]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>,
           document.body
         )}

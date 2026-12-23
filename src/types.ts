@@ -362,7 +362,14 @@ export interface MarkovList {
   entries: string[];
 }
 
-export type WorldEntryKind = 'species' | 'material' | 'spell' | 'place';
+export type WorldEntryKind =
+  | 'species'
+  | 'material'
+  | 'spell'
+  | 'place'
+  | 'faction'
+  | 'item'
+  | 'culture';
 
 export interface WritingSession {
   id: string;

@@ -255,9 +255,9 @@ export function buildPersistPayload(state: CodexState): CodexState {
   };
 }
 
-export function persistLocalState(state: CodexState): boolean {
+export function persistLocalState(state: CodexState, prebuiltPayload?: CodexState): boolean {
   try {
-    const payload = buildPersistPayload(state);
+    const payload = prebuiltPayload ?? buildPersistPayload(state);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     return true;
   } catch (err) {

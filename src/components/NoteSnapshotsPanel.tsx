@@ -16,6 +16,88 @@ interface NoteSnapshotsPanelProps {
 
 type DiffOp = {kind: 'same' | 'add' | 'del'; value: string};
 
+type WordToken = {kind: 'same' | 'add' | 'del'; text: string};
+
+interface AlignedRow {
+  left?: string;
+  right?: string;
+  kind: 'same' | 'add' | 'del' | 'mod';
+  leftWords?: WordToken[];
+  rightWords?: WordToken[];
+}
+
+function diffWords(oldLine: string, newLine: string): {left: WordToken[]; right: WordToken[]} {
+  const splitTokens = (s: string) => s.match(/\S+|\s+/g) ?? [];
+  const a = splitTokens(oldLine);
+  const b = splitTokens(newLine);
+  if (a.length * b.length > 22000) {
+    return {
+      left: [{kind: 'del', text: oldLine}],
+      right: [{kind: 'add', text: newLine}],
+    };
+  }
+  const m = a.length;
+  const n = b.length;
+  const dp: number[][] = Array.from({length: m + 1}, () => new Array<number>(n + 1).fill(0));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const left: WordToken[] = [];
+  const right: WordToken[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      left.push({kind: 'same', text: a[i]});
+      right.push({kind: 'same', text: b[j]});
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      left.push({kind: 'del', text: a[i++]});
+    } else {
+      right.push({kind: 'add', text: b[j++]});
+    }
+  }
+  while (i < m) left.push({kind: 'del', text: a[i++]});
+  while (j < n) right.push({kind: 'add', text: b[j++]});
+  return {left, right};
+}
+
+function alignDiffRows(ops: DiffOp[]): AlignedRow[] {
+  const rows: AlignedRow[] = [];
+  let i = 0;
+  while (i < ops.length) {
+    if (ops[i].kind === 'same') {
+      rows.push({kind: 'same', left: ops[i].value, right: ops[i].value});
+      i++;
+      continue;
+    }
+    const dels: string[] = [];
+    const adds: string[] = [];
+    while (i < ops.length && ops[i].kind !== 'same') {
+      if (ops[i].kind === 'del') dels.push(ops[i].value);
+      else adds.push(ops[i].value);
+      i++;
+    }
+    const paired = Math.max(dels.length, adds.length);
+    for (let k = 0; k < paired; k++) {
+      const l = dels[k];
+      const r = adds[k];
+      if (l !== undefined && r !== undefined) {
+        const w = diffWords(l, r);
+        rows.push({kind: 'mod', left: l, right: r, leftWords: w.left, rightWords: w.right});
+      } else if (l !== undefined) {
+        rows.push({kind: 'del', left: l});
+      } else if (r !== undefined) {
+        rows.push({kind: 'add', right: r});
+      }
+    }
+  }
+  return rows;
+}
+
 function diffLines(oldText: string, newText: string): DiffOp[] {
   const toLines = (s: string) =>
     s
@@ -84,17 +166,27 @@ export function NoteSnapshotsPanel({
   const [label, setLabel] = useState('');
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [diffSnap, setDiffSnap] = useState<NoteSnapshot | null>(null);
+  const [compareTargetId, setCompareTargetId] = useState<string>('__current__');
 
   const ordered = [...snapshots].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
 
-  const diffOps = useMemo(() => {
-    if (!diffSnap) return [];
+  const compareSnap =
+    compareTargetId === '__current__'
+      ? null
+      : ordered.find((s) => s.id === compareTargetId) ?? null;
+
+  const rightContent = compareSnap ? compareSnap.content : currentContent;
+  const rightWords = compareSnap ? compareSnap.words : currentWords;
+  const rightLabel = compareSnap ? compareSnap.label : 'Current Draft';
+
+  const alignedRows = useMemo(() => {
+    if (!diffSnap) return [] as AlignedRow[];
     const oldText = stripHtml(diffSnap.content);
-    const newText = stripHtml(currentContent);
-    return diffLines(oldText, newText);
-  }, [diffSnap, currentContent]);
+    const newText = stripHtml(rightContent);
+    return alignDiffRows(diffLines(oldText, newText));
+  }, [diffSnap, rightContent]);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -208,9 +300,12 @@ export function NoteSnapshotsPanel({
                     <div className="mt-2 flex items-center justify-end gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setDiffSnap(snap)}
+                        onClick={() => {
+                          setCompareTargetId('__current__');
+                          setDiffSnap(snap);
+                        }}
                         className="glass-btn px-2 py-1 text-[10.5px] font-medium"
-                        title="Compare snapshot with current draft"
+                        title="Compare snapshot side-by-side"
                       >
                         <GitCompare className="h-3 w-3" />
                         Diff
@@ -240,20 +335,20 @@ export function NoteSnapshotsPanel({
         </div>
       </aside>
 
-      {/* Side-by-side Diff Modal */}
+      {/* Aligned Word-Level Side-by-Side Diff Modal */}
       {diffSnap && (
         <div
-          className="animate-glass-backdrop fixed inset-0 z-[75] flex items-center justify-center bg-black/48 p-4 backdrop-blur-md"
+          className="animate-glass-backdrop fixed inset-0 z-[75] flex items-center justify-center bg-black/48 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
-          aria-label="Compare snapshot with current draft"
+          aria-label="Compare snapshot side by side"
           onClick={() => setDiffSnap(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="animate-glass-modal flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-[26px] border border-white/60 bg-white/95 shadow-2xl backdrop-blur-2xl dark:border-white/18 dark:bg-zinc-900/95"
+            className="animate-glass-modal flex max-h-[86vh] w-full max-w-5xl flex-col overflow-hidden rounded-[26px] border border-white/60 bg-white/95 shadow-2xl dark:border-white/18 dark:bg-zinc-900/95"
           >
-            <div className="flex shrink-0 items-center justify-between border-b border-zinc-900/10 px-5 py-3.5 dark:border-white/10">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-900/10 px-5 py-3.5 dark:border-white/10">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <GitCompare className="h-4 w-4 text-[#007AFF] dark:text-[#5AC8FA]" />
@@ -265,13 +360,35 @@ export function NoteSnapshotsPanel({
                   </h3>
                 </div>
                 <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                  Snapshot: {diffSnap.words.toLocaleString()}w · Current draft:{' '}
-                  {currentWords.toLocaleString()}w (
-                  {currentWords - diffSnap.words >= 0 ? '+' : ''}
-                  {(currentWords - diffSnap.words).toLocaleString()}w)
+                  Left: {diffSnap.words.toLocaleString()}w · Right: {rightWords.toLocaleString()}w (
+                  {rightWords - diffSnap.words >= 0 ? '+' : ''}
+                  {(rightWords - diffSnap.words).toLocaleString()}w)
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {ordered.length > 1 && (
+                  <select
+                    value={compareTargetId}
+                    onChange={(e) => setCompareTargetId(e.target.value)}
+                    aria-label="Compare right side against"
+                    className="glass-input px-2.5 py-1.5 text-xs font-medium outline-none"
+                  >
+                    <option value="__current__" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                      vs. Current Draft ({currentWords.toLocaleString()}w)
+                    </option>
+                    {ordered
+                      .filter((s) => s.id !== diffSnap.id)
+                      .map((s) => (
+                        <option
+                          key={s.id}
+                          value={s.id}
+                          className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                        >
+                          vs. {s.label} ({s.words.toLocaleString()}w)
+                        </option>
+                      ))}
+                  </select>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -281,7 +398,7 @@ export function NoteSnapshotsPanel({
                   className="glass-btn px-3 py-1.5 text-xs font-medium"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  Restore this version
+                  Restore left
                 </button>
                 <button
                   type="button"
@@ -294,60 +411,87 @@ export function NoteSnapshotsPanel({
               </div>
             </div>
 
-            <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-zinc-900/10 overflow-y-auto md:grid-cols-2 md:divide-x md:divide-y-0 dark:divide-white/10">
-              {/* Left: Snapshot */}
-              <div className="flex flex-col">
-                <div className="sticky top-0 border-b border-zinc-900/10 bg-zinc-50/90 px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-500 backdrop-blur dark:border-white/10 dark:bg-zinc-950/70 dark:text-zinc-400">
-                  Saved Snapshot ({diffSnap.words.toLocaleString()}w)
-                </div>
-                <div className="space-y-1.5 p-4 font-serif text-[13px] leading-relaxed">
-                  {diffOps.length === 0 ? (
-                    <p className="text-xs italic text-zinc-400">No text in either version.</p>
-                  ) : (
-                    diffOps
-                      .filter((op) => op.kind !== 'add')
-                      .map((op, idx) => (
-                        <p
-                          key={`old-${idx}`}
-                          className={`rounded-lg px-2.5 py-1 ${
-                            op.kind === 'del'
-                              ? 'bg-rose-500/15 text-rose-900 line-through decoration-rose-500/70 dark:bg-rose-500/20 dark:text-rose-200'
-                              : 'text-zinc-700 dark:text-zinc-300'
-                          }`}
-                        >
-                          {op.value}
-                        </p>
-                      ))
-                  )}
-                </div>
+            <div className="grid shrink-0 grid-cols-2 border-b border-zinc-900/10 bg-zinc-50/90 text-[11px] font-semibold uppercase tracking-wide text-zinc-500 dark:border-white/10 dark:bg-zinc-950/70 dark:text-zinc-400">
+              <div className="border-r border-zinc-900/10 px-4 py-2 dark:border-white/10">
+                {diffSnap.label} ({diffSnap.words.toLocaleString()}w)
               </div>
+              <div className="px-4 py-2">
+                {rightLabel} ({rightWords.toLocaleString()}w)
+              </div>
+            </div>
 
-              {/* Right: Current Draft */}
-              <div className="flex flex-col">
-                <div className="sticky top-0 border-b border-zinc-900/10 bg-zinc-50/90 px-4 py-2 text-[11px] font-semibold uppercase tracking-wide text-zinc-500 backdrop-blur dark:border-white/10 dark:bg-zinc-950/70 dark:text-zinc-400">
-                  Current Draft ({currentWords.toLocaleString()}w)
+            <div className="min-h-0 flex-1 overflow-y-auto font-serif text-[13px] leading-relaxed">
+              {alignedRows.length === 0 ? (
+                <p className="py-10 text-center text-xs italic text-zinc-400">
+                  No text in either version.
+                </p>
+              ) : (
+                <div className="divide-y divide-zinc-900/[0.04] dark:divide-white/[0.05]">
+                  {alignedRows.map((row, idx) => (
+                    <div key={idx} className="grid grid-cols-2">
+                      <div
+                        className={`border-r border-zinc-900/10 px-4 py-1.5 dark:border-white/10 ${
+                          row.kind === 'del'
+                            ? 'bg-rose-500/14 text-rose-900 dark:bg-rose-500/18 dark:text-rose-200'
+                            : row.kind === 'mod'
+                              ? 'bg-amber-500/[0.06] text-zinc-800 dark:bg-amber-500/[0.08] dark:text-zinc-200'
+                              : row.kind === 'add'
+                                ? 'bg-zinc-900/[0.025] dark:bg-white/[0.02]'
+                                : 'text-zinc-700 dark:text-zinc-300'
+                        }`}
+                      >
+                        {row.leftWords ? (
+                          row.leftWords.map((tok, tIdx) => (
+                            <span
+                              key={tIdx}
+                              className={
+                                tok.kind === 'del'
+                                  ? 'rounded bg-rose-500/24 px-0.5 text-rose-950 line-through decoration-rose-500/80 dark:bg-rose-500/32 dark:text-rose-100'
+                                  : ''
+                              }
+                            >
+                              {tok.text}
+                            </span>
+                          ))
+                        ) : row.left !== undefined ? (
+                          <span className={row.kind === 'del' ? 'line-through decoration-rose-500/70' : ''}>
+                            {row.left}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      <div
+                        className={`px-4 py-1.5 ${
+                          row.kind === 'add'
+                            ? 'bg-emerald-500/14 text-emerald-950 dark:bg-emerald-500/18 dark:text-emerald-200'
+                            : row.kind === 'mod'
+                              ? 'bg-emerald-500/[0.06] text-zinc-800 dark:bg-emerald-500/[0.07] dark:text-zinc-200'
+                              : row.kind === 'del'
+                                ? 'bg-zinc-900/[0.025] dark:bg-white/[0.02]'
+                                : 'text-zinc-700 dark:text-zinc-300'
+                        }`}
+                      >
+                        {row.rightWords ? (
+                          row.rightWords.map((tok, tIdx) => (
+                            <span
+                              key={tIdx}
+                              className={
+                                tok.kind === 'add'
+                                  ? 'rounded bg-emerald-500/26 px-0.5 text-emerald-950 dark:bg-emerald-500/32 dark:text-emerald-100'
+                                  : ''
+                              }
+                            >
+                              {tok.text}
+                            </span>
+                          ))
+                        ) : row.right !== undefined ? (
+                          row.right
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
                 </div>
-                <div className="space-y-1.5 p-4 font-serif text-[13px] leading-relaxed">
-                  {diffOps.length === 0 ? (
-                    <p className="text-xs italic text-zinc-400">No text in either version.</p>
-                  ) : (
-                    diffOps
-                      .filter((op) => op.kind !== 'del')
-                      .map((op, idx) => (
-                        <p
-                          key={`new-${idx}`}
-                          className={`rounded-lg px-2.5 py-1 ${
-                            op.kind === 'add'
-                              ? 'bg-emerald-500/15 text-emerald-950 dark:bg-emerald-500/20 dark:text-emerald-200'
-                              : 'text-zinc-700 dark:text-zinc-300'
-                          }`}
-                        >
-                          {op.value}
-                        </p>
-                      ))
-                  )}
-                </div>
-              </div>
+              )}
             </div>
           </div>
         </div>

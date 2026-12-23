@@ -1,12 +1,33 @@
 import {useMemo, useState} from 'react';
-import {BookOpen, FileText, Gauge, Search, X} from 'lucide-react';
+import {
+  AlertTriangle,
+  BookOpen,
+  CheckCircle2,
+  Compass,
+  FileText,
+  Gauge,
+  Info,
+  Search,
+  ShieldAlert,
+  Users,
+  Clock,
+  X,
+} from 'lucide-react';
+import type {CharacterProfile, StoryMap, Timeline} from '../types.ts';
+import {runContinuityChecks} from '../utils/continuity.ts';
 import {stripHtml, type FlatNoteRef} from '../utils/storage.ts';
 
 interface DiagnosticsModalProps {
   open: boolean;
   notes: FlatNoteRef[];
   activeFileId: string | null;
+  characters?: CharacterProfile[];
+  timelines?: Timeline[];
+  maps?: StoryMap[];
   onOpenNote: (fileId: string) => void;
+  onOpenCharacter?: (charId: string) => void;
+  onOpenTimeline?: (timelineId: string) => void;
+  onOpenMap?: (mapId: string) => void;
   onFindWordInEditor: (word: string, noteId: string | null) => void;
   onClose: () => void;
 }
@@ -289,12 +310,26 @@ export function DiagnosticsModal({
   open,
   notes,
   activeFileId,
+  characters = [],
+  timelines = [],
+  maps = [],
   onOpenNote,
+  onOpenCharacter,
+  onOpenTimeline,
+  onOpenMap,
   onFindWordInEditor,
   onClose,
 }: DiagnosticsModalProps) {
+  const [activeTab, setActiveTab] = useState<'readability' | 'continuity'>('readability');
   const [scope, setScope] = useState<'chapter' | 'book'>('chapter');
   const [selectedNoteId, setSelectedNoteId] = useState<string>(activeFileId ?? notes[0]?.id ?? '');
+
+  const continuityIssues = useMemo(
+    () => (open ? runContinuityChecks({characters, timelines, maps}) : []),
+    [open, characters, timelines, maps]
+  );
+  const errorCount = continuityIssues.filter((i) => i.severity === 'error').length;
+  const warnCount = continuityIssues.filter((i) => i.severity === 'warning').length;
 
   const effectiveNoteId = notes.some((n) => n.id === selectedNoteId)
     ? selectedNoteId
@@ -303,12 +338,13 @@ export function DiagnosticsModal({
       : notes[0]?.id ?? '';
 
   const perChapter = useMemo(() => {
+    if (!open || activeTab !== 'readability') return [];
     return notes.map((ref) => {
       const counts = collectRawCounts(ref.node.content || '');
       const stats = finalizeStats(counts);
       return {ref, counts, stats};
     });
-  }, [notes]);
+  }, [open, activeTab, notes]);
 
   const activeChapter = useMemo(
     () => perChapter.find((c) => c.ref.id === effectiveNoteId) ?? null,
@@ -390,45 +426,91 @@ export function DiagnosticsModal({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-900/10 px-5 py-4 dark:border-white/10">
           <div className="flex items-center gap-2.5">
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#007AFF]/14 text-[#0058B8] dark:bg-[#5AC8FA]/15 dark:text-[#5AC8FA]">
-              <Gauge className="h-4 w-4" />
+              {activeTab === 'continuity' ? (
+                <ShieldAlert className="h-4 w-4" />
+              ) : (
+                <Gauge className="h-4 w-4" />
+              )}
             </span>
             <div>
               <h2 className="text-sm font-bold text-zinc-900 dark:text-zinc-50">
-                Readability Analyzer
+                {activeTab === 'continuity' ? 'Continuity Checker' : 'Readability Analyzer'}
               </h2>
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Flesch Reading Ease, Flesch–Kincaid Grade Level, pacing &amp; repeated words
+                {activeTab === 'continuity'
+                  ? 'Lifespan paradoxes, travel speeds, bilocation & broken cross-links'
+                  : 'Flesch Reading Ease, Flesch–Kincaid Grade Level, pacing & repeated words'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="flex rounded-xl bg-zinc-900/[0.06] p-0.5 text-xs dark:bg-white/[0.08]">
               <button
                 type="button"
-                onClick={() => setScope('chapter')}
-                className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 font-medium transition ${
-                  scope === 'chapter'
+                onClick={() => setActiveTab('readability')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition ${
+                  activeTab === 'readability'
                     ? 'bg-white text-zinc-900 shadow-sm dark:bg-white/20 dark:text-white'
                     : 'text-zinc-600 dark:text-zinc-300'
                 }`}
               >
-                <FileText className="h-3 w-3" />
-                This Chapter
+                <Gauge className="h-3 w-3" />
+                Readability
               </button>
               <button
                 type="button"
-                onClick={() => setScope('book')}
-                className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 font-medium transition ${
-                  scope === 'book'
+                onClick={() => setActiveTab('continuity')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition ${
+                  activeTab === 'continuity'
                     ? 'bg-white text-zinc-900 shadow-sm dark:bg-white/20 dark:text-white'
                     : 'text-zinc-600 dark:text-zinc-300'
                 }`}
               >
-                <BookOpen className="h-3 w-3" />
-                Whole Book
+                <ShieldAlert className="h-3 w-3" />
+                Continuity
+                {(errorCount > 0 || warnCount > 0) && (
+                  <span
+                    className={`ml-0.5 rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums ${
+                      errorCount > 0
+                        ? 'bg-rose-500/20 text-rose-700 dark:text-rose-200'
+                        : 'bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                    }`}
+                  >
+                    {errorCount + warnCount}
+                  </span>
+                )}
               </button>
             </div>
+
+            {activeTab === 'readability' && (
+              <div className="flex rounded-xl bg-zinc-900/[0.06] p-0.5 text-xs dark:bg-white/[0.08]">
+                <button
+                  type="button"
+                  onClick={() => setScope('chapter')}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition ${
+                    scope === 'chapter'
+                      ? 'bg-white text-zinc-900 shadow-sm dark:bg-white/20 dark:text-white'
+                      : 'text-zinc-600 dark:text-zinc-300'
+                  }`}
+                >
+                  <FileText className="h-3 w-3" />
+                  Chapter
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScope('book')}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition ${
+                    scope === 'book'
+                      ? 'bg-white text-zinc-900 shadow-sm dark:bg-white/20 dark:text-white'
+                      : 'text-zinc-600 dark:text-zinc-300'
+                  }`}
+                >
+                  <BookOpen className="h-3 w-3" />
+                  Book
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -442,10 +524,97 @@ export function DiagnosticsModal({
 
         {/* Body */}
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
-          {scope === 'chapter' && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-2 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
-                Chapter:
+          {activeTab === 'continuity' ? (
+            <div className="space-y-3">
+              {continuityIssues.length === 0 ? (
+                <div className="animate-fade-slide-up py-12 text-center">
+                  <CheckCircle2 className="mx-auto h-8 w-8 text-emerald-500" />
+                  <p className="mt-2.5 text-sm font-semibold text-zinc-800 dark:text-zinc-100">
+                    All clear — no continuity issues detected
+                  </p>
+                  <p className="mx-auto mt-1 max-w-sm text-xs text-zinc-500 dark:text-zinc-400">
+                    Checked {characters.length} characters, {timelines.length} timelines, and {maps.length} maps. Add birth/death years and map scale widths for even deeper checks.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
+                    <span className="rounded-full bg-rose-500/12 px-2.5 py-0.5 font-semibold text-rose-700 dark:text-rose-300">
+                      {errorCount} paradox{errorCount === 1 ? '' : 'es'}
+                    </span>
+                    <span className="rounded-full bg-amber-500/14 px-2.5 py-0.5 font-semibold text-amber-800 dark:text-amber-300">
+                      {warnCount} warning{warnCount === 1 ? '' : 's'}
+                    </span>
+                    <span className="rounded-full bg-zinc-900/[0.06] px-2.5 py-0.5 font-medium text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300">
+                      {continuityIssues.length - errorCount - warnCount} tip
+                      {continuityIssues.length - errorCount - warnCount === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <div className="space-y-2">
+                    {continuityIssues.map((issue, idx) => (
+                      <div
+                        key={issue.id}
+                        style={{animationDelay: `${Math.min(idx, 12) * 24}ms`}}
+                        className="animate-card-in perf-card flex flex-wrap items-start justify-between gap-2.5 rounded-2xl border border-zinc-900/10 bg-white/80 p-3.5 dark:border-white/10 dark:bg-zinc-800/55"
+                      >
+                        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                          <span
+                            className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${
+                              issue.severity === 'error'
+                                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                                : issue.severity === 'warning'
+                                  ? 'bg-amber-500/16 text-amber-700 dark:text-amber-300'
+                                  : 'bg-sky-500/14 text-sky-700 dark:text-sky-300'
+                            }`}
+                          >
+                            {issue.severity === 'error' ? (
+                              <ShieldAlert className="h-3.5 w-3.5" />
+                            ) : issue.severity === 'warning' ? (
+                              <AlertTriangle className="h-3.5 w-3.5" />
+                            ) : (
+                              <Info className="h-3.5 w-3.5" />
+                            )}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-50">
+                              {issue.title}
+                            </div>
+                            <p className="mt-0.5 text-[11.5px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                              {issue.detail}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (issue.targetType === 'character') onOpenCharacter?.(issue.targetId);
+                            else if (issue.targetType === 'timeline') onOpenTimeline?.(issue.targetId);
+                            else if (issue.targetType === 'map') onOpenMap?.(issue.targetId);
+                            onClose();
+                          }}
+                          className="glass-btn shrink-0 px-2.5 py-1 text-[11px] font-medium"
+                        >
+                          {issue.targetType === 'character' ? (
+                            <Users className="h-3 w-3" />
+                          ) : issue.targetType === 'timeline' ? (
+                            <Clock className="h-3 w-3" />
+                          ) : (
+                            <Compass className="h-3 w-3" />
+                          )}
+                          Open {issue.targetType}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <>
+              {scope === 'chapter' && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+                    Chapter:
                 <select
                   value={effectiveNoteId}
                   onChange={(e) => setSelectedNoteId(e.target.value)}
@@ -777,6 +946,8 @@ export function DiagnosticsModal({
             <p className="py-10 text-center text-sm text-zinc-500">
               Add a chapter note to analyze readability and pacing.
             </p>
+          )}
+            </>
           )}
         </div>
       </div>

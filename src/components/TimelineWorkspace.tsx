@@ -1737,7 +1737,7 @@ export function TimelineWorkspace({
       {dragState && draggedEvent && (
         <div
           aria-hidden="true"
-          className="pointer-events-none fixed left-0 top-0 z-50 rounded-2xl border border-[#007AFF]/50 bg-white/92 px-4 py-3.5 shadow-[0_24px_56px_-16px_rgba(15,23,42,0.42)] backdrop-blur-2xl dark:border-[#5AC8FA]/55 dark:bg-zinc-900/92 dark:shadow-[0_24px_56px_-16px_rgba(0,0,0,0.8)]"
+          className="pointer-events-none fixed left-0 top-0 z-50 rounded-2xl border border-[#007AFF]/50 bg-white/94 px-4 py-3.5 shadow-[0_24px_56px_-16px_rgba(15,23,42,0.42)] backdrop-blur-md dark:border-[#5AC8FA]/55 dark:bg-zinc-900/94 dark:shadow-[0_24px_56px_-16px_rgba(0,0,0,0.8)]"
           style={{
             width: dragState.width,
             transform: `translate3d(${dragState.pointerX - dragState.offsetX}px, ${

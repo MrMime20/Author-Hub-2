@@ -655,7 +655,7 @@ export function FileTree({
       {depth === 0 && dragState && (
         <div
           aria-hidden="true"
-          className="pointer-events-none fixed left-0 top-0 z-50 flex items-center gap-2 rounded-xl border border-[#007AFF]/50 bg-white/94 px-3 py-1.5 text-[13px] font-medium text-zinc-900 shadow-[0_22px_48px_-14px_rgba(15,23,42,0.45)] backdrop-blur-2xl will-change-transform dark:border-[#5AC8FA]/55 dark:bg-zinc-900/94 dark:text-zinc-50"
+          className="pointer-events-none fixed left-0 top-0 z-50 flex items-center gap-2 rounded-xl border border-[#007AFF]/50 bg-white/95 px-3 py-1.5 text-[13px] font-medium text-zinc-900 shadow-[0_22px_48px_-14px_rgba(15,23,42,0.45)] backdrop-blur-md will-change-transform dark:border-[#5AC8FA]/55 dark:bg-zinc-900/95 dark:text-zinc-50"
           style={{
             width: dragState.previewWidth,
             transform: `translate3d(${dragState.pointerX - dragState.offsetX}px, ${

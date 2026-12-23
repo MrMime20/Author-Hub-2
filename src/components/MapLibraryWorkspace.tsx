@@ -99,12 +99,25 @@ const EVENT_KINDS: {
   {label: 'Custom', color: '#c74b7b', icon: 'star', emoji: '⭐'},
 ];
 
-const TRAVEL_PACES: {id: string; label: string; miPerDay: number}[] = [
-  {id: 'walk', label: 'Walk (20 mi/d)', miPerDay: 20},
-  {id: 'horse', label: 'Horse (40 mi/d)', miPerDay: 40},
-  {id: 'ship', label: 'Ship (120 mi/d)', miPerDay: 120},
-  {id: 'flight', label: 'Flight (300 mi/d)', miPerDay: 300},
+const TRAVEL_PACES: {id: string; label: string; shortLabel: string; miPerDay: number}[] = [
+  {id: 'wagon', label: 'Wagon / Caravan (15 mi/d)', shortLabel: 'Wagon', miPerDay: 15},
+  {id: 'walk', label: 'Walk (20 mi/d)', shortLabel: 'Walk', miPerDay: 20},
+  {id: 'march', label: 'Forced March (32 mi/d)', shortLabel: 'March', miPerDay: 32},
+  {id: 'horse', label: 'Horse (40 mi/d)', shortLabel: 'Horse', miPerDay: 40},
+  {id: 'ship', label: 'Ship (120 mi/d)', shortLabel: 'Ship', miPerDay: 120},
+  {id: 'flight', label: 'Flight (300 mi/d)', shortLabel: 'Flight', miPerDay: 300},
 ];
+
+function formatTravelEta(days: number): string {
+  if (!Number.isFinite(days) || days <= 0) return '0 hrs';
+  if (days < 1) {
+    const hrs = Math.max(0.5, days * 12);
+    return `${hrs < 10 ? hrs.toFixed(1) : Math.round(hrs)} hrs`;
+  }
+  if (days < 14) return `${days < 3 ? days.toFixed(1) : Math.round(days)} days`;
+  if (days < 60) return `${(days / 7).toFixed(1)} wks`;
+  return `${(days / 30.4).toFixed(1)} mos`;
+}
 
 const LOCATION_KINDS = ['City', 'Fortress', 'Harbor', 'Ruins', 'Camp', 'Landmark', 'Custom'];
 const COLOR_SWATCHES = [
@@ -2801,16 +2814,16 @@ export function MapLibraryWorkspace({
             const dy = ((rulerPoints[i].y - rulerPoints[i - 1].y) / 100) * (scaleW / Math.max(0.25, mapAspect));
             totalDist += Math.hypot(dx, dy);
           }
-          const pace = TRAVEL_PACES.find((p) => p.id === travelPaceId) ?? TRAVEL_PACES[0];
+          const pace = TRAVEL_PACES.find((p) => p.id === travelPaceId) ?? TRAVEL_PACES[1];
           const distInMiles = unit === 'km' ? totalDist * 0.621371 : totalDist;
           const days = distInMiles / pace.miPerDay;
-          const etaLabel =
-            days >= 1
-              ? `${days.toFixed(1)} days`
-              : `${Math.max(0.1, days * 12).toFixed(1)} hrs`;
+          const etaLabel = formatTravelEta(days);
+          const walkEta = formatTravelEta(distInMiles / 20);
+          const horseEta = formatTravelEta(distInMiles / 40);
+          const shipEta = formatTravelEta(distInMiles / 120);
           return (
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-700 dark:text-zinc-200">
-              <span className="font-medium">Click points to measure:</span>
+              <span className="font-medium">Measure:</span>
               <label className="flex items-center gap-1">
                 <span className="text-[11px] text-zinc-500">Map width</span>
                 <input
@@ -2843,9 +2856,34 @@ export function MapLibraryWorkspace({
                   </option>
                 ))}
               </select>
+              {activeMap.locations.length >= 2 && (
+                <select
+                  value=""
+                  aria-label="Add pin to ruler"
+                  onChange={(e) => {
+                    const loc = activeMap.locations.find((l) => l.id === e.target.value);
+                    if (loc) setRulerPoints((prev) => [...prev, {x: loc.x, y: loc.y}]);
+                  }}
+                  className="glass-input cursor-pointer px-2 py-0.5 text-xs outline-none"
+                >
+                  <option value="" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                    + Snap to pin...
+                  </option>
+                  {activeMap.locations.map((loc) => (
+                    <option key={loc.id} value={loc.id} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                      {loc.name}
+                    </option>
+                  ))}
+                </select>
+              )}
               {rulerPoints.length >= 2 && (
-                <span className="rounded-full bg-[#007AFF]/12 px-2.5 py-0.5 font-semibold tabular-nums text-[#0058B8] dark:bg-[#5AC8FA]/18 dark:text-[#7DD3FC]">
-                  {Math.round(totalDist).toLocaleString()} {unit} · ~{etaLabel}
+                <span className="inline-flex flex-wrap items-center gap-1.5 rounded-full bg-[#007AFF]/12 px-2.5 py-0.5 font-semibold tabular-nums text-[#0058B8] dark:bg-[#5AC8FA]/18 dark:text-[#7DD3FC]">
+                  <span>
+                    {Math.round(totalDist).toLocaleString()} {unit} · ~{etaLabel}
+                  </span>
+                  <span className="hidden text-[10.5px] font-normal opacity-80 sm:inline">
+                    (Walk {walkEta} · Horse {horseEta} · Ship {shipEta})
+                  </span>
                 </span>
               )}
               {rulerPoints.length > 0 && (
@@ -4943,6 +4981,72 @@ export function MapLibraryWorkspace({
                   />
                 ))}
               </div>
+
+              {/* Live Distance & Travel Estimate */}
+              {selectedPath.points.length >= 2 && (() => {
+                const scaleW = activeMap.scaleWidth ?? 1000;
+                const unit = activeMap.scaleUnit ?? 'mi';
+                const aspect = Math.max(0.25, mapAspect);
+                let totalDist = 0;
+                for (let i = 1; i < selectedPath.points.length; i++) {
+                  const dx = ((selectedPath.points[i].x - selectedPath.points[i - 1].x) / 100) * scaleW;
+                  const dy = ((selectedPath.points[i].y - selectedPath.points[i - 1].y) / 100) * (scaleW / aspect);
+                  totalDist += Math.hypot(dx, dy);
+                }
+                const distMi = unit === 'km' ? totalDist * 0.621371 : totalDist;
+                const firstPt = selectedPath.points[0];
+                const lastPt = selectedPath.points[selectedPath.points.length - 1];
+                const hasSpan = firstPt.year !== undefined && lastPt.year !== undefined;
+                const spanDays = hasSpan
+                  ? (lastPt.year! + (lastPt.yearOffset ?? 0) - (firstPt.year! + (firstPt.yearOffset ?? 0))) * 365.25
+                  : null;
+                const avgSpeed = spanDays && spanDays > 0.01 ? totalDist / spanDays : null;
+                const isFast = avgSpeed !== null && avgSpeed > (unit === 'km' ? 195 : 120);
+                return (
+                  <div className="space-y-1.5 rounded-xl border border-zinc-900/10 bg-zinc-900/[0.03] p-2.5 text-[11px] dark:border-white/10 dark:bg-white/[0.04]">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-zinc-700 dark:text-zinc-200">
+                        Distance &amp; Travel
+                      </span>
+                      <span className="font-bold tabular-nums text-[#0058B8] dark:text-[#5AC8FA]">
+                        {Math.round(totalDist).toLocaleString()} {unit}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1 text-center text-[10px]">
+                      <div className="rounded-lg bg-white/70 px-1 py-1 dark:bg-white/[0.06]">
+                        <div className="text-zinc-500">Walk</div>
+                        <div className="font-semibold tabular-nums text-zinc-800 dark:text-zinc-100">
+                          {formatTravelEta(distMi / 20)}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-white/70 px-1 py-1 dark:bg-white/[0.06]">
+                        <div className="text-zinc-500">Horse</div>
+                        <div className="font-semibold tabular-nums text-zinc-800 dark:text-zinc-100">
+                          {formatTravelEta(distMi / 40)}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-white/70 px-1 py-1 dark:bg-white/[0.06]">
+                        <div className="text-zinc-500">Ship</div>
+                        <div className="font-semibold tabular-nums text-zinc-800 dark:text-zinc-100">
+                          {formatTravelEta(distMi / 120)}
+                        </div>
+                      </div>
+                    </div>
+                    {avgSpeed !== null && (
+                      <div
+                        className={`text-[10.5px] tabular-nums ${
+                          isFast
+                            ? 'font-medium text-amber-700 dark:text-amber-300'
+                            : 'text-zinc-500 dark:text-zinc-400'
+                        }`}
+                      >
+                        Implied pace: ~{Math.round(avgSpeed).toLocaleString()} {unit}/day
+                        {isFast ? ' (faster than ship!)' : ''}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Linked Branch / Rejoin Status Badges */}
               {(selectedPath.parentPathId || selectedPath.rejoinPathId) && (

@@ -1,4 +1,5 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {ExternalLink, Unlink, X} from 'lucide-react';
 import tinymce, {type Editor as TinyMCEEditor} from 'tinymce';
 
@@ -194,24 +195,64 @@ const LORE_TYPE_PREFIX: Record<LoreLinkType, string> = {
   mindmap: 'Open mind map',
 };
 
+interface AnchorBox {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
 interface ActiveLinkPopover {
   type: LoreLinkType;
   id: string;
   subId?: string;
   label: string;
-  x: number;
-  y: number;
+  anchorBox: AnchorBox;
   anchorEl: HTMLAnchorElement;
 }
 
 interface HoverPreviewState {
+  key: string;
   type: LoreLinkType;
   id: string;
   subId?: string;
   fallbackLabel: string;
-  x: number;
-  y: number;
+  anchorBox: AnchorBox;
+}
+
+interface OverlayPos {
+  left: number;
+  top: number;
   placeAbove: boolean;
+  ready: boolean;
+}
+
+const VIEWPORT_MARGIN = 12;
+const ANCHOR_GAP = 8;
+
+function computeOverlayPosition(
+  anchorBox: AnchorBox,
+  cardWidth: number,
+  cardHeight: number
+): OverlayPos {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const centerX = (anchorBox.left + anchorBox.right) / 2;
+  const minLeft = VIEWPORT_MARGIN;
+  const maxLeft = Math.max(VIEWPORT_MARGIN, vw - cardWidth - VIEWPORT_MARGIN);
+  const left = Math.round(Math.max(minLeft, Math.min(maxLeft, centerX - cardWidth / 2)));
+
+  const spaceBelow = vh - anchorBox.bottom - ANCHOR_GAP - VIEWPORT_MARGIN;
+  const spaceAbove = anchorBox.top - ANCHOR_GAP - VIEWPORT_MARGIN;
+  const placeAbove = spaceBelow < cardHeight && spaceAbove >= spaceBelow;
+
+  const rawTop = placeAbove
+    ? anchorBox.top - cardHeight - ANCHOR_GAP
+    : anchorBox.bottom + ANCHOR_GAP;
+  const maxTop = Math.max(VIEWPORT_MARGIN, vh - cardHeight - VIEWPORT_MARGIN);
+  const top = Math.round(Math.max(VIEWPORT_MARGIN, Math.min(maxTop, rawTop)));
+
+  return {left, top, placeAbove, ready: true};
 }
 
 const LORE_BADGE_STYLE: Record<LoreLinkType, string> = {
@@ -278,10 +319,36 @@ export function RichTextEditor({
   const onShortcutRef = useRef(onShortcut);
   const [linkPopover, setLinkPopover] = useState<ActiveLinkPopover | null>(null);
   const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
+  const [hoverPos, setHoverPos] = useState<OverlayPos>({left: -9999, top: -9999, placeAbove: false, ready: false});
+  const [popoverPos, setPopoverPos] = useState<OverlayPos>({left: -9999, top: -9999, placeAbove: false, ready: false});
+  const hoverCardRef = useRef<HTMLDivElement>(null);
+  const popoverCardRef = useRef<HTMLDivElement>(null);
   const hoverShowTimerRef = useRef<number | null>(null);
   const hoverHideTimerRef = useRef<number | null>(null);
   const hoveredAnchorRef = useRef<HTMLAnchorElement | null>(null);
   const loreTargetMapRef = useRef<Map<string, LoreLinkTarget>>(new Map());
+
+  useLayoutEffect(() => {
+    if (!hoverPreview) {
+      setHoverPos((p) => (p.ready ? {...p, ready: false} : p));
+      return;
+    }
+    const el = hoverCardRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setHoverPos(computeOverlayPosition(hoverPreview.anchorBox, rect.width || 290, rect.height || 160));
+  }, [hoverPreview]);
+
+  useLayoutEffect(() => {
+    if (!linkPopover) {
+      setPopoverPos((p) => (p.ready ? {...p, ready: false} : p));
+      return;
+    }
+    const el = popoverCardRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setPopoverPos(computeOverlayPosition(linkPopover.anchorBox, rect.width || 240, rect.height || 40));
+  }, [linkPopover]);
 
   const clearHoverTimers = () => {
     if (hoverShowTimerRef.current !== null) {
@@ -763,13 +830,16 @@ export function RichTextEditor({
                 const iframe = editor.getContentAreaContainer()?.querySelector('iframe');
                 const iframeRect = iframe?.getBoundingClientRect();
                 const anchorRect = loreAnchor.getBoundingClientRect();
-                const x = (iframeRect?.left ?? 0) + anchorRect.left + anchorRect.width / 2;
-                const y = (iframeRect?.top ?? 0) + anchorRect.bottom + 8;
+                const anchorBox: AnchorBox = {
+                  left: (iframeRect?.left ?? 0) + anchorRect.left,
+                  right: (iframeRect?.left ?? 0) + anchorRect.right,
+                  top: (iframeRect?.top ?? 0) + anchorRect.top,
+                  bottom: (iframeRect?.top ?? 0) + anchorRect.bottom,
+                };
                 setLinkPopover({
                   ...parsed,
                   label: loreAnchor.textContent?.trim() || loreAnchor.getAttribute('title') || 'Link',
-                  x: Math.max(120, Math.min(window.innerWidth - 140, x)),
-                  y: Math.max(60, Math.min(window.innerHeight - 60, y)),
+                  anchorBox,
                   anchorEl: loreAnchor,
                 });
                 return;
@@ -807,17 +877,18 @@ export function RichTextEditor({
               const iframe = editor.getContentAreaContainer()?.querySelector('iframe');
               const iframeRect = iframe?.getBoundingClientRect();
               const anchorRect = loreAnchor.getBoundingClientRect();
-              const rawX = (iframeRect?.left ?? 0) + anchorRect.left + anchorRect.width / 2;
-              const bottomY = (iframeRect?.top ?? 0) + anchorRect.bottom + 8;
-              const topY = (iframeRect?.top ?? 0) + anchorRect.top - 8;
-              const placeAbove = bottomY + 180 > window.innerHeight && topY > 180;
+              const anchorBox: AnchorBox = {
+                left: (iframeRect?.left ?? 0) + anchorRect.left,
+                right: (iframeRect?.left ?? 0) + anchorRect.right,
+                top: (iframeRect?.top ?? 0) + anchorRect.top,
+                bottom: (iframeRect?.top ?? 0) + anchorRect.bottom,
+              };
               setHoverPreview({
+                key: `${parsed.type}:${parsed.id}:${parsed.subId ?? ''}:${Math.round(anchorBox.left)}:${Math.round(anchorBox.top)}`,
                 ...parsed,
                 fallbackLabel:
                   loreAnchor.textContent?.trim() || loreAnchor.getAttribute('title') || 'Link',
-                x: Math.max(156, Math.min(window.innerWidth - 156, rawX)),
-                y: placeAbove ? topY : bottomY,
-                placeAbove,
+                anchorBox,
               });
             }, 220);
           });
@@ -1010,163 +1081,184 @@ export function RichTextEditor({
         className={sizeMode === 'fit' ? 'h-full w-full' : 'min-h-full w-full'}
       />
 
-      {hoverPreview && !linkPopover && (() => {
-        const key = `${hoverPreview.type}:${hoverPreview.id}:${hoverPreview.subId ?? ''}`;
-        const matched = loreTargetMapRef.current.get(key);
-        const label = matched?.label || hoverPreview.fallbackLabel;
-        const badgeTone = LORE_BADGE_STYLE[hoverPreview.type] ?? LORE_BADGE_STYLE.note;
-        return (
-          <div
-            style={{
-              position: 'fixed',
-              left: `${hoverPreview.x}px`,
-              top: `${hoverPreview.y}px`,
-              transform: hoverPreview.placeAbove
-                ? 'translate(-50%, -100%)'
-                : 'translateX(-50%)',
-            }}
-            onMouseEnter={() => {
-              if (hoverHideTimerRef.current !== null) {
-                window.clearTimeout(hoverHideTimerRef.current);
-                hoverHideTimerRef.current = null;
-              }
-            }}
-            onMouseLeave={() => {
-              hoverHideTimerRef.current = window.setTimeout(() => {
-                hoverHideTimerRef.current = null;
-                setHoverPreview(null);
-              }, 120);
-            }}
-            onMouseDown={(e) => e.preventDefault()}
-            className="z-[64] w-[290px] overflow-hidden rounded-2xl border border-white/75 bg-white/95 p-3 text-left shadow-2xl backdrop-blur-2xl dark:border-white/20 dark:bg-zinc-900/95"
-          >
-            <div className="flex items-start gap-2.5">
-              {matched?.previewImageUrl ? (
-                <img
-                  src={matched.previewImageUrl}
-                  alt=""
-                  className="h-10 w-10 shrink-0 rounded-xl border border-zinc-900/10 object-cover dark:border-white/15"
-                />
-              ) : matched?.previewColor ? (
-                <span
-                  aria-hidden="true"
-                  className="mt-1 h-3 w-3 shrink-0 rounded-full ring-2 ring-white/80 dark:ring-zinc-900"
-                  style={{backgroundColor: matched.previewColor}}
-                />
-              ) : null}
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide ${badgeTone}`}
-                  >
-                    {LORE_TYPE_LABEL[hoverPreview.type] ?? 'Link'}
+      {typeof document !== 'undefined' &&
+        hoverPreview &&
+        !linkPopover &&
+        createPortal(
+          (() => {
+            const key = `${hoverPreview.type}:${hoverPreview.id}:${hoverPreview.subId ?? ''}`;
+            const matched = loreTargetMapRef.current.get(key);
+            const label = matched?.label || hoverPreview.fallbackLabel;
+            const badgeTone = LORE_BADGE_STYLE[hoverPreview.type] ?? LORE_BADGE_STYLE.note;
+            const animClass = hoverPos.ready
+              ? hoverPos.placeAbove
+                ? 'animate-lore-card-above'
+                : 'animate-lore-card-below'
+              : 'opacity-0 pointer-events-none';
+            return (
+              <div
+                key={hoverPreview.key}
+                ref={hoverCardRef}
+                style={{
+                  position: 'fixed',
+                  left: `${hoverPos.left}px`,
+                  top: `${hoverPos.top}px`,
+                  maxWidth: 'calc(100vw - 24px)',
+                }}
+                onMouseEnter={() => {
+                  if (hoverHideTimerRef.current !== null) {
+                    window.clearTimeout(hoverHideTimerRef.current);
+                    hoverHideTimerRef.current = null;
+                  }
+                }}
+                onMouseLeave={() => {
+                  hoverHideTimerRef.current = window.setTimeout(() => {
+                    hoverHideTimerRef.current = null;
+                    setHoverPreview(null);
+                  }, 120);
+                }}
+                onMouseDown={(e) => e.preventDefault()}
+                className={`z-[120] w-[290px] overflow-hidden rounded-2xl border border-white/75 bg-white/96 p-3 text-left shadow-2xl backdrop-blur-2xl dark:border-white/20 dark:bg-zinc-900/96 ${animClass}`}
+              >
+                <div className="flex items-start gap-2.5">
+                  {matched?.previewImageUrl ? (
+                    <img
+                      src={matched.previewImageUrl}
+                      alt=""
+                      className="h-10 w-10 shrink-0 rounded-xl border border-zinc-900/10 object-cover dark:border-white/15"
+                    />
+                  ) : matched?.previewColor ? (
+                    <span
+                      aria-hidden="true"
+                      className="mt-1 h-3 w-3 shrink-0 rounded-full ring-2 ring-white/80 dark:ring-zinc-900"
+                      style={{backgroundColor: matched.previewColor}}
+                    />
+                  ) : null}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide ${badgeTone}`}
+                      >
+                        {LORE_TYPE_LABEL[hoverPreview.type] ?? 'Link'}
+                      </span>
+                      {matched?.previewMeta && (
+                        <span className="truncate text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
+                          {matched.previewMeta}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 truncate text-[13px] font-bold text-zinc-900 dark:text-zinc-50">
+                      {label}
+                    </div>
+                    {matched?.previewSubtitle && (
+                      <div className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {matched.previewSubtitle}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {matched ? (
+                  matched.previewSummary && (
+                    <p className="mt-2 line-clamp-3 text-[11.5px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                      {matched.previewSummary}
+                    </p>
+                  )
+                ) : (
+                  <p className="mt-2 text-[11px] italic text-zinc-500 dark:text-zinc-400">
+                    This linked item was not found in the current book.
+                  </p>
+                )}
+
+                <div className="mt-2.5 flex items-center justify-between border-t border-zinc-900/10 pt-2 dark:border-white/10">
+                  <span className="text-[10px] text-zinc-400">
+                    Click or Ctrl/Cmd+Click to jump
                   </span>
-                  {matched?.previewMeta && (
-                    <span className="truncate text-[10px] font-medium text-zinc-500 dark:text-zinc-400">
-                      {matched.previewMeta}
-                    </span>
+                  {matched && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = {
+                          type: hoverPreview.type,
+                          id: hoverPreview.id,
+                          subId: hoverPreview.subId,
+                        };
+                        clearHoverTimers();
+                        hoveredAnchorRef.current = null;
+                        setHoverPreview(null);
+                        if (onOpenLoreLinkRef.current) {
+                          onOpenLoreLinkRef.current(target);
+                        } else if (target.type === 'note' && onOpenNoteLinkRef.current) {
+                          onOpenNoteLinkRef.current(target.id);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#007AFF] px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-[#0066D6]"
+                    >
+                      <ExternalLink className="h-2.5 w-2.5" />
+                      Open
+                    </button>
                   )}
                 </div>
-                <div className="mt-1 truncate text-[13px] font-bold text-zinc-900 dark:text-zinc-50">
-                  {label}
-                </div>
-                {matched?.previewSubtitle && (
-                  <div className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                    {matched.previewSubtitle}
-                  </div>
-                )}
               </div>
-            </div>
+            );
+          })(),
+          document.body
+        )}
 
-            {matched ? (
-              matched.previewSummary && (
-                <p className="mt-2 line-clamp-3 text-[11.5px] leading-relaxed text-zinc-600 dark:text-zinc-300">
-                  {matched.previewSummary}
-                </p>
-              )
-            ) : (
-              <p className="mt-2 text-[11px] italic text-zinc-500 dark:text-zinc-400">
-                This linked item was not found in the current book.
-              </p>
-            )}
-
-            <div className="mt-2.5 flex items-center justify-between border-t border-zinc-900/10 pt-2 dark:border-white/10">
-              <span className="text-[10px] text-zinc-400">
-                Click or Ctrl/Cmd+Click to jump
+      {typeof document !== 'undefined' &&
+        linkPopover &&
+        createPortal(
+          <div
+            ref={popoverCardRef}
+            style={{
+              position: 'fixed',
+              left: `${popoverPos.left}px`,
+              top: `${popoverPos.top}px`,
+              maxWidth: 'calc(100vw - 24px)',
+            }}
+            onMouseDown={(e) => e.preventDefault()}
+            className={`z-[121] flex items-center gap-1 rounded-xl border border-white/70 bg-white/96 px-2 py-1 text-[11px] shadow-xl backdrop-blur-2xl dark:border-white/20 dark:bg-zinc-900/96 ${
+              popoverPos.ready
+                ? popoverPos.placeAbove
+                  ? 'animate-lore-card-above'
+                  : 'animate-lore-card-below'
+                : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            <span className="max-w-[140px] truncate px-1 font-medium text-zinc-700 dark:text-zinc-200">
+              <span className="mr-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                {LORE_TYPE_LABEL[linkPopover.type] ?? 'Link'}
               </span>
-              {matched && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = {
-                      type: hoverPreview.type,
-                      id: hoverPreview.id,
-                      subId: hoverPreview.subId,
-                    };
-                    clearHoverTimers();
-                    hoveredAnchorRef.current = null;
-                    setHoverPreview(null);
-                    if (onOpenLoreLinkRef.current) {
-                      onOpenLoreLinkRef.current(target);
-                    } else if (target.type === 'note' && onOpenNoteLinkRef.current) {
-                      onOpenNoteLinkRef.current(target.id);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#007AFF] px-2 py-0.5 text-[10.5px] font-semibold text-white hover:bg-[#0066D6]"
-                >
-                  <ExternalLink className="h-2.5 w-2.5" />
-                  Open
-                </button>
-              )}
-            </div>
-          </div>
-        );
-      })()}
-
-      {linkPopover && (
-        <div
-          style={{
-            position: 'fixed',
-            left: `${linkPopover.x}px`,
-            top: `${linkPopover.y}px`,
-            transform: 'translateX(-50%)',
-          }}
-          onMouseDown={(e) => e.preventDefault()}
-          className="z-[65] flex items-center gap-1 rounded-xl border border-white/70 bg-white/95 px-2 py-1 text-[11px] shadow-xl backdrop-blur-2xl dark:border-white/20 dark:bg-zinc-900/95"
-        >
-          <span className="max-w-[140px] truncate px-1 font-medium text-zinc-700 dark:text-zinc-200">
-            <span className="mr-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
-              {LORE_TYPE_LABEL[linkPopover.type] ?? 'Link'}
+              {linkPopover.label}
             </span>
-            {linkPopover.label}
-          </span>
-          <button
-            type="button"
-            onClick={handleOpenPopover}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#007AFF] px-2 py-0.5 text-[11px] font-medium text-white hover:bg-[#0066D6]"
-          >
-            <ExternalLink className="h-3 w-3" />
-            Open
-          </button>
-          <button
-            type="button"
-            onClick={handleUnlinkPopover}
-            title="Remove link (keep text)"
-            aria-label="Unlink text"
-            className="inline-flex items-center justify-center rounded-lg p-1 text-zinc-500 hover:bg-red-500/10 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
-          >
-            <Unlink className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setLinkPopover(null)}
-            aria-label="Dismiss link menu"
-            className="inline-flex items-center justify-center rounded-lg p-1 text-zinc-400 hover:bg-zinc-900/10 dark:hover:bg-white/10"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        </div>
-      )}
+            <button
+              type="button"
+              onClick={handleOpenPopover}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#007AFF] px-2 py-0.5 text-[11px] font-medium text-white hover:bg-[#0066D6]"
+            >
+              <ExternalLink className="h-3 w-3" />
+              Open
+            </button>
+            <button
+              type="button"
+              onClick={handleUnlinkPopover}
+              title="Remove link (keep text)"
+              aria-label="Unlink text"
+              className="inline-flex items-center justify-center rounded-lg p-1 text-zinc-500 hover:bg-red-500/10 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
+            >
+              <Unlink className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setLinkPopover(null)}
+              aria-label="Dismiss link menu"
+              className="inline-flex items-center justify-center rounded-lg p-1 text-zinc-400 hover:bg-zinc-900/10 dark:hover:bg-white/10"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

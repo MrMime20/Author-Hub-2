@@ -140,6 +140,45 @@ body {
   animation: glass-note-in 260ms var(--ease-spring) both;
 }
 
+@keyframes lore-card-in-below {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes lore-card-in-above {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-lore-card-below {
+  transform-origin: top center;
+  animation: lore-card-in-below 190ms var(--ease-spring) both;
+}
+
+.animate-lore-card-above {
+  transform-origin: bottom center;
+  animation: lore-card-in-above 190ms var(--ease-spring) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-lore-card-below,
+  .animate-lore-card-above {
+    animation: none;
+  }
+}
+
 /* Smooth accordion folder expansion */
 .folder-collapse {
   display: grid;

@@ -3,6 +3,8 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  Cloud,
+  Cpu,
   Headphones,
   List,
   Loader2,
@@ -16,7 +18,6 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import type {KokoroTTS} from 'kokoro-js';
 import {sanitizeHtml} from '../utils/sanitize.ts';
 import {countWordStats, type FlatNoteRef} from '../utils/storage.ts';
 
@@ -34,10 +35,9 @@ interface ReaderModeModalProps {
 type PaperTheme = 'light' | 'sepia' | 'dark';
 type ReaderFont = 'serif' | 'sans' | 'mono';
 type ReaderWidth = 'narrow' | 'standard' | 'wide';
+type TtsEngine = 'browser' | 'piper' | 'edge';
 
 const PREFS_KEY = 'author_hub_reader_prefs_v1';
-
-type TtsEngine = 'browser' | 'kokoro';
 
 interface ReaderPrefs {
   theme: PaperTheme;
@@ -45,201 +45,156 @@ interface ReaderPrefs {
   size: number;
   width: ReaderWidth;
   ttsEngine?: TtsEngine;
-  voice?: string;
+  piperVoice?: string;
+  edgeVoice?: string;
   browserVoice?: string;
   speed?: number;
 }
 
-const KOKORO_MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX';
+const PIPER_VOICES: ReadonlyArray<{id: string; label: string}> = [
+  {id: 'en_US-amy-medium', label: 'Amy (US · Female)'},
+  {id: 'en_US-lessac-medium', label: 'Lessac (US · Female)'},
+  {id: 'en_US-hfc_female-medium', label: 'HFC (US · Female)'},
+  {id: 'en_US-kristin-medium', label: 'Kristin (US · Female)'},
+  {id: 'en_US-ryan-medium', label: 'Ryan (US · Male)'},
+  {id: 'en_US-hfc_male-medium', label: 'HFC (US · Male)'},
+  {id: 'en_US-joe-medium', label: 'Joe (US · Male)'},
+  {id: 'en_US-kusal-medium', label: 'Kusal (US · Male)'},
+  {id: 'en_GB-alba-medium', label: 'Alba (UK · Female)'},
+  {id: 'en_GB-cori-medium', label: 'Cori (UK · Female)'},
+  {id: 'en_GB-jenny_dioco-medium', label: 'Jenny (UK · Female)'},
+  {id: 'en_GB-alan-medium', label: 'Alan (UK · Male)'},
+  {id: 'en_GB-northern_english_male-medium', label: 'Northern (UK · Male)'},
+];
 
-const KOKORO_VOICES: ReadonlyArray<{id: string; label: string; group: string}> = [
-  {id: 'af_heart', label: 'Heart (US · Female)', group: 'American'},
-  {id: 'af_bella', label: 'Bella (US · Female)', group: 'American'},
-  {id: 'af_nicole', label: 'Nicole (US · Female)', group: 'American'},
-  {id: 'af_sarah', label: 'Sarah (US · Female)', group: 'American'},
-  {id: 'af_sky', label: 'Sky (US · Female)', group: 'American'},
-  {id: 'am_adam', label: 'Adam (US · Male)', group: 'American'},
-  {id: 'am_michael', label: 'Michael (US · Male)', group: 'American'},
-  {id: 'bf_emma', label: 'Emma (UK · Female)', group: 'British'},
-  {id: 'bf_isabella', label: 'Isabella (UK · Female)', group: 'British'},
-  {id: 'bm_george', label: 'George (UK · Male)', group: 'British'},
-  {id: 'bm_lewis', label: 'Lewis (UK · Male)', group: 'British'},
+const EDGE_VOICES: ReadonlyArray<{id: string; label: string}> = [
+  {id: 'en-US-AriaNeural', label: 'Aria (US · Female)'},
+  {id: 'en-US-JennyNeural', label: 'Jenny (US · Female)'},
+  {id: 'en-US-EmmaNeural', label: 'Emma (US · Female)'},
+  {id: 'en-US-GuyNeural', label: 'Guy (US · Male)'},
+  {id: 'en-US-AndrewNeural', label: 'Andrew (US · Male)'},
+  {id: 'en-US-BrianNeural', label: 'Brian (US · Male)'},
+  {id: 'en-GB-SoniaNeural', label: 'Sonia (UK · Female)'},
+  {id: 'en-GB-LibbyNeural', label: 'Libby (UK · Female)'},
+  {id: 'en-GB-RyanNeural', label: 'Ryan (UK · Male)'},
+  {id: 'en-AU-NatashaNeural', label: 'Natasha (AU · Female)'},
 ];
 
 const TTS_SPEEDS = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5] as const;
 
-let cachedKokoroPromise: Promise<KokoroTTS> | null = null;
-let cachedKokoroInstance: KokoroTTS | null = null;
-let cachedKokoroBackend: 'webgpu' | 'wasm' | null = null;
+// ---------------------------------------------------------------------------
+// Dedicated Web Worker client for @mintplex-labs/piper-tts-web (zero UI freeze!)
+// ---------------------------------------------------------------------------
+interface PiperPendingRequest {
+  resolve: (blob: Blob) => void;
+  reject: (err: Error) => void;
+  onProgress?: (pct: number, label: string) => void;
+}
 
-async function hasUsableWebGpu(): Promise<boolean> {
-  if (typeof navigator === 'undefined' || !('gpu' in navigator)) return false;
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const gpu = (navigator as any).gpu;
-    if (!gpu?.requestAdapter) return false;
-    const adapter = await gpu.requestAdapter({powerPreference: 'high-performance'});
-    return Boolean(adapter);
-  } catch {
-    return false;
+class PiperWorkerClient {
+  private worker: Worker | null = null;
+  private nextId = 1;
+  private pending = new Map<number, PiperPendingRequest>();
+  private readyVoices = new Set<string>();
+
+  private ensureWorker(): Worker {
+    if (this.worker) return this.worker;
+    const worker = new Worker(new URL('../workers/piperTtsWorker.ts', import.meta.url), {
+      type: 'module',
+    });
+    worker.onmessage = (ev: MessageEvent) => {
+      const msg = ev.data as
+        | {type: 'progress'; id: number; pct: number; label: string}
+        | {type: 'ready'; id: number; voiceId: string}
+        | {type: 'audio'; id: number; buffer: ArrayBuffer; mime: string}
+        | {type: 'error'; id: number; message: string};
+      if (!msg) return;
+      const req = this.pending.get(msg.id);
+      if (!req) return;
+      if (msg.type === 'progress') {
+        req.onProgress?.(msg.pct, msg.label);
+      } else if (msg.type === 'ready') {
+        this.readyVoices.add(msg.voiceId);
+        this.pending.delete(msg.id);
+        req.resolve(new Blob());
+      } else if (msg.type === 'audio') {
+        this.pending.delete(msg.id);
+        req.resolve(new Blob([msg.buffer], {type: msg.mime || 'audio/wav'}));
+      } else if (msg.type === 'error') {
+        this.pending.delete(msg.id);
+        req.reject(new Error(msg.message));
+      }
+    };
+    worker.onerror = (ev) => {
+      const err = new Error(ev.message || 'Piper TTS worker crashed.');
+      for (const req of this.pending.values()) {
+        req.reject(err);
+      }
+      this.pending.clear();
+      this.worker?.terminate();
+      this.worker = null;
+    };
+    this.worker = worker;
+    return worker;
+  }
+
+  isVoiceReady(voiceId: string): boolean {
+    return this.readyVoices.has(voiceId);
+  }
+
+  async init(voiceId: string, onProgress?: (pct: number, label: string) => void): Promise<void> {
+    if (this.readyVoices.has(voiceId)) return;
+    const worker = this.ensureWorker();
+    const id = this.nextId++;
+    await new Promise<Blob>((resolve, reject) => {
+      this.pending.set(id, {resolve, reject, onProgress});
+      worker.postMessage({type: 'init', id, voiceId});
+    });
+    this.readyVoices.add(voiceId);
+  }
+
+  async predict(
+    voiceId: string,
+    text: string,
+    onProgress?: (pct: number, label: string) => void
+  ): Promise<Blob> {
+    const worker = this.ensureWorker();
+    const id = this.nextId++;
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      this.pending.set(id, {resolve, reject, onProgress});
+      worker.postMessage({type: 'predict', id, voiceId, text});
+    });
+    this.readyVoices.add(voiceId);
+    return blob;
   }
 }
 
-async function loadKokoroModel(
-  onProgress?: (pct: number, label: string) => void
-): Promise<KokoroTTS> {
-  if (cachedKokoroInstance) return cachedKokoroInstance;
-  if (cachedKokoroPromise) return cachedKokoroPromise;
+const piperClient = new PiperWorkerClient();
 
-  cachedKokoroPromise = (async () => {
-    onProgress?.(4, 'Loading Kokoro engine…');
-    const mod = await import('kokoro-js');
-    const webGpuReady = await hasUsableWebGpu();
-
-    const progress_callback = (info: {status?: string; progress?: number; file?: string}) => {
-      if (info.status === 'progress' && typeof info.progress === 'number') {
-        const name = info.file ? info.file.split('/').pop() : 'model';
-        onProgress?.(Math.min(99, Math.round(info.progress)), `Downloading ${name}…`);
-      } else if (info.status === 'ready') {
-        onProgress?.(100, 'Kokoro ready');
-      } else if (info.status === 'initiate') {
-        onProgress?.(8, 'Preparing ONNX model…');
-      }
-    };
-
-    if (webGpuReady) {
-      try {
-        onProgress?.(8, 'Initializing WebGPU…');
-        const tts = await mod.KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
-          dtype: 'fp32',
-          device: 'webgpu',
-          progress_callback,
-        });
-        cachedKokoroInstance = tts;
-        cachedKokoroBackend = 'webgpu';
-        return tts;
-      } catch {
-        // Fall back cleanly to quantized WASM if WebGPU fails shader compile
-      }
-    }
-
-    onProgress?.(10, 'Initializing ONNX (WASM)…');
-    const tts = await mod.KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
-      dtype: 'q8',
-      device: 'wasm',
-      progress_callback,
-    });
-    cachedKokoroInstance = tts;
-    cachedKokoroBackend = 'wasm';
-    return tts;
-  })();
-
-  try {
-    return await cachedKokoroPromise;
-  } catch (err) {
-    cachedKokoroPromise = null;
-    throw err;
+async function synthesizeEdgeTts(text: string, voice: string, speed: number): Promise<Blob> {
+  const mod = await import('edge-tts-universal/browser');
+  const pct = Math.round((speed - 1) * 100);
+  const rate = `${pct >= 0 ? '+' : ''}${pct}%`;
+  const client = new mod.EdgeTTSBrowser(text, voice, {rate});
+  const result = await client.synthesize();
+  if (!result.audio || result.audio.size === 0) {
+    throw new Error('No audio returned by Edge TTS.');
   }
+  return result.audio;
+}
+
+// ---------------------------------------------------------------------------
+// Block & sentence chunk helpers
+// ---------------------------------------------------------------------------
+interface ReadableBlock {
+  html: string;
+  text: string;
+  speakable: boolean;
 }
 
 interface SpeechChunk {
   blockIdx: number;
   text: string;
-}
-
-/**
- * Splits chapter blocks into short sentence-sized chunks (~150 chars max) so Kokoro
- * starts playing the first sentence fast and buffers ahead smoothly without stalling.
- */
-function buildSpeechChunks(blocks: ReadableBlock[]): SpeechChunk[] {
-  const chunks: SpeechChunk[] = [];
-  const maxChunkLen = 165;
-
-  const splitLongSentence = (sentence: string): string[] => {
-    const clean = sentence.replace(/\s+/g, ' ').trim();
-    if (!clean) return [];
-    if (clean.length <= maxChunkLen) return [clean];
-
-    // Split on natural clause breaks (, ; : —) first
-    const parts = clean.split(/(?<=[,;:\u2014])\s+/);
-    const out: string[] = [];
-    let current = '';
-    for (const part of parts) {
-      if (!part.trim()) continue;
-      if (!current) {
-        current = part;
-      } else if (current.length + 1 + part.length <= maxChunkLen) {
-        current += ' ' + part;
-      } else {
-        out.push(current.trim());
-        current = part;
-      }
-    }
-    if (current.trim()) out.push(current.trim());
-
-    // Final hard wrap on word boundaries if any single clause is still very long
-    const finalChunks: string[] = [];
-    for (const piece of out) {
-      if (piece.length <= maxChunkLen + 35) {
-        finalChunks.push(piece);
-        continue;
-      }
-      const words = piece.split(' ');
-      let buf = '';
-      for (const w of words) {
-        if (!buf) buf = w;
-        else if (buf.length + 1 + w.length <= maxChunkLen) buf += ' ' + w;
-        else {
-          finalChunks.push(buf);
-          buf = w;
-        }
-      }
-      if (buf) finalChunks.push(buf);
-    }
-    return finalChunks;
-  };
-
-  blocks.forEach((block, blockIdx) => {
-    if (!block.speakable) return;
-    const text = block.text.replace(/\s+/g, ' ').trim();
-    if (!text) return;
-
-    // Split into sentences while keeping closing quotes/parens attached
-    const rawSentences = text.match(/[^.!?…]+(?:[.!?…]+["'”’)]*|\s*$)/g) ?? [text];
-    let merged = '';
-    for (const raw of rawSentences) {
-      const s = raw.trim();
-      if (!s) continue;
-      if (s.length > maxChunkLen) {
-        if (merged) {
-          chunks.push({blockIdx, text: merged});
-          merged = '';
-        }
-        for (const sub of splitLongSentence(s)) {
-          chunks.push({blockIdx, text: sub});
-        }
-      } else if (!merged) {
-        merged = s;
-      } else if (merged.length + 1 + s.length <= maxChunkLen && s.length < 48) {
-        // Group tiny consecutive sentences so Kokoro avoids extra inference overhead
-        merged += ' ' + s;
-      } else {
-        chunks.push({blockIdx, text: merged});
-        merged = s;
-      }
-    }
-    if (merged) {
-      chunks.push({blockIdx, text: merged});
-    }
-  });
-
-  return chunks;
-}
-
-interface ReadableBlock {
-  html: string;
-  text: string;
-  speakable: boolean;
 }
 
 function splitHtmlIntoBlocks(safeHtml: string): ReadableBlock[] {
@@ -273,18 +228,96 @@ function splitHtmlIntoBlocks(safeHtml: string): ReadableBlock[] {
   return blocks;
 }
 
+function buildSpeechChunks(blocks: ReadableBlock[], maxChunkLen = 220): SpeechChunk[] {
+  const chunks: SpeechChunk[] = [];
+
+  const splitLong = (sentence: string): string[] => {
+    const clean = sentence.replace(/\s+/g, ' ').trim();
+    if (!clean) return [];
+    if (clean.length <= maxChunkLen) return [clean];
+
+    const parts = clean.split(/(?<=[,;:\u2014])\s+/);
+    const out: string[] = [];
+    let current = '';
+    for (const part of parts) {
+      if (!part.trim()) continue;
+      if (!current) current = part;
+      else if (current.length + 1 + part.length <= maxChunkLen) current += ' ' + part;
+      else {
+        out.push(current.trim());
+        current = part;
+      }
+    }
+    if (current.trim()) out.push(current.trim());
+    return out;
+  };
+
+  blocks.forEach((block, blockIdx) => {
+    if (!block.speakable) return;
+    const text = block.text.replace(/\s+/g, ' ').trim();
+    if (!text) return;
+
+    const rawSentences = text.match(/[^.!?…]+(?:[.!?…]+["'”’)]*|\s*$)/g) ?? [text];
+    let merged = '';
+    for (const raw of rawSentences) {
+      const s = raw.trim();
+      if (!s) continue;
+      if (s.length > maxChunkLen) {
+        if (merged) {
+          chunks.push({blockIdx, text: merged});
+          merged = '';
+        }
+        for (const sub of splitLong(s)) {
+          chunks.push({blockIdx, text: sub});
+        }
+      } else if (!merged) {
+        merged = s;
+      } else if (merged.length + 1 + s.length <= maxChunkLen) {
+        merged += ' ' + s;
+      } else {
+        chunks.push({blockIdx, text: merged});
+        merged = s;
+      }
+    }
+    if (merged) {
+      chunks.push({blockIdx, text: merged});
+    }
+  });
+
+  return chunks;
+}
+
 function loadPrefs(defaultDark: boolean): ReaderPrefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (raw) {
       const p = JSON.parse(raw) as Partial<ReaderPrefs>;
+      const engine: TtsEngine =
+        p.ttsEngine === 'browser' || p.ttsEngine === 'piper' || p.ttsEngine === 'edge'
+          ? p.ttsEngine
+          : 'piper';
       return {
-        theme: p.theme === 'sepia' || p.theme === 'dark' || p.theme === 'light' ? p.theme : defaultDark ? 'dark' : 'light',
+        theme:
+          p.theme === 'sepia' || p.theme === 'dark' || p.theme === 'light'
+            ? p.theme
+            : defaultDark
+              ? 'dark'
+              : 'light',
         font: p.font === 'sans' || p.font === 'mono' || p.font === 'serif' ? p.font : 'serif',
         size: typeof p.size === 'number' && p.size >= 14 && p.size <= 24 ? p.size : 18,
-        width: p.width === 'narrow' || p.width === 'wide' || p.width === 'standard' ? p.width : 'standard',
-        ttsEngine: p.ttsEngine === 'browser' || p.ttsEngine === 'kokoro' ? p.ttsEngine : 'kokoro',
-        voice: typeof p.voice === 'string' && KOKORO_VOICES.some((v) => v.id === p.voice) ? p.voice : 'af_heart',
+        width:
+          p.width === 'narrow' || p.width === 'wide' || p.width === 'standard'
+            ? p.width
+            : 'standard',
+        ttsEngine: engine,
+        piperVoice:
+          typeof p.piperVoice === 'string' && PIPER_VOICES.some((v) => v.id === p.piperVoice)
+            ? p.piperVoice
+            : 'en_US-amy-medium',
+        edgeVoice:
+          typeof p.edgeVoice === 'string' && EDGE_VOICES.some((v) => v.id === p.edgeVoice)
+            ? p.edgeVoice
+            : 'en-US-AriaNeural',
         browserVoice: typeof p.browserVoice === 'string' ? p.browserVoice : '',
         speed: typeof p.speed === 'number' && p.speed >= 0.5 && p.speed <= 2 ? p.speed : 1.0,
       };
@@ -297,8 +330,9 @@ function loadPrefs(defaultDark: boolean): ReaderPrefs {
     font: 'serif',
     size: 18,
     width: 'standard',
-    ttsEngine: 'kokoro',
-    voice: 'af_heart',
+    ttsEngine: 'piper',
+    piperVoice: 'en_US-amy-medium',
+    edgeVoice: 'en-US-AriaNeural',
     browserVoice: '',
     speed: 1.0,
   };
@@ -328,9 +362,11 @@ export function ReaderModeModal({
   const [scrollPct, setScrollPct] = useState(0);
   const scrollerRef = useRef<HTMLDivElement>(null);
 
-  // Dual-engine Text-to-Speech state (Kokoro ONNX sentence streaming + instant Browser Voice)
+  // Triple-engine non-blocking TTS state: Piper AI (Worker + OPFS), Edge Neural, Browser Voice
   const [ttsOpen, setTtsOpen] = useState(false);
-  const [ttsStatus, setTtsStatus] = useState<'idle' | 'loading' | 'generating' | 'playing' | 'paused' | 'error'>('idle');
+  const [ttsStatus, setTtsStatus] = useState<
+    'idle' | 'loading' | 'generating' | 'playing' | 'paused' | 'error'
+  >('idle');
   const [ttsProgress, setTtsProgress] = useState(0);
   const [ttsStatusText, setTtsStatusText] = useState('');
   const [ttsBlockIdx, setTtsBlockIdx] = useState<number | null>(null);
@@ -353,10 +389,15 @@ export function ReaderModeModal({
     [activeNote]
   );
   const blocks = useMemo(() => splitHtmlIntoBlocks(safeHtml), [safeHtml]);
-  const speechChunks = useMemo(() => buildSpeechChunks(blocks), [blocks]);
+  const ttsEngine: TtsEngine =
+    prefs.ttsEngine === 'browser' || prefs.ttsEngine === 'edge' ? prefs.ttsEngine : 'piper';
+  const speechChunks = useMemo(
+    () => buildSpeechChunks(blocks, ttsEngine === 'edge' ? 360 : 210),
+    [blocks, ttsEngine]
+  );
 
-  const ttsEngine: TtsEngine = prefs.ttsEngine === 'browser' ? 'browser' : 'kokoro';
-  const voiceId = prefs.voice ?? 'af_heart';
+  const piperVoice = prefs.piperVoice ?? 'en_US-amy-medium';
+  const edgeVoice = prefs.edgeVoice ?? 'en-US-AriaNeural';
   const browserVoiceURI = prefs.browserVoice ?? '';
   const ttsSpeed = prefs.speed ?? 1.0;
 
@@ -365,7 +406,6 @@ export function ReaderModeModal({
 
   const hasWebSpeech = typeof window !== 'undefined' && 'speechSynthesis' in window;
 
-  // Populate system voices for Browser Voice mode
   useEffect(() => {
     if (!hasWebSpeech) return;
     const loadVoices = () => {
@@ -374,8 +414,12 @@ export function ReaderModeModal({
         const aEn = a.lang.toLowerCase().startsWith('en') ? 0 : 1;
         const bEn = b.lang.toLowerCase().startsWith('en') ? 0 : 1;
         if (aEn !== bEn) return aEn - bEn;
-        const aNat = /natural|neural|google|samantha|daniel|aria|jenny|guy|enhanced/i.test(a.name) ? 0 : 1;
-        const bNat = /natural|neural|google|samantha|daniel|aria|jenny|guy|enhanced/i.test(b.name) ? 0 : 1;
+        const aNat = /natural|neural|google|samantha|daniel|aria|jenny|guy|enhanced/i.test(a.name)
+          ? 0
+          : 1;
+        const bNat = /natural|neural|google|samantha|daniel|aria|jenny|guy|enhanced/i.test(b.name)
+          ? 0
+          : 1;
         if (aNat !== bNat) return aNat - bNat;
         return a.name.localeCompare(b.name);
       });
@@ -388,8 +432,11 @@ export function ReaderModeModal({
     };
   }, [hasWebSpeech]);
 
-  const chunkCacheKey = (noteId: string, cIdx: number, voice: string, speed: number) =>
-    `${noteId}::${cIdx}::${voice}::${speed}`;
+  const activeVoiceKey =
+    ttsEngine === 'piper' ? `piper:${piperVoice}` : `edge:${edgeVoice}:${ttsSpeed}`;
+
+  const chunkCacheKey = (noteId: string, cIdx: number, voiceKey: string) =>
+    `${noteId}::${cIdx}::${voiceKey}`;
 
   const stopBrowserSpeech = () => {
     if (hasWebSpeech) {
@@ -449,17 +496,16 @@ export function ReaderModeModal({
     savePrefs(prefs);
   }, [prefs]);
 
-  // Reset buffered count when chapter, voice, or speed changes
   useEffect(() => {
     const noteId = activeNote?.id ?? '';
     let count = 0;
     for (let i = 0; i < speechChunks.length; i++) {
-      if (audioCacheRef.current.has(chunkCacheKey(noteId, i, voiceId, ttsSpeed))) {
+      if (audioCacheRef.current.has(chunkCacheKey(noteId, i, activeVoiceKey))) {
         count++;
       }
     }
     setBufferedCount(count);
-  }, [activeNote?.id, speechChunks.length, voiceId, ttsSpeed]);
+  }, [activeNote?.id, speechChunks.length, activeVoiceKey]);
 
   const findNextSpeakable = (fromIdx: number, dir: 1 | -1 = 1): number => {
     let i = fromIdx;
@@ -470,19 +516,19 @@ export function ReaderModeModal({
     return -1;
   };
 
-  const firstChunkIndexForBlock = (blockIdx: number): number => {
-    const idx = speechChunks.findIndex((c) => c.blockIdx >= blockIdx);
-    return idx;
-  };
+  const firstChunkIndexForBlock = (blockIdx: number): number =>
+    speechChunks.findIndex((c) => c.blockIdx >= blockIdx);
 
   const getOrGenerateChunk = (
-    tts: KokoroTTS,
+    engine: 'piper' | 'edge',
     noteId: string,
     cIdx: number,
     voice: string,
-    speed: number
+    speed: number,
+    onProgress?: (pct: number, label: string) => void
   ): Promise<Blob> => {
-    const key = chunkCacheKey(noteId, cIdx, voice, speed);
+    const voiceKey = engine === 'piper' ? `piper:${voice}` : `edge:${voice}:${speed}`;
+    const key = chunkCacheKey(noteId, cIdx, voiceKey);
     const cached = audioCacheRef.current.get(key);
     if (cached) return Promise.resolve(cached);
 
@@ -490,50 +536,56 @@ export function ReaderModeModal({
     if (existing) return existing;
 
     const text = speechChunks[cIdx].text;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const promise = tts.generate(text, {voice: voice as any, speed}).then((raw) => {
-      const blob = raw.toBlob();
-      audioCacheRef.current.set(key, blob);
-      inFlightChunkRef.current.delete(key);
-      // Update buffered count for active chapter
-      if (activeNoteIdRef.current === noteId) {
-        let ready = 0;
-        for (let i = 0; i < speechChunks.length; i++) {
-          if (audioCacheRef.current.has(chunkCacheKey(noteId, i, voice, speed))) {
-            ready++;
-          }
-        }
-        setBufferedCount(ready);
-      }
-      return blob;
-    }).catch((err) => {
-      inFlightChunkRef.current.delete(key);
-      throw err;
-    });
+    const genPromise =
+      engine === 'piper'
+        ? piperClient.predict(voice, text, onProgress)
+        : synthesizeEdgeTts(text, voice, speed);
 
-    inFlightChunkRef.current.set(key, promise);
-    return promise;
+    const tracked = genPromise
+      .then((blob) => {
+        audioCacheRef.current.set(key, blob);
+        inFlightChunkRef.current.delete(key);
+        if (activeNoteIdRef.current === noteId) {
+          let ready = 0;
+          for (let i = 0; i < speechChunks.length; i++) {
+            if (audioCacheRef.current.has(chunkCacheKey(noteId, i, voiceKey))) {
+              ready++;
+            }
+          }
+          setBufferedCount(ready);
+        }
+        return blob;
+      })
+      .catch((err) => {
+        inFlightChunkRef.current.delete(key);
+        throw err;
+      });
+
+    inFlightChunkRef.current.set(key, tracked);
+    return tracked;
   };
 
-  /**
-   * Continuously pre-generates upcoming sentences for the rest of the chapter
-   * sequentially in the background so playback glides with zero pause between sentences.
-   */
   const startBackgroundBuffering = (
-    tts: KokoroTTS,
+    engine: 'piper' | 'edge',
     noteId: string,
     fromChunkIdx: number,
     voice: string,
     speed: number
   ) => {
     const myBufRun = ++bufferRunIdRef.current;
+    const voiceKey = engine === 'piper' ? `piper:${voice}` : `edge:${voice}:${speed}`;
+    // Limit background lookahead for Edge to 4 chunks ahead to be polite to the endpoint;
+    // Piper runs locally in a Web Worker so it can buffer the whole chapter smoothly!
+    const maxEnd =
+      engine === 'edge' ? Math.min(speechChunks.length, fromChunkIdx + 4) : speechChunks.length;
+
     void (async () => {
-      for (let i = fromChunkIdx; i < speechChunks.length; i++) {
+      for (let i = fromChunkIdx; i < maxEnd; i++) {
         if (bufferRunIdRef.current !== myBufRun) return;
-        const key = chunkCacheKey(noteId, i, voice, speed);
+        const key = chunkCacheKey(noteId, i, voiceKey);
         if (audioCacheRef.current.has(key)) continue;
         try {
-          await getOrGenerateChunk(tts, noteId, i, voice, speed);
+          await getOrGenerateChunk(engine, noteId, i, voice, speed);
         } catch {
           return;
         }
@@ -541,7 +593,11 @@ export function ReaderModeModal({
     })();
   };
 
-  const playBrowserFromBlock = (startIdx: number, voiceUriOverride?: string, speedOverride?: number) => {
+  const playBrowserFromBlock = (
+    startIdx: number,
+    voiceUriOverride?: string,
+    speedOverride?: number
+  ) => {
     if (!hasWebSpeech) {
       setTtsStatus('error');
       setTtsError('Browser speech synthesis is not supported here.');
@@ -596,7 +652,8 @@ export function ReaderModeModal({
     window.speechSynthesis.speak(utter);
   };
 
-  const playKokoroFromChunk = async (
+  const playAudioEngineFromChunk = async (
+    engine: 'piper' | 'edge',
     startChunkIdx: number,
     voiceOverride?: string,
     speedOverride?: number
@@ -625,13 +682,18 @@ export function ReaderModeModal({
       audioUrlRef.current = null;
     }
 
-    let tts = cachedKokoroInstance;
-    if (!tts) {
+    const currentVoice = voiceOverride ?? (engine === 'piper' ? piperVoice : edgeVoice);
+    const currentSpeed = speedOverride ?? ttsSpeed;
+    const voiceKey =
+      engine === 'piper' ? `piper:${currentVoice}` : `edge:${currentVoice}:${currentSpeed}`;
+
+    // If Piper voice isn't loaded in the worker yet, show live download progress
+    if (engine === 'piper' && !piperClient.isVoiceReady(currentVoice)) {
       setTtsStatus('loading');
-      setTtsProgress(2);
-      setTtsStatusText('Loading Kokoro ONNX voice model…');
+      setTtsProgress(3);
+      setTtsStatusText('Loading Piper worker & OPFS voice…');
       try {
-        tts = await loadKokoroModel((pct, label) => {
+        await piperClient.init(currentVoice, (pct, label) => {
           if (ttsRunIdRef.current !== runId) return;
           setTtsProgress(pct);
           setTtsStatusText(label);
@@ -641,8 +703,8 @@ export function ReaderModeModal({
         setTtsStatus('error');
         setTtsError(
           err instanceof Error
-            ? `Kokoro failed to load (${err.message}). Try switching to Browser Voice.`
-            : 'Could not load Kokoro ONNX. Try switching to Browser Voice.'
+            ? `Piper failed: ${err.message}. Try Browser Voice or Edge.`
+            : 'Piper failed to load. Try Browser Voice or Edge.'
         );
         return;
       }
@@ -650,11 +712,9 @@ export function ReaderModeModal({
 
     if (ttsRunIdRef.current !== runId) return;
 
-    const currentVoice = voiceOverride ?? voiceId;
-    const currentSpeed = speedOverride ?? ttsSpeed;
     const chunk = speechChunks[startChunkIdx];
     const targetBlockIdx = chunk.blockIdx;
-    const wasCached = audioCacheRef.current.has(chunkCacheKey(noteId, startChunkIdx, currentVoice, currentSpeed));
+    const wasCached = audioCacheRef.current.has(chunkCacheKey(noteId, startChunkIdx, voiceKey));
 
     setTtsBlockIdx(targetBlockIdx);
     setTtsChunkIdx(startChunkIdx);
@@ -664,27 +724,38 @@ export function ReaderModeModal({
 
     if (!wasCached) {
       setTtsStatus('generating');
-      setTtsStatusText(`Generating sentence ${startChunkIdx + 1} of ${speechChunks.length}…`);
+      setTtsStatusText(
+        engine === 'piper'
+          ? `Piper generating sentence ${startChunkIdx + 1}…`
+          : `Streaming Edge Neural sentence ${startChunkIdx + 1}…`
+      );
     }
 
     let blob: Blob;
     try {
-      blob = await getOrGenerateChunk(tts, noteId, startChunkIdx, currentVoice, currentSpeed);
+      blob = await getOrGenerateChunk(engine, noteId, startChunkIdx, currentVoice, currentSpeed);
     } catch (err) {
       if (ttsRunIdRef.current !== runId) return;
       setTtsStatus('error');
-      setTtsError(err instanceof Error ? err.message : 'Failed to synthesize audio.');
+      const msg = err instanceof Error ? err.message : 'Speech generation failed.';
+      setTtsError(
+        engine === 'edge'
+          ? `Edge TTS blocked by browser/network (${msg}). Switch to Piper AI or Browser Voice.`
+          : `Piper error: ${msg}`
+      );
       return;
     }
 
     if (ttsRunIdRef.current !== runId) return;
 
-    // Immediately keep buffering the rest of the chapter in the background!
-    startBackgroundBuffering(tts, noteId, startChunkIdx + 1, currentVoice, currentSpeed);
+    // Immediately buffer upcoming sentences in the background (Web Worker for Piper = zero freeze!)
+    startBackgroundBuffering(engine, noteId, startChunkIdx + 1, currentVoice, currentSpeed);
 
     const url = URL.createObjectURL(blob);
     audioUrlRef.current = url;
     const audio = new Audio(url);
+    // For Piper, apply playbackRate cleanly so changing speed works instantaneously without re-generating!
+    audio.playbackRate = engine === 'piper' ? currentSpeed : 1.0;
     audioRef.current = audio;
 
     audio.onended = () => {
@@ -694,7 +765,7 @@ export function ReaderModeModal({
         audioUrlRef.current = null;
       }
       if (startChunkIdx + 1 < speechChunks.length) {
-        void playKokoroFromChunk(startChunkIdx + 1, currentVoice, currentSpeed);
+        void playAudioEngineFromChunk(engine, startChunkIdx + 1, currentVoice, currentSpeed);
       } else {
         setTtsStatus('idle');
         setTtsBlockIdx(null);
@@ -733,7 +804,7 @@ export function ReaderModeModal({
       setTtsStatusText('Nothing to read in this chapter.');
       return;
     }
-    void playKokoroFromChunk(cIdx);
+    void playAudioEngineFromChunk(ttsEngine, cIdx);
   };
 
   const handleTogglePlayPause = () => {
@@ -762,8 +833,8 @@ export function ReaderModeModal({
       setTtsStatus('playing');
       return;
     }
-    if (ttsChunkIdx !== null) {
-      void playKokoroFromChunk(ttsChunkIdx);
+    if (ttsEngine !== 'browser' && ttsChunkIdx !== null) {
+      void playAudioEngineFromChunk(ttsEngine, ttsChunkIdx);
     } else {
       playFromBlock(ttsBlockIdx ?? 0);
     }
@@ -780,8 +851,8 @@ export function ReaderModeModal({
         if (next === 'browser') {
           playBrowserFromBlock(resumeBlock);
         } else {
-          const cIdx = firstChunkIndexForBlock(resumeBlock);
-          if (cIdx !== -1) void playKokoroFromChunk(cIdx);
+          const cIdx = Math.max(0, firstChunkIndexForBlock(resumeBlock));
+          void playAudioEngineFromChunk(next, cIdx);
         }
       }, 40);
     }
@@ -880,7 +951,9 @@ export function ReaderModeModal({
       </div>
 
       {/* Minimal Header Toolbar */}
-      <header className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 backdrop-blur-md transition-colors duration-300 ${chromeCls}`}>
+      <header
+        className={`flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 backdrop-blur-md transition-colors duration-300 ${chromeCls}`}
+      >
         <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
@@ -894,7 +967,9 @@ export function ReaderModeModal({
           <div className="min-w-0 pl-1">
             <div className="truncate text-xs font-semibold">{bookTitle}</div>
             <div className="truncate text-[10.5px] opacity-65">
-              {activeNote ? `Chapter ${currentIdx + 1} of ${notes.length} · ${activeMeta.mins} min read` : 'Empty book'}
+              {activeNote
+                ? `Chapter ${currentIdx + 1} of ${notes.length} · ${activeMeta.mins} min read`
+                : 'Empty book'}
               {totalBookWords > 0 ? ` · ${totalBookWords.toLocaleString()}w total` : ''}
             </div>
           </div>
@@ -910,7 +985,9 @@ export function ReaderModeModal({
                 onClick={() => setPrefs((p) => ({...p, theme: t}))}
                 title={`${t[0].toUpperCase()}${t.slice(1)} paper`}
                 className={`h-5 w-5 rounded-md border transition ${
-                  prefs.theme === t ? 'ring-2 ring-[#007AFF] ring-offset-1 ring-offset-transparent' : 'opacity-70 hover:opacity-100'
+                  prefs.theme === t
+                    ? 'ring-2 ring-[#007AFF] ring-offset-1 ring-offset-transparent'
+                    : 'opacity-70 hover:opacity-100'
                 } ${
                   t === 'light'
                     ? 'border-zinc-300 bg-[#fcfcfa]'
@@ -978,7 +1055,7 @@ export function ReaderModeModal({
             </button>
           </div>
 
-          {/* Listen (Kokoro / ONNX TTS) */}
+          {/* Listen (Piper AI Worker / Edge Neural / Browser Voice) */}
           <button
             type="button"
             onClick={() => {
@@ -993,7 +1070,7 @@ export function ReaderModeModal({
                 ? 'border-[#007AFF]/60 bg-[#007AFF]/14 text-[#0058B8] dark:border-[#5AC8FA]/50 dark:bg-[#5AC8FA]/18 dark:text-[#7DD3FC]'
                 : 'border-current/15 hover:bg-current/10'
             }`}
-            title="Read aloud with Kokoro ONNX Text-to-Speech"
+            title="Read aloud with Piper AI (Web Worker), Edge Neural, or Browser Voice"
           >
             <Headphones className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Listen</span>
@@ -1013,7 +1090,7 @@ export function ReaderModeModal({
         </div>
       </header>
 
-      {/* Collapsible Dual-Engine Text-to-Speech Bar (Browser Voice or Kokoro ONNX Streaming) */}
+      {/* Triple-Engine TTS Control Bar */}
       {ttsOpen && (
         <div
           className={`animate-fade-slide-up flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b px-4 py-2 text-xs backdrop-blur-md transition-colors duration-300 ${chromeCls}`}
@@ -1023,25 +1100,36 @@ export function ReaderModeModal({
             <div className="flex items-center rounded-lg border border-current/15 p-0.5 text-[10.5px]">
               <button
                 type="button"
+                onClick={() => switchEngine('piper')}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
+                  ttsEngine === 'piper' ? 'bg-[#007AFF] text-white' : 'opacity-70 hover:opacity-100'
+                }`}
+                title="Piper AI runs in a background Web Worker (OPFS cached, never freezes UI)"
+              >
+                <Cpu className="h-3 w-3" />
+                Piper AI
+              </button>
+              <button
+                type="button"
+                onClick={() => switchEngine('edge')}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
+                  ttsEngine === 'edge' ? 'bg-[#007AFF] text-white' : 'opacity-70 hover:opacity-100'
+                }`}
+                title="Microsoft Edge neural voices (zero download, zero CPU; requires online access)"
+              >
+                <Cloud className="h-3 w-3" />
+                Edge
+              </button>
+              <button
+                type="button"
                 onClick={() => switchEngine('browser')}
                 className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
                   ttsEngine === 'browser' ? 'bg-[#007AFF] text-white' : 'opacity-70 hover:opacity-100'
                 }`}
-                title="Instant built-in browser text-to-speech (zero download)"
+                title="Instant built-in system text-to-speech (zero download)"
               >
                 <Volume2 className="h-3 w-3" />
                 Browser
-              </button>
-              <button
-                type="button"
-                onClick={() => switchEngine('kokoro')}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
-                  ttsEngine === 'kokoro' ? 'bg-[#007AFF] text-white' : 'opacity-70 hover:opacity-100'
-                }`}
-                title="Local Kokoro AI voice with sentence streaming & background buffering"
-              >
-                <Headphones className="h-3 w-3" />
-                Kokoro AI
               </button>
             </div>
 
@@ -1060,7 +1148,9 @@ export function ReaderModeModal({
             <button
               type="button"
               onClick={handleTogglePlayPause}
-              disabled={ttsStatus === 'loading' || ttsStatus === 'generating' || blocks.length === 0}
+              disabled={
+                ttsStatus === 'loading' || ttsStatus === 'generating' || blocks.length === 0
+              }
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#007AFF] px-3 py-1.5 font-medium text-white shadow-sm transition hover:bg-[#0066D6] disabled:opacity-65"
             >
               {ttsStatus === 'loading' || ttsStatus === 'generating' ? (
@@ -1085,7 +1175,10 @@ export function ReaderModeModal({
             <button
               type="button"
               onClick={() => {
-                const next = ttsBlockIdx !== null ? findNextSpeakable(ttsBlockIdx + 1, 1) : findNextSpeakable(0, 1);
+                const next =
+                  ttsBlockIdx !== null
+                    ? findNextSpeakable(ttsBlockIdx + 1, 1)
+                    : findNextSpeakable(0, 1);
                 if (next !== -1) playFromBlock(next);
               }}
               disabled={blocks.length === 0}
@@ -1105,7 +1198,7 @@ export function ReaderModeModal({
             </button>
           </div>
 
-          {/* Status & Background Buffer Progress */}
+          {/* Status & Buffer Progress */}
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:justify-center">
             {ttsStatus === 'loading' ? (
               <div className="flex w-full max-w-xs items-center gap-2">
@@ -1121,14 +1214,21 @@ export function ReaderModeModal({
               </div>
             ) : ttsError ? (
               <span className="truncate text-[11px] font-medium text-red-500">{ttsError}</span>
-            ) : ttsEngine === 'kokoro' ? (
+            ) : ttsEngine === 'piper' ? (
               <span className="truncate text-[11px] opacity-75 tabular-nums">
                 {ttsStatusText ||
                   (ttsBlockIdx !== null
-                    ? `Kokoro ${cachedKokoroBackend ? `(${cachedKokoroBackend.toUpperCase()})` : ''} · Sentence ${(ttsChunkIdx ?? 0) + 1}/${speechChunks.length} · ${bufferedCount}/${speechChunks.length} buffered`
+                    ? `Piper Worker · ${(ttsChunkIdx ?? 0) + 1}/${speechChunks.length} · ${bufferedCount}/${speechChunks.length} buffered`
                     : speechChunks.length > 0
-                      ? `Kokoro AI · ${speechChunks.length} short sentences${bufferedCount > 0 ? ` (${bufferedCount} cached)` : ''}`
-                      : 'Kokoro AI · Ready')}
+                      ? `Piper AI (Web Worker · OPFS) · ${speechChunks.length} chunks${bufferedCount > 0 ? ` (${bufferedCount} cached)` : ''}`
+                      : 'Piper AI · Ready')}
+              </span>
+            ) : ttsEngine === 'edge' ? (
+              <span className="truncate text-[11px] opacity-75 tabular-nums">
+                {ttsStatusText ||
+                  (ttsBlockIdx !== null
+                    ? `Edge Neural · ${(ttsChunkIdx ?? 0) + 1}/${speechChunks.length} · ${bufferedCount} cached`
+                    : 'Edge Neural · Cloud voices (falls back cleanly if blocked)')}
               </span>
             ) : (
               <span className="truncate text-[11px] opacity-75">
@@ -1142,22 +1242,50 @@ export function ReaderModeModal({
 
           {/* Voice & Speed Pickers */}
           <div className="flex items-center gap-1.5">
-            {ttsEngine === 'kokoro' ? (
+            {ttsEngine === 'piper' ? (
               <select
-                value={voiceId}
+                value={piperVoice}
                 onChange={(e) => {
                   const nextVoice = e.target.value;
                   bufferRunIdRef.current += 1;
-                  setPrefs((p) => ({...p, voice: nextVoice}));
+                  setPrefs((p) => ({...p, piperVoice: nextVoice}));
                   if (ttsStatus === 'playing' || ttsStatus === 'paused') {
-                    void playKokoroFromChunk(ttsChunkIdx ?? 0, nextVoice, ttsSpeed);
+                    void playAudioEngineFromChunk('piper', ttsChunkIdx ?? 0, nextVoice, ttsSpeed);
                   }
                 }}
-                aria-label="Kokoro voice"
+                aria-label="Piper voice"
                 className="max-w-[165px] rounded-lg border border-current/15 bg-transparent px-2 py-1 text-[11px] outline-none"
               >
-                {KOKORO_VOICES.map((v) => (
-                  <option key={v.id} value={v.id} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                {PIPER_VOICES.map((v) => (
+                  <option
+                    key={v.id}
+                    value={v.id}
+                    className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                  >
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            ) : ttsEngine === 'edge' ? (
+              <select
+                value={edgeVoice}
+                onChange={(e) => {
+                  const nextVoice = e.target.value;
+                  bufferRunIdRef.current += 1;
+                  setPrefs((p) => ({...p, edgeVoice: nextVoice}));
+                  if (ttsStatus === 'playing' || ttsStatus === 'paused') {
+                    void playAudioEngineFromChunk('edge', ttsChunkIdx ?? 0, nextVoice, ttsSpeed);
+                  }
+                }}
+                aria-label="Edge voice"
+                className="max-w-[165px] rounded-lg border border-current/15 bg-transparent px-2 py-1 text-[11px] outline-none"
+              >
+                {EDGE_VOICES.map((v) => (
+                  <option
+                    key={v.id}
+                    value={v.id}
+                    className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                  >
                     {v.label}
                   </option>
                 ))}
@@ -1175,11 +1303,18 @@ export function ReaderModeModal({
                 aria-label="Browser voice"
                 className="max-w-[165px] rounded-lg border border-current/15 bg-transparent px-2 py-1 text-[11px] outline-none"
               >
-                <option value="" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                <option
+                  value=""
+                  className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                >
                   Default System Voice
                 </option>
                 {browserVoices.map((v) => (
-                  <option key={v.voiceURI} value={v.voiceURI} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                  <option
+                    key={v.voiceURI}
+                    value={v.voiceURI}
+                    className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                  >
                     {v.name} ({v.lang})
                   </option>
                 ))}
@@ -1189,13 +1324,21 @@ export function ReaderModeModal({
               value={ttsSpeed}
               onChange={(e) => {
                 const nextSpeed = Number(e.target.value);
-                bufferRunIdRef.current += 1;
                 setPrefs((p) => ({...p, speed: nextSpeed}));
-                if (ttsStatus === 'playing') {
+                if (ttsEngine === 'piper' && audioRef.current) {
+                  // Instant pitch-friendly speed change without re-generating!
+                  audioRef.current.playbackRate = nextSpeed;
+                } else if (ttsStatus === 'playing') {
                   if (ttsEngine === 'browser' && ttsBlockIdx !== null) {
                     playBrowserFromBlock(ttsBlockIdx, browserVoiceURI, nextSpeed);
-                  } else if (ttsEngine === 'kokoro') {
-                    void playKokoroFromChunk(ttsChunkIdx ?? 0, voiceId, nextSpeed);
+                  } else if (ttsEngine === 'edge') {
+                    bufferRunIdRef.current += 1;
+                    void playAudioEngineFromChunk(
+                      'edge',
+                      ttsChunkIdx ?? 0,
+                      edgeVoice,
+                      nextSpeed
+                    );
                   }
                 }
               }}
@@ -1203,7 +1346,11 @@ export function ReaderModeModal({
               className="rounded-lg border border-current/15 bg-transparent px-1.5 py-1 text-[11px] tabular-nums outline-none"
             >
               {TTS_SPEEDS.map((sp) => (
-                <option key={sp} value={sp} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                <option
+                  key={sp}
+                  value={sp}
+                  className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                >
                   {sp}×
                 </option>
               ))}
@@ -1299,7 +1446,7 @@ export function ReaderModeModal({
                 </div>
               </div>
 
-              {/* Rendered Prose (block-level so Kokoro TTS can highlight & jump on click) */}
+              {/* Rendered Prose */}
               {blocks.length > 0 ? (
                 <div className="prose-reader space-y-4 [&_a]:underline [&_a]:decoration-current/35 [&_a]:underline-offset-2 [&_blockquote]:border-l-2 [&_blockquote]:border-current/25 [&_blockquote]:pl-5 [&_blockquote]:italic [&_blockquote]:opacity-85 [&_h1]:mt-8 [&_h1]:text-[1.45em] [&_h1]:font-semibold [&_h2]:mt-7 [&_h2]:text-[1.25em] [&_h2]:font-semibold [&_h3]:mt-6 [&_h3]:text-[1.1em] [&_h3]:font-semibold [&_hr]:my-8 [&_hr]:border-current/15 [&_li]:my-1 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:text-pretty [&_ul]:list-disc [&_ul]:pl-6">
                   {blocks.map((block, idx) => {
@@ -1313,7 +1460,7 @@ export function ReaderModeModal({
                         onClick={
                           ttsOpen && block.speakable
                             ? () => {
-                                void playFromBlock(idx);
+                                playFromBlock(idx);
                               }
                             : undefined
                         }

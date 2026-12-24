@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {LiquidGlass} from 'apple-liquid-glass-webgl';
 import {
   ArrowLeft,
@@ -13,6 +13,7 @@ import {
   FileText,
   FlaskConical,
   FolderPlus,
+  Footprints,
   Gauge,
   GitBranch,
   HelpCircle,
@@ -46,6 +47,18 @@ import {
 } from 'lucide-react';
 import {BackupsModal} from './components/BackupsModal.tsx';
 import {BookSearchReplaceModal} from './components/BookSearchReplaceModal.tsx';
+import {
+  BreakLockOverlay,
+  BreakTimerModal,
+  formatMmSs,
+  loadBreakRuntime,
+  loadBreakSettings,
+  playAlarmTone,
+  saveBreakRuntime,
+  saveBreakSettings,
+  type BreakTimerRuntime,
+  type BreakTimerSettings,
+} from './components/BreakTimerModal.tsx';
 import {CharacterAvatar} from './components/CharacterAvatar.tsx';
 import {CharacterDirectory} from './components/CharacterDirectory.tsx';
 import {CharacterModal, type CharacterDraft} from './components/CharacterModal.tsx';
@@ -267,6 +280,15 @@ export default function App() {
   const [newTimelineModalOpen, setNewTimelineModalOpen] = useState(false);
   const [wallpaperModalOpen, setWallpaperModalOpen] = useState(false);
   const [backupsOpen, setBackupsOpen] = useState(false);
+  const [breakTimerOpen, setBreakTimerOpen] = useState(false);
+  const [breakSettings, setBreakSettings] = useState<BreakTimerSettings>(() =>
+    loadBreakSettings()
+  );
+  const [breakRuntime, setBreakRuntime] = useState<BreakTimerRuntime>(() =>
+    loadBreakRuntime(0)
+  );
+  const lastActivityRef = useRef<number>(Date.now());
+  const breakWordProjectRef = useRef<string | null>(null);
   const [linkNoteModalOpen, setLinkNoteModalOpen] = useState(false);
   const [selectedLinkText, setSelectedLinkText] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -899,6 +921,194 @@ export default function App() {
     [activeFile, activeFileContent]
   );
 
+  // Persist sedentary break timer settings & reload-proof lock state separately from book saves
+  useEffect(() => {
+    saveBreakSettings(breakSettings);
+  }, [breakSettings]);
+
+  useEffect(() => {
+    saveBreakRuntime(breakRuntime);
+  }, [breakRuntime]);
+
+  // Reset word-trigger baseline when switching books so opening a novel never fires immediately
+  useEffect(() => {
+    const pid = activeProject?.id ?? null;
+    if (pid === breakWordProjectRef.current) return;
+    breakWordProjectRef.current = pid;
+    setBreakRuntime((prev) =>
+      prev.wordsAtCycleStart === totalBookWords
+        ? prev
+        : {...prev, wordsAtCycleStart: totalBookWords}
+    );
+  }, [activeProject?.id, totalBookWords]);
+
+  const handleChangeBreakSettings = useCallback(
+    (next: BreakTimerSettings) => {
+      const enablingWords = !breakSettings.useWordTrigger && next.useWordTrigger;
+      const enablingTimer = !breakSettings.enabled && next.enabled;
+      setBreakSettings(next);
+      if (enablingWords || enablingTimer) {
+        setBreakRuntime((prev) => ({
+          ...prev,
+          wordsAtCycleStart: totalBookWords,
+          paused: false,
+        }));
+      }
+    },
+    [breakSettings.enabled, breakSettings.useWordTrigger, totalBookWords]
+  );
+
+  const triggerBreak = useCallback(
+    (reason = 'Time to Move') => {
+      const until = Date.now() + breakSettings.breakMinutes * 60 * 1000;
+      setBreakRuntime((prev) => ({
+        ...prev,
+        lockedUntil: until,
+        lockReason: reason,
+        breakActive: true,
+      }));
+      if (breakSettings.soundEnabled) {
+        playAlarmTone(breakSettings.alarmSound, breakSettings.alarmVolume);
+      }
+      if (
+        breakSettings.browserNotification &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        try {
+          new Notification('Time to take a break!', {
+            body: breakSettings.customMessage || 'Stand up, stretch, and rest your eyes.',
+          });
+        } catch {
+          // ignore notification blocks
+        }
+      }
+    },
+    [breakSettings]
+  );
+
+  const handleFinishBreak = useCallback(() => {
+    if (breakSettings.breakEndChime) {
+      playAlarmTone('chime', breakSettings.alarmVolume);
+    }
+    setBreakRuntime((prev) => ({
+      ...prev,
+      lockedUntil: null,
+      lockReason: '',
+      breakActive: false,
+      elapsedSec: 0,
+      wordsAtCycleStart: totalBookWords,
+      snoozesUsed: 0,
+      paused: !breakSettings.autoRestartAfterBreak,
+    }));
+  }, [
+    breakSettings.breakEndChime,
+    breakSettings.alarmVolume,
+    breakSettings.autoRestartAfterBreak,
+    totalBookWords,
+  ]);
+
+  const handleSnoozeBreak = useCallback(() => {
+    const targetElapsed = Math.max(
+      0,
+      breakSettings.intervalMinutes * 60 - breakSettings.snoozeMinutes * 60
+    );
+    setBreakRuntime((prev) => ({
+      ...prev,
+      lockedUntil: null,
+      lockReason: '',
+      breakActive: false,
+      snoozesUsed: prev.snoozesUsed + 1,
+      elapsedSec: breakSettings.useTimeTrigger ? targetElapsed : 0,
+      wordsAtCycleStart: totalBookWords,
+      paused: false,
+    }));
+  }, [
+    breakSettings.intervalMinutes,
+    breakSettings.snoozeMinutes,
+    breakSettings.useTimeTrigger,
+    totalBookWords,
+  ]);
+
+  // Passive user activity tracking (only active when idle pause is enabled)
+  useEffect(() => {
+    if (!breakSettings.enabled || !breakSettings.pauseWhenIdle) return;
+    const bump = () => {
+      lastActivityRef.current = Date.now();
+    };
+    window.addEventListener('pointerdown', bump, {passive: true});
+    window.addEventListener('keydown', bump, {passive: true});
+    window.addEventListener('input', bump, {passive: true});
+    window.addEventListener('scroll', bump, {passive: true});
+    return () => {
+      window.removeEventListener('pointerdown', bump);
+      window.removeEventListener('keydown', bump);
+      window.removeEventListener('input', bump);
+      window.removeEventListener('scroll', bump);
+    };
+  }, [breakSettings.enabled, breakSettings.pauseWhenIdle]);
+
+  // 1-second break timer loop (zero cost when disabled or locked)
+  const totalBookWordsRef = useRef(totalBookWords);
+  totalBookWordsRef.current = totalBookWords;
+  useEffect(() => {
+    if (!breakSettings.enabled || breakRuntime.paused || breakRuntime.lockedUntil) return;
+    const intervalSec = Math.max(1, breakSettings.intervalMinutes) * 60;
+    const idleLimitMs = Math.max(1, breakSettings.idleMinutes) * 60 * 1000;
+    const id = window.setInterval(() => {
+      if (breakSettings.pauseWhenHidden && document.hidden) return;
+      if (breakSettings.pauseWhenIdle && Date.now() - lastActivityRef.current > idleLimitMs) {
+        return;
+      }
+      setBreakRuntime((prev) => {
+        if (prev.lockedUntil) return prev;
+        const wordsDelta = Math.max(0, totalBookWordsRef.current - prev.wordsAtCycleStart);
+        if (breakSettings.useWordTrigger && wordsDelta >= breakSettings.wordThreshold) {
+          window.setTimeout(
+            () => triggerBreak(`${breakSettings.wordThreshold} Words Reached`),
+            0
+          );
+          return prev;
+        }
+        const nextElapsed = breakSettings.useTimeTrigger ? prev.elapsedSec + 1 : prev.elapsedSec;
+        if (breakSettings.useTimeTrigger && nextElapsed >= intervalSec) {
+          window.setTimeout(
+            () => triggerBreak(`${breakSettings.intervalMinutes} Minutes Elapsed`),
+            0
+          );
+          return {...prev, elapsedSec: nextElapsed};
+        }
+        if (nextElapsed === prev.elapsedSec) return prev;
+        return {...prev, elapsedSec: nextElapsed};
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [
+    breakSettings.enabled,
+    breakSettings.useTimeTrigger,
+    breakSettings.intervalMinutes,
+    breakSettings.useWordTrigger,
+    breakSettings.wordThreshold,
+    breakSettings.pauseWhenHidden,
+    breakSettings.pauseWhenIdle,
+    breakSettings.idleMinutes,
+    breakRuntime.paused,
+    breakRuntime.lockedUntil,
+    triggerBreak,
+  ]);
+
+  const breakRemainingSec = Math.max(0, breakSettings.intervalMinutes * 60 - breakRuntime.elapsedSec);
+  const breakWordsDelta = Math.max(0, totalBookWords - breakRuntime.wordsAtCycleStart);
+  const isBreakLocked =
+    typeof breakRuntime.lockedUntil === 'number' && breakRuntime.lockedUntil > Date.now();
+  const showBreakEdgeCue =
+    breakSettings.enabled &&
+    breakSettings.visualBorderCue &&
+    !isBreakLocked &&
+    !breakRuntime.paused &&
+    breakSettings.useTimeTrigger &&
+    breakRemainingSec <= 60;
+
   // Flush a queued repeated-word Find & Replace once the target note editor is ready
   useEffect(() => {
     const pending = pendingFindWordRef.current;
@@ -938,6 +1148,7 @@ export default function App() {
       !compileModalOpen &&
       !readerModeOpen &&
       !shortcutsOpen &&
+      !breakTimerOpen &&
       !linkNoteModalOpen &&
       !wallpaperModalOpen &&
       !customMetaOpen &&
@@ -1010,6 +1221,7 @@ export default function App() {
         !compileModalOpen &&
         !readerModeOpen &&
         !shortcutsOpen &&
+        !breakTimerOpen &&
         !linkNoteModalOpen &&
         !wallpaperModalOpen &&
         !customMetaOpen &&
@@ -1032,6 +1244,7 @@ export default function App() {
     compileModalOpen,
     readerModeOpen,
     shortcutsOpen,
+    breakTimerOpen,
     linkNoteModalOpen,
     wallpaperModalOpen,
     customMetaOpen,
@@ -3169,6 +3382,22 @@ export default function App() {
         onRun: () => setShortcutsOpen(true),
       },
       {
+        id: 'break-timer',
+        label: 'Break Timer Settings',
+        subtitle: 'Configure sedentary reminders, alarms, flash & lock',
+        keywords: 'break timer sedentary move walk stretch alarm lock health',
+        accent: '#10B981',
+        onRun: () => setBreakTimerOpen(true),
+      },
+      {
+        id: 'break-now',
+        label: 'Take a Break Now',
+        subtitle: 'Start your movement break screen immediately',
+        keywords: 'break now rest stretch pause lock',
+        accent: '#10B981',
+        onRun: () => triggerBreak('Manual Break'),
+      },
+      {
         id: 'ws-notes',
         label: 'Go to Notes & Chapters',
         subtitle: 'Switch workspace to Manuscript Editor',
@@ -3236,7 +3465,7 @@ export default function App() {
       }
     );
     return list;
-  }, [activeProject, activeFile, isDark, wpmSession, focusMode, scratchpadOpen]);
+  }, [activeProject, activeFile, isDark, wpmSession, focusMode, scratchpadOpen, triggerBreak]);
 
   return (
     <div className="relative h-screen w-screen overflow-hidden text-zinc-900 dark:text-zinc-100">
@@ -3980,6 +4209,36 @@ export default function App() {
                       }`}
                     >
                       <NotebookPen className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBreakTimerOpen(true)}
+                      title={
+                        breakSettings.enabled
+                          ? `Break timer: ${
+                              breakRuntime.paused
+                                ? 'Paused'
+                                : breakSettings.useTimeTrigger
+                                  ? `${formatMmSs(breakRemainingSec)} left`
+                                  : `${breakWordsDelta}/${breakSettings.wordThreshold} words`
+                            }`
+                          : 'Movement & break timer'
+                      }
+                      aria-label="Movement and break timer"
+                      className={`glass-btn relative h-8 w-8 p-0 ${
+                        breakSettings.enabled
+                          ? '!border-emerald-500/55 !text-emerald-600 dark:!text-emerald-300'
+                          : ''
+                      }`}
+                    >
+                      <Footprints className="h-3.5 w-3.5" />
+                      {breakSettings.enabled && (
+                        <span
+                          className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${
+                            breakRuntime.paused ? 'bg-amber-400' : 'animate-pulse bg-emerald-500'
+                          }`}
+                        />
+                      )}
                     </button>
                     <button
                       type="button"
@@ -5588,6 +5847,70 @@ export default function App() {
           }
         }}
       />
+
+      {/* Subtle pulsing edge-glow warning in the final 60s before a scheduled break */}
+      {showBreakEdgeCue && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-[80] animate-pulse ring-4 ring-inset ring-amber-400/50"
+        />
+      )}
+
+      {/* Compact live break countdown chip (only shown when enabled & not locked) */}
+      {breakSettings.enabled && !isBreakLocked && !isFocusActive && (
+        <button
+          type="button"
+          onClick={() => setBreakTimerOpen(true)}
+          title="Open break timer settings"
+          className="fixed bottom-4 left-4 z-30 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-white/80 px-2.5 py-1 text-[11px] font-medium text-zinc-800 shadow-sm backdrop-blur-md transition hover:scale-[1.03] dark:border-emerald-400/30 dark:bg-zinc-900/80 dark:text-zinc-100"
+        >
+          <Footprints
+            className={`h-3 w-3 ${
+              breakRuntime.paused ? 'text-amber-500' : 'text-emerald-500'
+            }`}
+          />
+          <span className="tabular-nums">
+            {breakRuntime.paused
+              ? 'Paused'
+              : breakSettings.useTimeTrigger
+                ? formatMmSs(breakRemainingSec)
+                : `${breakWordsDelta}/${breakSettings.wordThreshold}w`}
+          </span>
+        </button>
+      )}
+
+      <BreakTimerModal
+        open={breakTimerOpen}
+        settings={breakSettings}
+        runtime={breakRuntime}
+        currentBookWords={totalBookWords}
+        onChangeSettings={handleChangeBreakSettings}
+        onTogglePause={() =>
+          setBreakRuntime((prev) => ({...prev, paused: !prev.paused}))
+        }
+        onResetCycle={() =>
+          setBreakRuntime((prev) => ({
+            ...prev,
+            elapsedSec: 0,
+            wordsAtCycleStart: totalBookWords,
+            snoozesUsed: 0,
+            paused: false,
+          }))
+        }
+        onTriggerBreakNow={triggerBreak}
+        onClose={() => setBreakTimerOpen(false)}
+      />
+
+      {isBreakLocked && breakRuntime.lockedUntil !== null && (
+        <BreakLockOverlay
+          settings={breakSettings}
+          lockedUntil={breakRuntime.lockedUntil}
+          reason={breakRuntime.lockReason}
+          snoozesUsed={breakRuntime.snoozesUsed}
+          onFinish={handleFinishBreak}
+          onSnooze={handleSnoozeBreak}
+        />
+      )}
     </div>
   );
 }

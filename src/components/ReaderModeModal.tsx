@@ -13,6 +13,7 @@ import {
   SkipBack,
   SkipForward,
   Square,
+  Volume2,
   X,
 } from 'lucide-react';
 import type {KokoroTTS} from 'kokoro-js';
@@ -36,12 +37,16 @@ type ReaderWidth = 'narrow' | 'standard' | 'wide';
 
 const PREFS_KEY = 'author_hub_reader_prefs_v1';
 
+type TtsEngine = 'browser' | 'kokoro';
+
 interface ReaderPrefs {
   theme: PaperTheme;
   font: ReaderFont;
   size: number;
   width: ReaderWidth;
+  ttsEngine?: TtsEngine;
   voice?: string;
+  browserVoice?: string;
   speed?: number;
 }
 
@@ -65,6 +70,20 @@ const TTS_SPEEDS = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5] as const;
 
 let cachedKokoroPromise: Promise<KokoroTTS> | null = null;
 let cachedKokoroInstance: KokoroTTS | null = null;
+let cachedKokoroBackend: 'webgpu' | 'wasm' | null = null;
+
+async function hasUsableWebGpu(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !('gpu' in navigator)) return false;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const gpu = (navigator as any).gpu;
+    if (!gpu?.requestAdapter) return false;
+    const adapter = await gpu.requestAdapter({powerPreference: 'high-performance'});
+    return Boolean(adapter);
+  } catch {
+    return false;
+  }
+}
 
 async function loadKokoroModel(
   onProgress?: (pct: number, label: string) => void
@@ -75,7 +94,7 @@ async function loadKokoroModel(
   cachedKokoroPromise = (async () => {
     onProgress?.(4, 'Loading Kokoro engine…');
     const mod = await import('kokoro-js');
-    const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
+    const webGpuReady = await hasUsableWebGpu();
 
     const progress_callback = (info: {status?: string; progress?: number; file?: string}) => {
       if (info.status === 'progress' && typeof info.progress === 'number') {
@@ -88,8 +107,8 @@ async function loadKokoroModel(
       }
     };
 
-    try {
-      if (hasWebGpu) {
+    if (webGpuReady) {
+      try {
         onProgress?.(8, 'Initializing WebGPU…');
         const tts = await mod.KokoroTTS.from_pretrained(KOKORO_MODEL_ID, {
           dtype: 'fp32',
@@ -97,10 +116,11 @@ async function loadKokoroModel(
           progress_callback,
         });
         cachedKokoroInstance = tts;
+        cachedKokoroBackend = 'webgpu';
         return tts;
+      } catch {
+        // Fall back cleanly to quantized WASM if WebGPU fails shader compile
       }
-    } catch {
-      // Fall back cleanly to WASM quantized model
     }
 
     onProgress?.(10, 'Initializing ONNX (WASM)…');
@@ -110,6 +130,7 @@ async function loadKokoroModel(
       progress_callback,
     });
     cachedKokoroInstance = tts;
+    cachedKokoroBackend = 'wasm';
     return tts;
   })();
 
@@ -119,6 +140,100 @@ async function loadKokoroModel(
     cachedKokoroPromise = null;
     throw err;
   }
+}
+
+interface SpeechChunk {
+  blockIdx: number;
+  text: string;
+}
+
+/**
+ * Splits chapter blocks into short sentence-sized chunks (~150 chars max) so Kokoro
+ * starts playing the first sentence fast and buffers ahead smoothly without stalling.
+ */
+function buildSpeechChunks(blocks: ReadableBlock[]): SpeechChunk[] {
+  const chunks: SpeechChunk[] = [];
+  const maxChunkLen = 165;
+
+  const splitLongSentence = (sentence: string): string[] => {
+    const clean = sentence.replace(/\s+/g, ' ').trim();
+    if (!clean) return [];
+    if (clean.length <= maxChunkLen) return [clean];
+
+    // Split on natural clause breaks (, ; : —) first
+    const parts = clean.split(/(?<=[,;:\u2014])\s+/);
+    const out: string[] = [];
+    let current = '';
+    for (const part of parts) {
+      if (!part.trim()) continue;
+      if (!current) {
+        current = part;
+      } else if (current.length + 1 + part.length <= maxChunkLen) {
+        current += ' ' + part;
+      } else {
+        out.push(current.trim());
+        current = part;
+      }
+    }
+    if (current.trim()) out.push(current.trim());
+
+    // Final hard wrap on word boundaries if any single clause is still very long
+    const finalChunks: string[] = [];
+    for (const piece of out) {
+      if (piece.length <= maxChunkLen + 35) {
+        finalChunks.push(piece);
+        continue;
+      }
+      const words = piece.split(' ');
+      let buf = '';
+      for (const w of words) {
+        if (!buf) buf = w;
+        else if (buf.length + 1 + w.length <= maxChunkLen) buf += ' ' + w;
+        else {
+          finalChunks.push(buf);
+          buf = w;
+        }
+      }
+      if (buf) finalChunks.push(buf);
+    }
+    return finalChunks;
+  };
+
+  blocks.forEach((block, blockIdx) => {
+    if (!block.speakable) return;
+    const text = block.text.replace(/\s+/g, ' ').trim();
+    if (!text) return;
+
+    // Split into sentences while keeping closing quotes/parens attached
+    const rawSentences = text.match(/[^.!?…]+(?:[.!?…]+["'”’)]*|\s*$)/g) ?? [text];
+    let merged = '';
+    for (const raw of rawSentences) {
+      const s = raw.trim();
+      if (!s) continue;
+      if (s.length > maxChunkLen) {
+        if (merged) {
+          chunks.push({blockIdx, text: merged});
+          merged = '';
+        }
+        for (const sub of splitLongSentence(s)) {
+          chunks.push({blockIdx, text: sub});
+        }
+      } else if (!merged) {
+        merged = s;
+      } else if (merged.length + 1 + s.length <= maxChunkLen && s.length < 48) {
+        // Group tiny consecutive sentences so Kokoro avoids extra inference overhead
+        merged += ' ' + s;
+      } else {
+        chunks.push({blockIdx, text: merged});
+        merged = s;
+      }
+    }
+    if (merged) {
+      chunks.push({blockIdx, text: merged});
+    }
+  });
+
+  return chunks;
 }
 
 interface ReadableBlock {
@@ -168,7 +283,9 @@ function loadPrefs(defaultDark: boolean): ReaderPrefs {
         font: p.font === 'sans' || p.font === 'mono' || p.font === 'serif' ? p.font : 'serif',
         size: typeof p.size === 'number' && p.size >= 14 && p.size <= 24 ? p.size : 18,
         width: p.width === 'narrow' || p.width === 'wide' || p.width === 'standard' ? p.width : 'standard',
+        ttsEngine: p.ttsEngine === 'browser' || p.ttsEngine === 'kokoro' ? p.ttsEngine : 'kokoro',
         voice: typeof p.voice === 'string' && KOKORO_VOICES.some((v) => v.id === p.voice) ? p.voice : 'af_heart',
+        browserVoice: typeof p.browserVoice === 'string' ? p.browserVoice : '',
         speed: typeof p.speed === 'number' && p.speed >= 0.5 && p.speed <= 2 ? p.speed : 1.0,
       };
     }
@@ -180,7 +297,9 @@ function loadPrefs(defaultDark: boolean): ReaderPrefs {
     font: 'serif',
     size: 18,
     width: 'standard',
+    ttsEngine: 'kokoro',
     voice: 'af_heart',
+    browserVoice: '',
     speed: 1.0,
   };
 }
@@ -209,17 +328,23 @@ export function ReaderModeModal({
   const [scrollPct, setScrollPct] = useState(0);
   const scrollerRef = useRef<HTMLDivElement>(null);
 
-  // Kokoro / ONNX Text-to-Speech state
+  // Dual-engine Text-to-Speech state (Kokoro ONNX sentence streaming + instant Browser Voice)
   const [ttsOpen, setTtsOpen] = useState(false);
   const [ttsStatus, setTtsStatus] = useState<'idle' | 'loading' | 'generating' | 'playing' | 'paused' | 'error'>('idle');
   const [ttsProgress, setTtsProgress] = useState(0);
   const [ttsStatusText, setTtsStatusText] = useState('');
   const [ttsBlockIdx, setTtsBlockIdx] = useState<number | null>(null);
+  const [ttsChunkIdx, setTtsChunkIdx] = useState<number | null>(null);
+  const [bufferedCount, setBufferedCount] = useState(0);
   const [ttsError, setTtsError] = useState<string | null>(null);
+  const [browserVoices, setBrowserVoices] = useState<SpeechSynthesisVoice[]>([]);
+
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const ttsRunIdRef = useRef(0);
-  const ttsPrefetchRef = useRef<{key: string; promise: Promise<Blob>} | null>(null);
+  const bufferRunIdRef = useRef(0);
+  const audioCacheRef = useRef<Map<string, Blob>>(new Map());
+  const inFlightChunkRef = useRef<Map<string, Promise<Blob>>>(new Map());
   const blockRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   const activeNote = notes[currentIdx] ?? null;
@@ -228,12 +353,58 @@ export function ReaderModeModal({
     [activeNote]
   );
   const blocks = useMemo(() => splitHtmlIntoBlocks(safeHtml), [safeHtml]);
+  const speechChunks = useMemo(() => buildSpeechChunks(blocks), [blocks]);
+
+  const ttsEngine: TtsEngine = prefs.ttsEngine === 'browser' ? 'browser' : 'kokoro';
   const voiceId = prefs.voice ?? 'af_heart';
+  const browserVoiceURI = prefs.browserVoice ?? '';
   const ttsSpeed = prefs.speed ?? 1.0;
+
+  const activeNoteIdRef = useRef<string>('');
+  activeNoteIdRef.current = activeNote?.id ?? '';
+
+  const hasWebSpeech = typeof window !== 'undefined' && 'speechSynthesis' in window;
+
+  // Populate system voices for Browser Voice mode
+  useEffect(() => {
+    if (!hasWebSpeech) return;
+    const loadVoices = () => {
+      const list = window.speechSynthesis.getVoices();
+      const sorted = [...list].sort((a, b) => {
+        const aEn = a.lang.toLowerCase().startsWith('en') ? 0 : 1;
+        const bEn = b.lang.toLowerCase().startsWith('en') ? 0 : 1;
+        if (aEn !== bEn) return aEn - bEn;
+        const aNat = /natural|neural|google|samantha|daniel|aria|jenny|guy|enhanced/i.test(a.name) ? 0 : 1;
+        const bNat = /natural|neural|google|samantha|daniel|aria|jenny|guy|enhanced/i.test(b.name) ? 0 : 1;
+        if (aNat !== bNat) return aNat - bNat;
+        return a.name.localeCompare(b.name);
+      });
+      setBrowserVoices(sorted);
+    };
+    loadVoices();
+    window.speechSynthesis.addEventListener('voiceschanged', loadVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener('voiceschanged', loadVoices);
+    };
+  }, [hasWebSpeech]);
+
+  const chunkCacheKey = (noteId: string, cIdx: number, voice: string, speed: number) =>
+    `${noteId}::${cIdx}::${voice}::${speed}`;
+
+  const stopBrowserSpeech = () => {
+    if (hasWebSpeech) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+  };
 
   const stopTts = (keepBarOpen = true) => {
     ttsRunIdRef.current += 1;
-    ttsPrefetchRef.current = null;
+    bufferRunIdRef.current += 1;
+    stopBrowserSpeech();
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.src = '';
@@ -245,6 +416,7 @@ export function ReaderModeModal({
     }
     setTtsStatus('idle');
     setTtsBlockIdx(null);
+    setTtsChunkIdx(null);
     setTtsStatusText('');
     if (!keepBarOpen) {
       setTtsOpen(false);
@@ -267,6 +439,8 @@ export function ReaderModeModal({
   useEffect(() => {
     return () => {
       stopTts(false);
+      audioCacheRef.current.clear();
+      inFlightChunkRef.current.clear();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -274,6 +448,18 @@ export function ReaderModeModal({
   useEffect(() => {
     savePrefs(prefs);
   }, [prefs]);
+
+  // Reset buffered count when chapter, voice, or speed changes
+  useEffect(() => {
+    const noteId = activeNote?.id ?? '';
+    let count = 0;
+    for (let i = 0; i < speechChunks.length; i++) {
+      if (audioCacheRef.current.has(chunkCacheKey(noteId, i, voiceId, ttsSpeed))) {
+        count++;
+      }
+    }
+    setBufferedCount(count);
+  }, [activeNote?.id, speechChunks.length, voiceId, ttsSpeed]);
 
   const findNextSpeakable = (fromIdx: number, dir: 1 | -1 = 1): number => {
     let i = fromIdx;
@@ -284,13 +470,83 @@ export function ReaderModeModal({
     return -1;
   };
 
-  const synthesizeBlock = async (tts: KokoroTTS, text: string, voice: string, speed: number): Promise<Blob> => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const raw = await tts.generate(text, {voice: voice as any, speed});
-    return raw.toBlob();
+  const firstChunkIndexForBlock = (blockIdx: number): number => {
+    const idx = speechChunks.findIndex((c) => c.blockIdx >= blockIdx);
+    return idx;
   };
 
-  const playFromBlock = async (startIdx: number) => {
+  const getOrGenerateChunk = (
+    tts: KokoroTTS,
+    noteId: string,
+    cIdx: number,
+    voice: string,
+    speed: number
+  ): Promise<Blob> => {
+    const key = chunkCacheKey(noteId, cIdx, voice, speed);
+    const cached = audioCacheRef.current.get(key);
+    if (cached) return Promise.resolve(cached);
+
+    const existing = inFlightChunkRef.current.get(key);
+    if (existing) return existing;
+
+    const text = speechChunks[cIdx].text;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const promise = tts.generate(text, {voice: voice as any, speed}).then((raw) => {
+      const blob = raw.toBlob();
+      audioCacheRef.current.set(key, blob);
+      inFlightChunkRef.current.delete(key);
+      // Update buffered count for active chapter
+      if (activeNoteIdRef.current === noteId) {
+        let ready = 0;
+        for (let i = 0; i < speechChunks.length; i++) {
+          if (audioCacheRef.current.has(chunkCacheKey(noteId, i, voice, speed))) {
+            ready++;
+          }
+        }
+        setBufferedCount(ready);
+      }
+      return blob;
+    }).catch((err) => {
+      inFlightChunkRef.current.delete(key);
+      throw err;
+    });
+
+    inFlightChunkRef.current.set(key, promise);
+    return promise;
+  };
+
+  /**
+   * Continuously pre-generates upcoming sentences for the rest of the chapter
+   * sequentially in the background so playback glides with zero pause between sentences.
+   */
+  const startBackgroundBuffering = (
+    tts: KokoroTTS,
+    noteId: string,
+    fromChunkIdx: number,
+    voice: string,
+    speed: number
+  ) => {
+    const myBufRun = ++bufferRunIdRef.current;
+    void (async () => {
+      for (let i = fromChunkIdx; i < speechChunks.length; i++) {
+        if (bufferRunIdRef.current !== myBufRun) return;
+        const key = chunkCacheKey(noteId, i, voice, speed);
+        if (audioCacheRef.current.has(key)) continue;
+        try {
+          await getOrGenerateChunk(tts, noteId, i, voice, speed);
+        } catch {
+          return;
+        }
+      }
+    })();
+  };
+
+  const playBrowserFromBlock = (startIdx: number, voiceUriOverride?: string, speedOverride?: number) => {
+    if (!hasWebSpeech) {
+      setTtsStatus('error');
+      setTtsError('Browser speech synthesis is not supported here.');
+      return;
+    }
     const targetIdx = findNextSpeakable(startIdx, 1);
     if (targetIdx === -1) {
       setTtsStatus('idle');
@@ -299,7 +555,63 @@ export function ReaderModeModal({
       return;
     }
 
+    const useVoiceUri = voiceUriOverride ?? browserVoiceURI;
+    const useSpeed = speedOverride ?? ttsSpeed;
     const runId = ++ttsRunIdRef.current;
+    stopBrowserSpeech();
+    setTtsError(null);
+    setTtsOpen(true);
+    setTtsBlockIdx(targetIdx);
+    setTtsChunkIdx(null);
+    setTtsStatus('playing');
+    setTtsStatusText('');
+
+    const el = blockRefs.current[targetIdx];
+    if (el) el.scrollIntoView({behavior: 'smooth', block: 'center'});
+
+    const utter = new SpeechSynthesisUtterance(blocks[targetIdx].text);
+    const chosenVoice = browserVoices.find((v) => v.voiceURI === useVoiceUri);
+    if (chosenVoice) utter.voice = chosenVoice;
+    utter.rate = useSpeed;
+
+    utter.onend = () => {
+      if (ttsRunIdRef.current !== runId) return;
+      const nextIdx = findNextSpeakable(targetIdx + 1, 1);
+      if (nextIdx !== -1) {
+        playBrowserFromBlock(nextIdx, useVoiceUri, useSpeed);
+      } else {
+        setTtsStatus('idle');
+        setTtsBlockIdx(null);
+        setTtsStatusText('Finished reading chapter.');
+      }
+    };
+
+    utter.onerror = (ev) => {
+      if (ttsRunIdRef.current !== runId) return;
+      if (ev.error === 'canceled' || ev.error === 'interrupted') return;
+      setTtsStatus('error');
+      setTtsError('Browser voice playback interrupted.');
+    };
+
+    window.speechSynthesis.speak(utter);
+  };
+
+  const playKokoroFromChunk = async (
+    startChunkIdx: number,
+    voiceOverride?: string,
+    speedOverride?: number
+  ) => {
+    const noteId = activeNote?.id ?? '';
+    if (startChunkIdx < 0 || startChunkIdx >= speechChunks.length) {
+      setTtsStatus('idle');
+      setTtsBlockIdx(null);
+      setTtsChunkIdx(null);
+      setTtsStatusText('Nothing to read in this chapter.');
+      return;
+    }
+
+    const runId = ++ttsRunIdRef.current;
+    stopBrowserSpeech();
     setTtsError(null);
     setTtsOpen(true);
 
@@ -329,8 +641,8 @@ export function ReaderModeModal({
         setTtsStatus('error');
         setTtsError(
           err instanceof Error
-            ? `Kokoro TTS failed to load: ${err.message}`
-            : 'Could not load the Kokoro ONNX model in this browser.'
+            ? `Kokoro failed to load (${err.message}). Try switching to Browser Voice.`
+            : 'Could not load Kokoro ONNX. Try switching to Browser Voice.'
         );
         return;
       }
@@ -338,28 +650,26 @@ export function ReaderModeModal({
 
     if (ttsRunIdRef.current !== runId) return;
 
-    const currentVoice = voiceId;
-    const currentSpeed = ttsSpeed;
-    const blockText = blocks[targetIdx].text;
-    const cacheKey = `${activeNote?.id ?? ''}:${targetIdx}:${currentVoice}:${currentSpeed}`;
+    const currentVoice = voiceOverride ?? voiceId;
+    const currentSpeed = speedOverride ?? ttsSpeed;
+    const chunk = speechChunks[startChunkIdx];
+    const targetBlockIdx = chunk.blockIdx;
+    const wasCached = audioCacheRef.current.has(chunkCacheKey(noteId, startChunkIdx, currentVoice, currentSpeed));
 
-    setTtsBlockIdx(targetIdx);
-    setTtsStatus('generating');
-    setTtsStatusText(`Generating paragraph ${targetIdx + 1}…`);
+    setTtsBlockIdx(targetBlockIdx);
+    setTtsChunkIdx(startChunkIdx);
 
-    const el = blockRefs.current[targetIdx];
-    if (el) {
-      el.scrollIntoView({behavior: 'smooth', block: 'center'});
+    const el = blockRefs.current[targetBlockIdx];
+    if (el) el.scrollIntoView({behavior: 'smooth', block: 'center'});
+
+    if (!wasCached) {
+      setTtsStatus('generating');
+      setTtsStatusText(`Generating sentence ${startChunkIdx + 1} of ${speechChunks.length}…`);
     }
 
     let blob: Blob;
     try {
-      if (ttsPrefetchRef.current && ttsPrefetchRef.current.key === cacheKey) {
-        blob = await ttsPrefetchRef.current.promise;
-        ttsPrefetchRef.current = null;
-      } else {
-        blob = await synthesizeBlock(tts, blockText, currentVoice, currentSpeed);
-      }
+      blob = await getOrGenerateChunk(tts, noteId, startChunkIdx, currentVoice, currentSpeed);
     } catch (err) {
       if (ttsRunIdRef.current !== runId) return;
       setTtsStatus('error');
@@ -369,16 +679,8 @@ export function ReaderModeModal({
 
     if (ttsRunIdRef.current !== runId) return;
 
-    // Prefetch next speakable paragraph in background for seamless flow
-    const nextIdx = findNextSpeakable(targetIdx + 1, 1);
-    if (nextIdx !== -1) {
-      const nextKey = `${activeNote?.id ?? ''}:${nextIdx}:${currentVoice}:${currentSpeed}`;
-      const nextPromise = synthesizeBlock(tts, blocks[nextIdx].text, currentVoice, currentSpeed);
-      nextPromise.catch(() => {});
-      ttsPrefetchRef.current = {key: nextKey, promise: nextPromise};
-    } else {
-      ttsPrefetchRef.current = null;
-    }
+    // Immediately keep buffering the rest of the chapter in the background!
+    startBackgroundBuffering(tts, noteId, startChunkIdx + 1, currentVoice, currentSpeed);
 
     const url = URL.createObjectURL(blob);
     audioUrlRef.current = url;
@@ -391,11 +693,12 @@ export function ReaderModeModal({
         URL.revokeObjectURL(url);
         audioUrlRef.current = null;
       }
-      if (nextIdx !== -1) {
-        void playFromBlock(nextIdx);
+      if (startChunkIdx + 1 < speechChunks.length) {
+        void playKokoroFromChunk(startChunkIdx + 1, currentVoice, currentSpeed);
       } else {
         setTtsStatus('idle');
         setTtsBlockIdx(null);
+        setTtsChunkIdx(null);
         setTtsStatusText('Finished reading chapter.');
       }
     };
@@ -418,7 +721,37 @@ export function ReaderModeModal({
     }
   };
 
+  const playFromBlock = (startIdx: number) => {
+    if (ttsEngine === 'browser') {
+      playBrowserFromBlock(startIdx);
+      return;
+    }
+    const cIdx = firstChunkIndexForBlock(startIdx);
+    if (cIdx === -1) {
+      setTtsStatus('idle');
+      setTtsBlockIdx(null);
+      setTtsStatusText('Nothing to read in this chapter.');
+      return;
+    }
+    void playKokoroFromChunk(cIdx);
+  };
+
   const handleTogglePlayPause = () => {
+    if (ttsEngine === 'browser' && hasWebSpeech) {
+      if (ttsStatus === 'playing') {
+        window.speechSynthesis.pause();
+        setTtsStatus('paused');
+        return;
+      }
+      if (ttsStatus === 'paused') {
+        window.speechSynthesis.resume();
+        setTtsStatus('playing');
+        return;
+      }
+      playBrowserFromBlock(ttsBlockIdx ?? 0);
+      return;
+    }
+
     if (ttsStatus === 'playing' && audioRef.current) {
       audioRef.current.pause();
       setTtsStatus('paused');
@@ -429,7 +762,29 @@ export function ReaderModeModal({
       setTtsStatus('playing');
       return;
     }
-    void playFromBlock(ttsBlockIdx ?? 0);
+    if (ttsChunkIdx !== null) {
+      void playKokoroFromChunk(ttsChunkIdx);
+    } else {
+      playFromBlock(ttsBlockIdx ?? 0);
+    }
+  };
+
+  const switchEngine = (next: TtsEngine) => {
+    if (next === ttsEngine) return;
+    const resumeBlock = ttsBlockIdx;
+    const wasPlaying = ttsStatus === 'playing';
+    stopTts(true);
+    setPrefs((p) => ({...p, ttsEngine: next}));
+    if (wasPlaying && resumeBlock !== null) {
+      window.setTimeout(() => {
+        if (next === 'browser') {
+          playBrowserFromBlock(resumeBlock);
+        } else {
+          const cIdx = firstChunkIndexForBlock(resumeBlock);
+          if (cIdx !== -1) void playKokoroFromChunk(cIdx);
+        }
+      }, 40);
+    }
   };
 
   const goTo = (nextIdx: number) => {
@@ -658,17 +1013,43 @@ export function ReaderModeModal({
         </div>
       </header>
 
-      {/* Collapsible Kokoro / ONNX Text-to-Speech Bar */}
+      {/* Collapsible Dual-Engine Text-to-Speech Bar (Browser Voice or Kokoro ONNX Streaming) */}
       {ttsOpen && (
         <div
           className={`animate-fade-slide-up flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b px-4 py-2 text-xs backdrop-blur-md transition-colors duration-300 ${chromeCls}`}
         >
-          <div className="flex items-center gap-1.5">
+          {/* Engine Switcher + Transport */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center rounded-lg border border-current/15 p-0.5 text-[10.5px]">
+              <button
+                type="button"
+                onClick={() => switchEngine('browser')}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
+                  ttsEngine === 'browser' ? 'bg-[#007AFF] text-white' : 'opacity-70 hover:opacity-100'
+                }`}
+                title="Instant built-in browser text-to-speech (zero download)"
+              >
+                <Volume2 className="h-3 w-3" />
+                Browser
+              </button>
+              <button
+                type="button"
+                onClick={() => switchEngine('kokoro')}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
+                  ttsEngine === 'kokoro' ? 'bg-[#007AFF] text-white' : 'opacity-70 hover:opacity-100'
+                }`}
+                title="Local Kokoro AI voice with sentence streaming & background buffering"
+              >
+                <Headphones className="h-3 w-3" />
+                Kokoro AI
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => {
                 const prev = ttsBlockIdx !== null ? findNextSpeakable(ttsBlockIdx - 1, -1) : -1;
-                if (prev !== -1) void playFromBlock(prev);
+                if (prev !== -1) playFromBlock(prev);
               }}
               disabled={ttsBlockIdx === null || ttsBlockIdx <= 0}
               aria-label="Previous paragraph"
@@ -693,7 +1074,7 @@ export function ReaderModeModal({
                 {ttsStatus === 'loading'
                   ? 'Loading…'
                   : ttsStatus === 'generating'
-                    ? 'Speaking…'
+                    ? 'Starting…'
                     : ttsStatus === 'playing'
                       ? 'Pause'
                       : ttsStatus === 'paused'
@@ -705,7 +1086,7 @@ export function ReaderModeModal({
               type="button"
               onClick={() => {
                 const next = ttsBlockIdx !== null ? findNextSpeakable(ttsBlockIdx + 1, 1) : findNextSpeakable(0, 1);
-                if (next !== -1) void playFromBlock(next);
+                if (next !== -1) playFromBlock(next);
               }}
               disabled={blocks.length === 0}
               aria-label="Next paragraph"
@@ -724,6 +1105,7 @@ export function ReaderModeModal({
             </button>
           </div>
 
+          {/* Status & Background Buffer Progress */}
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:justify-center">
             {ttsStatus === 'loading' ? (
               <div className="flex w-full max-w-xs items-center gap-2">
@@ -739,37 +1121,83 @@ export function ReaderModeModal({
               </div>
             ) : ttsError ? (
               <span className="truncate text-[11px] font-medium text-red-500">{ttsError}</span>
-            ) : (
-              <span className="truncate text-[11px] opacity-70">
+            ) : ttsEngine === 'kokoro' ? (
+              <span className="truncate text-[11px] opacity-75 tabular-nums">
                 {ttsStatusText ||
                   (ttsBlockIdx !== null
-                    ? `Kokoro ONNX · Paragraph ${ttsBlockIdx + 1} of ${blocks.length}`
-                    : 'Kokoro ONNX · Click any paragraph to read from there')}
+                    ? `Kokoro ${cachedKokoroBackend ? `(${cachedKokoroBackend.toUpperCase()})` : ''} · Sentence ${(ttsChunkIdx ?? 0) + 1}/${speechChunks.length} · ${bufferedCount}/${speechChunks.length} buffered`
+                    : speechChunks.length > 0
+                      ? `Kokoro AI · ${speechChunks.length} short sentences${bufferedCount > 0 ? ` (${bufferedCount} cached)` : ''}`
+                      : 'Kokoro AI · Ready')}
+              </span>
+            ) : (
+              <span className="truncate text-[11px] opacity-75">
+                {ttsStatusText ||
+                  (ttsBlockIdx !== null
+                    ? `Browser Voice · Paragraph ${ttsBlockIdx + 1} of ${blocks.length}`
+                    : 'Browser Voice · Instant playback, click any paragraph')}
               </span>
             )}
           </div>
 
+          {/* Voice & Speed Pickers */}
           <div className="flex items-center gap-1.5">
-            <select
-              value={voiceId}
-              onChange={(e) => {
-                setPrefs((p) => ({...p, voice: e.target.value}));
-                ttsPrefetchRef.current = null;
-              }}
-              aria-label="Kokoro voice"
-              className="rounded-lg border border-current/15 bg-transparent px-2 py-1 text-[11px] outline-none"
-            >
-              {KOKORO_VOICES.map((v) => (
-                <option key={v.id} value={v.id} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
-                  {v.label}
+            {ttsEngine === 'kokoro' ? (
+              <select
+                value={voiceId}
+                onChange={(e) => {
+                  const nextVoice = e.target.value;
+                  bufferRunIdRef.current += 1;
+                  setPrefs((p) => ({...p, voice: nextVoice}));
+                  if (ttsStatus === 'playing' || ttsStatus === 'paused') {
+                    void playKokoroFromChunk(ttsChunkIdx ?? 0, nextVoice, ttsSpeed);
+                  }
+                }}
+                aria-label="Kokoro voice"
+                className="max-w-[165px] rounded-lg border border-current/15 bg-transparent px-2 py-1 text-[11px] outline-none"
+              >
+                {KOKORO_VOICES.map((v) => (
+                  <option key={v.id} value={v.id} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <select
+                value={browserVoiceURI}
+                onChange={(e) => {
+                  const nextUri = e.target.value;
+                  setPrefs((p) => ({...p, browserVoice: nextUri}));
+                  if (ttsStatus === 'playing' && ttsBlockIdx !== null) {
+                    playBrowserFromBlock(ttsBlockIdx, nextUri, ttsSpeed);
+                  }
+                }}
+                aria-label="Browser voice"
+                className="max-w-[165px] rounded-lg border border-current/15 bg-transparent px-2 py-1 text-[11px] outline-none"
+              >
+                <option value="" className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                  Default System Voice
                 </option>
-              ))}
-            </select>
+                {browserVoices.map((v) => (
+                  <option key={v.voiceURI} value={v.voiceURI} className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100">
+                    {v.name} ({v.lang})
+                  </option>
+                ))}
+              </select>
+            )}
             <select
               value={ttsSpeed}
               onChange={(e) => {
-                setPrefs((p) => ({...p, speed: Number(e.target.value)}));
-                ttsPrefetchRef.current = null;
+                const nextSpeed = Number(e.target.value);
+                bufferRunIdRef.current += 1;
+                setPrefs((p) => ({...p, speed: nextSpeed}));
+                if (ttsStatus === 'playing') {
+                  if (ttsEngine === 'browser' && ttsBlockIdx !== null) {
+                    playBrowserFromBlock(ttsBlockIdx, browserVoiceURI, nextSpeed);
+                  } else if (ttsEngine === 'kokoro') {
+                    void playKokoroFromChunk(ttsChunkIdx ?? 0, voiceId, nextSpeed);
+                  }
+                }
               }}
               aria-label="Speaking speed"
               className="rounded-lg border border-current/15 bg-transparent px-1.5 py-1 text-[11px] tabular-nums outline-none"

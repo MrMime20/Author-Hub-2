@@ -3,7 +3,6 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
-  Cloud,
   Cpu,
   Headphones,
   List,
@@ -28,14 +27,19 @@ interface ReaderModeModalProps {
   notes: FlatNoteRef[];
   initialNoteId: string | null;
   defaultDark?: boolean;
+  sharedMode?: boolean;
+  noCopy?: boolean;
+  watermark?: string;
+  exitLabel?: string;
   onSelectNote?: (noteId: string) => void;
+  onSpeakingChange?: (speaking: boolean) => void;
   onClose: () => void;
 }
 
 type PaperTheme = 'light' | 'sepia' | 'dark';
 type ReaderFont = 'serif' | 'sans' | 'mono';
 type ReaderWidth = 'narrow' | 'standard' | 'wide';
-type TtsEngine = 'browser' | 'piper' | 'edge';
+type TtsEngine = 'browser' | 'piper';
 
 const PREFS_KEY = 'author_hub_reader_prefs_v1';
 
@@ -46,38 +50,36 @@ interface ReaderPrefs {
   width: ReaderWidth;
   ttsEngine?: TtsEngine;
   piperVoice?: string;
-  edgeVoice?: string;
   browserVoice?: string;
   speed?: number;
 }
 
-const PIPER_VOICES: ReadonlyArray<{id: string; label: string}> = [
-  {id: 'en_US-amy-medium', label: 'Amy (US · Female)'},
-  {id: 'en_US-lessac-medium', label: 'Lessac (US · Female)'},
-  {id: 'en_US-hfc_female-medium', label: 'HFC (US · Female)'},
-  {id: 'en_US-kristin-medium', label: 'Kristin (US · Female)'},
-  {id: 'en_US-ryan-medium', label: 'Ryan (US · Male)'},
-  {id: 'en_US-hfc_male-medium', label: 'HFC (US · Male)'},
-  {id: 'en_US-joe-medium', label: 'Joe (US · Male)'},
-  {id: 'en_US-kusal-medium', label: 'Kusal (US · Male)'},
-  {id: 'en_GB-alba-medium', label: 'Alba (UK · Female)'},
-  {id: 'en_GB-cori-medium', label: 'Cori (UK · Female)'},
-  {id: 'en_GB-jenny_dioco-medium', label: 'Jenny (UK · Female)'},
-  {id: 'en_GB-alan-medium', label: 'Alan (UK · Male)'},
-  {id: 'en_GB-northern_english_male-medium', label: 'Northern (UK · Male)'},
-];
-
-const EDGE_VOICES: ReadonlyArray<{id: string; label: string}> = [
-  {id: 'en-US-AriaNeural', label: 'Aria (US · Female)'},
-  {id: 'en-US-JennyNeural', label: 'Jenny (US · Female)'},
-  {id: 'en-US-EmmaNeural', label: 'Emma (US · Female)'},
-  {id: 'en-US-GuyNeural', label: 'Guy (US · Male)'},
-  {id: 'en-US-AndrewNeural', label: 'Andrew (US · Male)'},
-  {id: 'en-US-BrianNeural', label: 'Brian (US · Male)'},
-  {id: 'en-GB-SoniaNeural', label: 'Sonia (UK · Female)'},
-  {id: 'en-GB-LibbyNeural', label: 'Libby (UK · Female)'},
-  {id: 'en-GB-RyanNeural', label: 'Ryan (UK · Male)'},
-  {id: 'en-AU-NatashaNeural', label: 'Natasha (AU · Female)'},
+const PIPER_VOICES: ReadonlyArray<{id: string; label: string; tier: 'high' | 'medium'}> = [
+  // High Quality (100MB+ — noticeably better prosody & pacing)
+  {id: 'en_US-lessac-high', label: '★ Lessac High (US · Female)', tier: 'high'},
+  {id: 'en_US-ryan-high', label: '★ Ryan High (US · Male)', tier: 'high'},
+  {id: 'en_US-libritts-high', label: '★ LibriTTS High (US · Studio)', tier: 'high'},
+  {id: 'en_US-ljspeech-high', label: '★ LJSpeech High (US · Female)', tier: 'high'},
+  {id: 'en_GB-cori-high', label: '★ Cori High (UK · Female)', tier: 'high'},
+  // Clean Medium (faster download, great for everyday drafting)
+  {id: 'en_US-libritts_r-medium', label: 'LibriTTS-R (US · Clean Studio)', tier: 'medium'},
+  {id: 'en_US-amy-medium', label: 'Amy (US · Female)', tier: 'medium'},
+  {id: 'en_US-lessac-medium', label: 'Lessac (US · Female)', tier: 'medium'},
+  {id: 'en_US-hfc_female-medium', label: 'HFC (US · Female)', tier: 'medium'},
+  {id: 'en_US-kristin-medium', label: 'Kristin (US · Female)', tier: 'medium'},
+  {id: 'en_US-ljspeech-medium', label: 'LJSpeech (US · Female)', tier: 'medium'},
+  {id: 'en_US-ryan-medium', label: 'Ryan (US · Male)', tier: 'medium'},
+  {id: 'en_US-hfc_male-medium', label: 'HFC (US · Male)', tier: 'medium'},
+  {id: 'en_US-bryce-medium', label: 'Bryce (US · Male)', tier: 'medium'},
+  {id: 'en_US-john-medium', label: 'John (US · Male)', tier: 'medium'},
+  {id: 'en_US-norman-medium', label: 'Norman (US · Male)', tier: 'medium'},
+  {id: 'en_US-joe-medium', label: 'Joe (US · Male)', tier: 'medium'},
+  {id: 'en_US-kusal-medium', label: 'Kusal (US · Male)', tier: 'medium'},
+  {id: 'en_GB-alba-medium', label: 'Alba (UK · Female)', tier: 'medium'},
+  {id: 'en_GB-cori-medium', label: 'Cori (UK · Female)', tier: 'medium'},
+  {id: 'en_GB-jenny_dioco-medium', label: 'Jenny (UK · Female)', tier: 'medium'},
+  {id: 'en_GB-alan-medium', label: 'Alan (UK · Male)', tier: 'medium'},
+  {id: 'en_GB-northern_english_male-medium', label: 'Northern (UK · Male)', tier: 'medium'},
 ];
 
 const TTS_SPEEDS = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5] as const;
@@ -162,7 +164,7 @@ class PiperWorkerClient {
     const id = this.nextId++;
     const blob = await new Promise<Blob>((resolve, reject) => {
       this.pending.set(id, {resolve, reject, onProgress});
-      worker.postMessage({type: 'predict', id, voiceId, text});
+      worker.postMessage({type: 'predict', id, voiceId, text, pauseMs: 280});
     });
     this.readyVoices.add(voiceId);
     return blob;
@@ -170,18 +172,6 @@ class PiperWorkerClient {
 }
 
 const piperClient = new PiperWorkerClient();
-
-async function synthesizeEdgeTts(text: string, voice: string, speed: number): Promise<Blob> {
-  const mod = await import('edge-tts-universal/browser');
-  const pct = Math.round((speed - 1) * 100);
-  const rate = `${pct >= 0 ? '+' : ''}${pct}%`;
-  const client = new mod.EdgeTTSBrowser(text, voice, {rate});
-  const result = await client.synthesize();
-  if (!result.audio || result.audio.size === 0) {
-    throw new Error('No audio returned by Edge TTS.');
-  }
-  return result.audio;
-}
 
 // ---------------------------------------------------------------------------
 // Block & sentence chunk helpers
@@ -292,10 +282,7 @@ function loadPrefs(defaultDark: boolean): ReaderPrefs {
     const raw = localStorage.getItem(PREFS_KEY);
     if (raw) {
       const p = JSON.parse(raw) as Partial<ReaderPrefs>;
-      const engine: TtsEngine =
-        p.ttsEngine === 'browser' || p.ttsEngine === 'piper' || p.ttsEngine === 'edge'
-          ? p.ttsEngine
-          : 'piper';
+      const engine: TtsEngine = p.ttsEngine === 'browser' ? 'browser' : 'piper';
       return {
         theme:
           p.theme === 'sepia' || p.theme === 'dark' || p.theme === 'light'
@@ -313,11 +300,7 @@ function loadPrefs(defaultDark: boolean): ReaderPrefs {
         piperVoice:
           typeof p.piperVoice === 'string' && PIPER_VOICES.some((v) => v.id === p.piperVoice)
             ? p.piperVoice
-            : 'en_US-amy-medium',
-        edgeVoice:
-          typeof p.edgeVoice === 'string' && EDGE_VOICES.some((v) => v.id === p.edgeVoice)
-            ? p.edgeVoice
-            : 'en-US-AriaNeural',
+            : 'en_US-lessac-high',
         browserVoice: typeof p.browserVoice === 'string' ? p.browserVoice : '',
         speed: typeof p.speed === 'number' && p.speed >= 0.5 && p.speed <= 2 ? p.speed : 1.0,
       };
@@ -331,8 +314,7 @@ function loadPrefs(defaultDark: boolean): ReaderPrefs {
     size: 18,
     width: 'standard',
     ttsEngine: 'piper',
-    piperVoice: 'en_US-amy-medium',
-    edgeVoice: 'en-US-AriaNeural',
+    piperVoice: 'en_US-lessac-high',
     browserVoice: '',
     speed: 1.0,
   };
@@ -353,7 +335,12 @@ export function ReaderModeModal({
   notes,
   initialNoteId,
   defaultDark = false,
+  sharedMode = false,
+  noCopy = false,
+  watermark,
+  exitLabel,
   onSelectNote,
+  onSpeakingChange,
   onClose,
 }: ReaderModeModalProps) {
   const [prefs, setPrefs] = useState<ReaderPrefs>(() => loadPrefs(defaultDark));
@@ -362,7 +349,7 @@ export function ReaderModeModal({
   const [scrollPct, setScrollPct] = useState(0);
   const scrollerRef = useRef<HTMLDivElement>(null);
 
-  // Triple-engine non-blocking TTS state: Piper AI (Worker + OPFS), Edge Neural, Browser Voice
+  // Dual-engine non-blocking TTS state: Piper AI (Web Worker + OPFS) & Browser Voice
   const [ttsOpen, setTtsOpen] = useState(false);
   const [ttsStatus, setTtsStatus] = useState<
     'idle' | 'loading' | 'generating' | 'playing' | 'paused' | 'error'
@@ -389,15 +376,10 @@ export function ReaderModeModal({
     [activeNote]
   );
   const blocks = useMemo(() => splitHtmlIntoBlocks(safeHtml), [safeHtml]);
-  const ttsEngine: TtsEngine =
-    prefs.ttsEngine === 'browser' || prefs.ttsEngine === 'edge' ? prefs.ttsEngine : 'piper';
-  const speechChunks = useMemo(
-    () => buildSpeechChunks(blocks, ttsEngine === 'edge' ? 360 : 210),
-    [blocks, ttsEngine]
-  );
+  const ttsEngine: TtsEngine = prefs.ttsEngine === 'browser' ? 'browser' : 'piper';
+  const speechChunks = useMemo(() => buildSpeechChunks(blocks, 210), [blocks]);
 
   const piperVoice = prefs.piperVoice ?? 'en_US-amy-medium';
-  const edgeVoice = prefs.edgeVoice ?? 'en-US-AriaNeural';
   const browserVoiceURI = prefs.browserVoice ?? '';
   const ttsSpeed = prefs.speed ?? 1.0;
 
@@ -432,8 +414,7 @@ export function ReaderModeModal({
     };
   }, [hasWebSpeech]);
 
-  const activeVoiceKey =
-    ttsEngine === 'piper' ? `piper:${piperVoice}` : `edge:${edgeVoice}:${ttsSpeed}`;
+  const activeVoiceKey = `piper:${piperVoice}`;
 
   const chunkCacheKey = (noteId: string, cIdx: number, voiceKey: string) =>
     `${noteId}::${cIdx}::${voiceKey}`;
@@ -472,6 +453,26 @@ export function ReaderModeModal({
   };
 
   useEffect(() => {
+    if (!open || !noCopy) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && ['c', 'x', 'a', 's', 'p', 'u'].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+      }
+    };
+    const onBlock = (e: Event) => {
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey, true);
+    document.addEventListener('copy', onBlock, true);
+    document.addEventListener('cut', onBlock, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('copy', onBlock, true);
+      document.removeEventListener('cut', onBlock, true);
+    };
+  }, [open, noCopy]);
+
+  useEffect(() => {
     if (!open) {
       stopTts(false);
       return;
@@ -497,6 +498,16 @@ export function ReaderModeModal({
   }, [prefs]);
 
   useEffect(() => {
+    const active =
+      open && (ttsStatus === 'playing' || ttsStatus === 'loading' || ttsStatus === 'generating');
+    onSpeakingChange?.(active);
+  }, [open, ttsStatus, onSpeakingChange]);
+
+  useEffect(() => {
+    return () => onSpeakingChange?.(false);
+  }, [onSpeakingChange]);
+
+  useEffect(() => {
     const noteId = activeNote?.id ?? '';
     let count = 0;
     for (let i = 0; i < speechChunks.length; i++) {
@@ -520,14 +531,12 @@ export function ReaderModeModal({
     speechChunks.findIndex((c) => c.blockIdx >= blockIdx);
 
   const getOrGenerateChunk = (
-    engine: 'piper' | 'edge',
     noteId: string,
     cIdx: number,
     voice: string,
-    speed: number,
     onProgress?: (pct: number, label: string) => void
   ): Promise<Blob> => {
-    const voiceKey = engine === 'piper' ? `piper:${voice}` : `edge:${voice}:${speed}`;
+    const voiceKey = `piper:${voice}`;
     const key = chunkCacheKey(noteId, cIdx, voiceKey);
     const cached = audioCacheRef.current.get(key);
     if (cached) return Promise.resolve(cached);
@@ -536,12 +545,8 @@ export function ReaderModeModal({
     if (existing) return existing;
 
     const text = speechChunks[cIdx].text;
-    const genPromise =
-      engine === 'piper'
-        ? piperClient.predict(voice, text, onProgress)
-        : synthesizeEdgeTts(text, voice, speed);
-
-    const tracked = genPromise
+    const tracked = piperClient
+      .predict(voice, text, onProgress)
       .then((blob) => {
         audioCacheRef.current.set(key, blob);
         inFlightChunkRef.current.delete(key);
@@ -565,27 +570,16 @@ export function ReaderModeModal({
     return tracked;
   };
 
-  const startBackgroundBuffering = (
-    engine: 'piper' | 'edge',
-    noteId: string,
-    fromChunkIdx: number,
-    voice: string,
-    speed: number
-  ) => {
+  const startBackgroundBuffering = (noteId: string, fromChunkIdx: number, voice: string) => {
     const myBufRun = ++bufferRunIdRef.current;
-    const voiceKey = engine === 'piper' ? `piper:${voice}` : `edge:${voice}:${speed}`;
-    // Limit background lookahead for Edge to 4 chunks ahead to be polite to the endpoint;
-    // Piper runs locally in a Web Worker so it can buffer the whole chapter smoothly!
-    const maxEnd =
-      engine === 'edge' ? Math.min(speechChunks.length, fromChunkIdx + 4) : speechChunks.length;
-
+    const voiceKey = `piper:${voice}`;
     void (async () => {
-      for (let i = fromChunkIdx; i < maxEnd; i++) {
+      for (let i = fromChunkIdx; i < speechChunks.length; i++) {
         if (bufferRunIdRef.current !== myBufRun) return;
         const key = chunkCacheKey(noteId, i, voiceKey);
         if (audioCacheRef.current.has(key)) continue;
         try {
-          await getOrGenerateChunk(engine, noteId, i, voice, speed);
+          await getOrGenerateChunk(noteId, i, voice);
         } catch {
           return;
         }
@@ -652,8 +646,7 @@ export function ReaderModeModal({
     window.speechSynthesis.speak(utter);
   };
 
-  const playAudioEngineFromChunk = async (
-    engine: 'piper' | 'edge',
+  const playPiperFromChunk = async (
     startChunkIdx: number,
     voiceOverride?: string,
     speedOverride?: number
@@ -682,13 +675,11 @@ export function ReaderModeModal({
       audioUrlRef.current = null;
     }
 
-    const currentVoice = voiceOverride ?? (engine === 'piper' ? piperVoice : edgeVoice);
+    const currentVoice = voiceOverride ?? piperVoice;
     const currentSpeed = speedOverride ?? ttsSpeed;
-    const voiceKey =
-      engine === 'piper' ? `piper:${currentVoice}` : `edge:${currentVoice}:${currentSpeed}`;
+    const voiceKey = `piper:${currentVoice}`;
 
-    // If Piper voice isn't loaded in the worker yet, show live download progress
-    if (engine === 'piper' && !piperClient.isVoiceReady(currentVoice)) {
+    if (!piperClient.isVoiceReady(currentVoice)) {
       setTtsStatus('loading');
       setTtsProgress(3);
       setTtsStatusText('Loading Piper worker & OPFS voice…');
@@ -703,8 +694,8 @@ export function ReaderModeModal({
         setTtsStatus('error');
         setTtsError(
           err instanceof Error
-            ? `Piper failed: ${err.message}. Try Browser Voice or Edge.`
-            : 'Piper failed to load. Try Browser Voice or Edge.'
+            ? `Piper could not load (${err.message}). Try Browser Voice.`
+            : 'Piper failed to load. Try Browser Voice.'
         );
         return;
       }
@@ -724,38 +715,28 @@ export function ReaderModeModal({
 
     if (!wasCached) {
       setTtsStatus('generating');
-      setTtsStatusText(
-        engine === 'piper'
-          ? `Piper generating sentence ${startChunkIdx + 1}…`
-          : `Streaming Edge Neural sentence ${startChunkIdx + 1}…`
-      );
+      setTtsStatusText(`Piper generating sentence ${startChunkIdx + 1}…`);
     }
 
     let blob: Blob;
     try {
-      blob = await getOrGenerateChunk(engine, noteId, startChunkIdx, currentVoice, currentSpeed);
+      blob = await getOrGenerateChunk(noteId, startChunkIdx, currentVoice);
     } catch (err) {
       if (ttsRunIdRef.current !== runId) return;
       setTtsStatus('error');
       const msg = err instanceof Error ? err.message : 'Speech generation failed.';
-      setTtsError(
-        engine === 'edge'
-          ? `Edge TTS blocked by browser/network (${msg}). Switch to Piper AI or Browser Voice.`
-          : `Piper error: ${msg}`
-      );
+      setTtsError(`Piper error: ${msg}`);
       return;
     }
 
     if (ttsRunIdRef.current !== runId) return;
 
-    // Immediately buffer upcoming sentences in the background (Web Worker for Piper = zero freeze!)
-    startBackgroundBuffering(engine, noteId, startChunkIdx + 1, currentVoice, currentSpeed);
+    startBackgroundBuffering(noteId, startChunkIdx + 1, currentVoice);
 
     const url = URL.createObjectURL(blob);
     audioUrlRef.current = url;
     const audio = new Audio(url);
-    // For Piper, apply playbackRate cleanly so changing speed works instantaneously without re-generating!
-    audio.playbackRate = engine === 'piper' ? currentSpeed : 1.0;
+    audio.playbackRate = currentSpeed;
     audioRef.current = audio;
 
     audio.onended = () => {
@@ -765,7 +746,7 @@ export function ReaderModeModal({
         audioUrlRef.current = null;
       }
       if (startChunkIdx + 1 < speechChunks.length) {
-        void playAudioEngineFromChunk(engine, startChunkIdx + 1, currentVoice, currentSpeed);
+        void playPiperFromChunk(startChunkIdx + 1, currentVoice, currentSpeed);
       } else {
         setTtsStatus('idle');
         setTtsBlockIdx(null);
@@ -804,7 +785,7 @@ export function ReaderModeModal({
       setTtsStatusText('Nothing to read in this chapter.');
       return;
     }
-    void playAudioEngineFromChunk(ttsEngine, cIdx);
+    void playPiperFromChunk(cIdx);
   };
 
   const handleTogglePlayPause = () => {
@@ -833,8 +814,8 @@ export function ReaderModeModal({
       setTtsStatus('playing');
       return;
     }
-    if (ttsEngine !== 'browser' && ttsChunkIdx !== null) {
-      void playAudioEngineFromChunk(ttsEngine, ttsChunkIdx);
+    if (ttsEngine === 'piper' && ttsChunkIdx !== null) {
+      void playPiperFromChunk(ttsChunkIdx);
     } else {
       playFromBlock(ttsBlockIdx ?? 0);
     }
@@ -852,7 +833,7 @@ export function ReaderModeModal({
           playBrowserFromBlock(resumeBlock);
         } else {
           const cIdx = Math.max(0, firstChunkIndexForBlock(resumeBlock));
-          void playAudioEngineFromChunk(next, cIdx);
+          void playPiperFromChunk(cIdx);
         }
       }, 40);
     }
@@ -937,10 +918,14 @@ export function ReaderModeModal({
 
   return (
     <div
-      className={`animate-glass-backdrop fixed inset-0 z-[105] flex flex-col transition-colors duration-300 ${paperCls}`}
+      className={`animate-glass-backdrop fixed inset-0 z-[105] flex flex-col transition-colors duration-300 ${paperCls} ${
+        noCopy ? 'select-none print:hidden' : ''
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label="Reader Mode"
+      onContextMenu={noCopy ? (e) => e.preventDefault() : undefined}
+      onDragStart={noCopy ? (e) => e.preventDefault() : undefined}
     >
       {/* Subtle Top Reading Progress Bar */}
       <div className="h-[3px] w-full shrink-0 bg-black/5 dark:bg-white/10">
@@ -965,7 +950,15 @@ export function ReaderModeModal({
             <span className="hidden sm:inline">Contents</span>
           </button>
           <div className="min-w-0 pl-1">
-            <div className="truncate text-xs font-semibold">{bookTitle}</div>
+            <div className="truncate text-xs font-semibold">
+              {bookTitle}
+              {sharedMode && (
+                <span className="ml-2 text-[10.5px] font-normal opacity-55">
+                  · {watermark || 'Read-Only Preview'}
+                  {noCopy ? ' · Copy disabled' : ''}
+                </span>
+              )}
+            </div>
             <div className="truncate text-[10.5px] opacity-65">
               {activeNote
                 ? `Chapter ${currentIdx + 1} of ${notes.length} · ${activeMeta.mins} min read`
@@ -1055,7 +1048,7 @@ export function ReaderModeModal({
             </button>
           </div>
 
-          {/* Listen (Piper AI Worker / Edge Neural / Browser Voice) */}
+          {/* Listen (Piper AI Worker / Browser Voice) */}
           <button
             type="button"
             onClick={() => {
@@ -1070,7 +1063,7 @@ export function ReaderModeModal({
                 ? 'border-[#007AFF]/60 bg-[#007AFF]/14 text-[#0058B8] dark:border-[#5AC8FA]/50 dark:bg-[#5AC8FA]/18 dark:text-[#7DD3FC]'
                 : 'border-current/15 hover:bg-current/10'
             }`}
-            title="Read aloud with Piper AI (Web Worker), Edge Neural, or Browser Voice"
+            title="Read aloud with Piper AI (Web Worker) or Browser Voice"
           >
             <Headphones className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Listen</span>
@@ -1085,12 +1078,12 @@ export function ReaderModeModal({
             className="inline-flex items-center gap-1 rounded-lg border border-current/15 px-2.5 py-1 text-xs font-medium transition hover:bg-current/10"
           >
             <X className="h-3.5 w-3.5" />
-            Exit
+            {exitLabel || 'Exit'}
           </button>
         </div>
       </header>
 
-      {/* Triple-Engine TTS Control Bar */}
+      {/* Dual-Engine TTS Control Bar */}
       {ttsOpen && (
         <div
           className={`animate-fade-slide-up flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b px-4 py-2 text-xs backdrop-blur-md transition-colors duration-300 ${chromeCls}`}
@@ -1104,21 +1097,10 @@ export function ReaderModeModal({
                 className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
                   ttsEngine === 'piper' ? 'bg-[#007AFF] text-white' : 'opacity-70 hover:opacity-100'
                 }`}
-                title="Piper AI runs in a background Web Worker (OPFS cached, never freezes UI)"
+                title="Piper AI runs in a background Web Worker (cached locally, never freezes UI)"
               >
                 <Cpu className="h-3 w-3" />
                 Piper AI
-              </button>
-              <button
-                type="button"
-                onClick={() => switchEngine('edge')}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
-                  ttsEngine === 'edge' ? 'bg-[#007AFF] text-white' : 'opacity-70 hover:opacity-100'
-                }`}
-                title="Microsoft Edge neural voices (zero download, zero CPU; requires online access)"
-              >
-                <Cloud className="h-3 w-3" />
-                Edge
               </button>
               <button
                 type="button"
@@ -1218,17 +1200,10 @@ export function ReaderModeModal({
               <span className="truncate text-[11px] opacity-75 tabular-nums">
                 {ttsStatusText ||
                   (ttsBlockIdx !== null
-                    ? `Piper Worker · ${(ttsChunkIdx ?? 0) + 1}/${speechChunks.length} · ${bufferedCount}/${speechChunks.length} buffered`
+                    ? `Piper AI · ${(ttsChunkIdx ?? 0) + 1}/${speechChunks.length} · ${bufferedCount}/${speechChunks.length} buffered`
                     : speechChunks.length > 0
-                      ? `Piper AI (Web Worker · OPFS) · ${speechChunks.length} chunks${bufferedCount > 0 ? ` (${bufferedCount} cached)` : ''}`
+                      ? `Piper AI (background worker) · ${speechChunks.length} chunks${bufferedCount > 0 ? ` (${bufferedCount} cached)` : ''}`
                       : 'Piper AI · Ready')}
-              </span>
-            ) : ttsEngine === 'edge' ? (
-              <span className="truncate text-[11px] opacity-75 tabular-nums">
-                {ttsStatusText ||
-                  (ttsBlockIdx !== null
-                    ? `Edge Neural · ${(ttsChunkIdx ?? 0) + 1}/${speechChunks.length} · ${bufferedCount} cached`
-                    : 'Edge Neural · Cloud voices (falls back cleanly if blocked)')}
               </span>
             ) : (
               <span className="truncate text-[11px] opacity-75">
@@ -1250,45 +1225,40 @@ export function ReaderModeModal({
                   bufferRunIdRef.current += 1;
                   setPrefs((p) => ({...p, piperVoice: nextVoice}));
                   if (ttsStatus === 'playing' || ttsStatus === 'paused') {
-                    void playAudioEngineFromChunk('piper', ttsChunkIdx ?? 0, nextVoice, ttsSpeed);
+                    void playPiperFromChunk(ttsChunkIdx ?? 0, nextVoice, ttsSpeed);
                   }
                 }}
                 aria-label="Piper voice"
                 className="max-w-[165px] rounded-lg border border-current/15 bg-transparent px-2 py-1 text-[11px] outline-none"
               >
-                {PIPER_VOICES.map((v) => (
-                  <option
-                    key={v.id}
-                    value={v.id}
-                    className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                  >
-                    {v.label}
-                  </option>
-                ))}
-              </select>
-            ) : ttsEngine === 'edge' ? (
-              <select
-                value={edgeVoice}
-                onChange={(e) => {
-                  const nextVoice = e.target.value;
-                  bufferRunIdRef.current += 1;
-                  setPrefs((p) => ({...p, edgeVoice: nextVoice}));
-                  if (ttsStatus === 'playing' || ttsStatus === 'paused') {
-                    void playAudioEngineFromChunk('edge', ttsChunkIdx ?? 0, nextVoice, ttsSpeed);
-                  }
-                }}
-                aria-label="Edge voice"
-                className="max-w-[165px] rounded-lg border border-current/15 bg-transparent px-2 py-1 text-[11px] outline-none"
-              >
-                {EDGE_VOICES.map((v) => (
-                  <option
-                    key={v.id}
-                    value={v.id}
-                    className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
-                  >
-                    {v.label}
-                  </option>
-                ))}
+                <optgroup
+                  label="High Quality (100MB+ · Best Sound)"
+                  className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                >
+                  {PIPER_VOICES.filter((v) => v.tier === 'high').map((v) => (
+                    <option
+                      key={v.id}
+                      value={v.id}
+                      className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                    >
+                      {v.label}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup
+                  label="Medium (Faster Download)"
+                  className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                >
+                  {PIPER_VOICES.filter((v) => v.tier === 'medium').map((v) => (
+                    <option
+                      key={v.id}
+                      value={v.id}
+                      className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                    >
+                      {v.label}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
             ) : (
               <select
@@ -1328,18 +1298,8 @@ export function ReaderModeModal({
                 if (ttsEngine === 'piper' && audioRef.current) {
                   // Instant pitch-friendly speed change without re-generating!
                   audioRef.current.playbackRate = nextSpeed;
-                } else if (ttsStatus === 'playing') {
-                  if (ttsEngine === 'browser' && ttsBlockIdx !== null) {
-                    playBrowserFromBlock(ttsBlockIdx, browserVoiceURI, nextSpeed);
-                  } else if (ttsEngine === 'edge') {
-                    bufferRunIdRef.current += 1;
-                    void playAudioEngineFromChunk(
-                      'edge',
-                      ttsChunkIdx ?? 0,
-                      edgeVoice,
-                      nextSpeed
-                    );
-                  }
+                } else if (ttsStatus === 'playing' && ttsEngine === 'browser' && ttsBlockIdx !== null) {
+                  playBrowserFromBlock(ttsBlockIdx, browserVoiceURI, nextSpeed);
                 }
               }}
               aria-label="Speaking speed"

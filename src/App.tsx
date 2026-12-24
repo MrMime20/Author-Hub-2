@@ -56,6 +56,8 @@ import {
   playAlarmTone,
   saveBreakRuntime,
   saveBreakSettings,
+  speakBreakAlert,
+  todayStamp,
   type BreakTimerRuntime,
   type BreakTimerSettings,
 } from './components/BreakTimerModal.tsx';
@@ -89,6 +91,14 @@ import {
   type QuickJumpTarget,
 } from './components/QuickSwitcherModal.tsx';
 import {ReaderModeModal} from './components/ReaderModeModal.tsx';
+import {ShareBookModal} from './components/ShareBookModal.tsx';
+import {
+  decodeReaderShareHash,
+  parseReaderSnapshotJson,
+  parseSingleBookJson,
+  payloadToFlatNoteRefs,
+  type ReaderSharePayload,
+} from './utils/bookShare.ts';
 import {
   RichTextEditor,
   type RichTextEditorActions,
@@ -281,6 +291,9 @@ export default function App() {
   const [wallpaperModalOpen, setWallpaperModalOpen] = useState(false);
   const [backupsOpen, setBackupsOpen] = useState(false);
   const [breakTimerOpen, setBreakTimerOpen] = useState(false);
+  const [readerTtsSpeaking, setReaderTtsSpeaking] = useState(false);
+  const [shareBookProjectId, setShareBookProjectId] = useState<string | null>(null);
+  const [sharedReaderPayload, setSharedReaderPayload] = useState<ReaderSharePayload | null>(null);
   const [breakSettings, setBreakSettings] = useState<BreakTimerSettings>(() =>
     loadBreakSettings()
   );
@@ -970,6 +983,9 @@ export default function App() {
       if (breakSettings.soundEnabled) {
         playAlarmTone(breakSettings.alarmSound, breakSettings.alarmVolume);
       }
+      if (breakSettings.spokenAlert) {
+        speakBreakAlert(breakSettings.spokenMessage);
+      }
       if (
         breakSettings.browserNotification &&
         typeof Notification !== 'undefined' &&
@@ -991,6 +1007,7 @@ export default function App() {
     if (breakSettings.breakEndChime) {
       playAlarmTone('chime', breakSettings.alarmVolume);
     }
+    const today = todayStamp();
     setBreakRuntime((prev) => ({
       ...prev,
       lockedUntil: null,
@@ -1000,6 +1017,10 @@ export default function App() {
       wordsAtCycleStart: totalBookWords,
       snoozesUsed: 0,
       paused: !breakSettings.autoRestartAfterBreak,
+      breaksToday: prev.breaksDate === today ? prev.breaksToday + 1 : 1,
+      breaksTotal: (prev.breaksTotal ?? 0) + 1,
+      breaksDate: today,
+      warningPlayed: false,
     }));
   }, [
     breakSettings.breakEndChime,
@@ -1022,6 +1043,7 @@ export default function App() {
       elapsedSec: breakSettings.useTimeTrigger ? targetElapsed : 0,
       wordsAtCycleStart: totalBookWords,
       paused: false,
+      warningPlayed: false,
     }));
   }, [
     breakSettings.intervalMinutes,
@@ -1051,12 +1073,16 @@ export default function App() {
   // 1-second break timer loop (zero cost when disabled or locked)
   const totalBookWordsRef = useRef(totalBookWords);
   totalBookWordsRef.current = totalBookWords;
+  const readerTtsSpeakingRef = useRef(readerTtsSpeaking);
+  readerTtsSpeakingRef.current = readerTtsSpeaking;
   useEffect(() => {
     if (!breakSettings.enabled || breakRuntime.paused || breakRuntime.lockedUntil) return;
     const intervalSec = Math.max(1, breakSettings.intervalMinutes) * 60;
+    const warnLeadSec = Math.max(0, breakSettings.warningMinutes) * 60;
     const idleLimitMs = Math.max(1, breakSettings.idleMinutes) * 60 * 1000;
     const id = window.setInterval(() => {
       if (breakSettings.pauseWhenHidden && document.hidden) return;
+      if (breakSettings.pauseDuringReadAloud && readerTtsSpeakingRef.current) return;
       if (breakSettings.pauseWhenIdle && Date.now() - lastActivityRef.current > idleLimitMs) {
         return;
       }
@@ -1076,10 +1102,28 @@ export default function App() {
             () => triggerBreak(`${breakSettings.intervalMinutes} Minutes Elapsed`),
             0
           );
-          return {...prev, elapsedSec: nextElapsed};
+          return {...prev, elapsedSec: nextElapsed, warningPlayed: false};
         }
-        if (nextElapsed === prev.elapsedSec) return prev;
-        return {...prev, elapsedSec: nextElapsed};
+        const nextRemaining = intervalSec - nextElapsed;
+        const shouldWarnChime =
+          breakSettings.useTimeTrigger &&
+          breakSettings.warningChime &&
+          warnLeadSec > 0 &&
+          !prev.warningPlayed &&
+          nextRemaining <= warnLeadSec &&
+          nextRemaining > 0;
+        if (shouldWarnChime) {
+          window.setTimeout(
+            () => playAlarmTone('pulse', Math.max(0.15, breakSettings.alarmVolume * 0.6)),
+            0
+          );
+        }
+        if (nextElapsed === prev.elapsedSec && !shouldWarnChime) return prev;
+        return {
+          ...prev,
+          elapsedSec: nextElapsed,
+          warningPlayed: shouldWarnChime ? true : prev.warningPlayed,
+        };
       });
     }, 1000);
     return () => window.clearInterval(id);
@@ -1090,8 +1134,12 @@ export default function App() {
     breakSettings.useWordTrigger,
     breakSettings.wordThreshold,
     breakSettings.pauseWhenHidden,
+    breakSettings.pauseDuringReadAloud,
     breakSettings.pauseWhenIdle,
     breakSettings.idleMinutes,
+    breakSettings.warningMinutes,
+    breakSettings.warningChime,
+    breakSettings.alarmVolume,
     breakRuntime.paused,
     breakRuntime.lockedUntil,
     triggerBreak,
@@ -1101,13 +1149,35 @@ export default function App() {
   const breakWordsDelta = Math.max(0, totalBookWords - breakRuntime.wordsAtCycleStart);
   const isBreakLocked =
     typeof breakRuntime.lockedUntil === 'number' && breakRuntime.lockedUntil > Date.now();
+  const breakWarnLeadSec = Math.max(0, breakSettings.warningMinutes) * 60;
   const showBreakEdgeCue =
     breakSettings.enabled &&
     breakSettings.visualBorderCue &&
+    breakWarnLeadSec > 0 &&
     !isBreakLocked &&
     !breakRuntime.paused &&
     breakSettings.useTimeTrigger &&
-    breakRemainingSec <= 60;
+    breakRemainingSec <= breakWarnLeadSec;
+
+  // Detect shared Reader-Only links (#read=...) automatically on load or hash change
+  useEffect(() => {
+    const checkHash = () => {
+      if (!window.location.hash.startsWith('#read=')) return;
+      void decodeReaderShareHash(window.location.hash).then((payload) => {
+        if (payload) {
+          setSharedReaderPayload(payload);
+        } else {
+          setNotice({
+            text: 'Could not open that shared reader link — it may be incomplete or corrupted.',
+            tone: 'error',
+          });
+        }
+      });
+    };
+    checkHash();
+    window.addEventListener('hashchange', checkHash);
+    return () => window.removeEventListener('hashchange', checkHash);
+  }, []);
 
   // Flush a queued repeated-word Find & Replace once the target note editor is ready
   useEffect(() => {
@@ -1171,6 +1241,11 @@ export default function App() {
         e.preventDefault();
         if (wpmTrackerRef.current) handleTogglePauseWpm();
         else handleStartWpm();
+        return;
+      }
+      if (!mod && e.altKey && e.shiftKey && (e.code === 'KeyB' || key === 'b')) {
+        e.preventDefault();
+        setBreakTimerOpen((prev) => !prev);
         return;
       }
       if (!mod && e.altKey && e.shiftKey && (e.code === 'KeyS' || key === 's')) {
@@ -3104,15 +3179,46 @@ export default function App() {
 
     try {
       const text = await file.text();
+
+      // 1) Single-book JSON (.authorbook.json) — safely adds as a NEW book without overwriting account data!
+      const singleBook = parseSingleBookJson(
+        text,
+        state.projects.map((p) => p.title)
+      );
+      if (singleBook) {
+        setState((prev) => ({
+          ...prev,
+          projects: [singleBook, ...prev.projects],
+          activeProjectId: singleBook.id,
+        }));
+        setNotice({
+          text: `Imported "${singleBook.title}" as a new book. Your existing books are untouched!`,
+          tone: 'info',
+        });
+        return;
+      }
+
+      // 2) Reader-Only Snapshot (.authorread.json) — opens directly in read-only preview!
+      const readerSnap = parseReaderSnapshotJson(text);
+      if (readerSnap) {
+        setSharedReaderPayload(readerSnap);
+        setNotice({text: `Opened read-only preview of "${readerSnap.title}".`, tone: 'info'});
+        return;
+      }
+
+      // 3) Full library backup JSON — confirm before replacing
       const parsed = parseImportedState(text);
       if (!parsed) {
-        setNotice({text: 'That file is not a valid Author Hub 2 JSON backup.', tone: 'error'});
+        setNotice({
+          text: 'That file is not a valid Author Hub backup, book export, or reader preview file.',
+          tone: 'error',
+        });
         return;
       }
       setPendingConfirm({
-        title: 'Import backup file?',
+        title: 'Import full backup file?',
         description: `Replacing your current library with "${file.name}" will overwrite your local books, characters, and notes.`,
-        confirmLabel: 'Import',
+        confirmLabel: 'Import & Replace',
         destructive: true,
         onConfirm: () => {
           setState(parsed);
@@ -3121,7 +3227,7 @@ export default function App() {
         },
       });
     } catch {
-      setNotice({text: 'Could not read that backup file.', tone: 'error'});
+      setNotice({text: 'Could not read that file.', tone: 'error'});
     }
   };
 
@@ -3352,9 +3458,19 @@ export default function App() {
         id: 'compile',
         label: 'Compile Manuscript',
         subtitle: 'Export your book as a formatted manuscript',
-        keywords: 'compile export manuscript pdf html markdown',
+        keywords: 'compile export manuscript pdf html markdown epub',
         accent: '#EC4899',
         onRun: () => setCompileModalOpen(true),
+      },
+      {
+        id: 'share-book',
+        label: 'Share & Export Book',
+        subtitle: 'Create a Reader-Only link or single-book JSON file',
+        keywords: 'share link reader only preview export book json friend',
+        accent: '#007AFF',
+        onRun: () => {
+          if (activeProject) setShareBookProjectId(activeProject.id);
+        },
       },
       {
         id: 'backups',
@@ -3513,6 +3629,7 @@ export default function App() {
               setProjectModal({open: true, mode: 'edit', target: project})
             }
             onDuplicateProject={handleDuplicateProject}
+            onShareProject={(project) => setShareBookProjectId(project.id)}
             onLinkSeries={(project) => setSeriesModalProjectId(project.id)}
             onTogglePinProject={handleTogglePinProject}
             onDeleteProject={handleRequestDeleteProject}
@@ -4166,7 +4283,7 @@ export default function App() {
                       type="button"
                       onClick={handleGoogleAuthClick}
                       disabled={driveBusy}
-                      className="glass-btn-primary flex-1 px-3 py-2 text-xs font-medium"
+                      className="glass-btn-primary min-w-0 flex-1 truncate px-3 py-2 text-xs font-medium"
                     >
                       {driveBusy
                         ? 'Connecting...'
@@ -4182,7 +4299,7 @@ export default function App() {
                         onClick={handleGoogleSignOut}
                         title="Sign out of Google Drive"
                         aria-label="Sign out of Google Drive"
-                        className="glass-btn h-8 w-8 p-0 text-zinc-600 dark:text-zinc-300"
+                        className="glass-btn h-8 w-8 shrink-0 p-0 text-zinc-600 dark:text-zinc-300"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -4194,17 +4311,20 @@ export default function App() {
                         disabled={driveBusy}
                         title="Sync now"
                         aria-label="Sync now"
-                        className="glass-btn h-8 w-8 p-0"
+                        className="glass-btn h-8 w-8 shrink-0 p-0"
                       >
                         <RefreshCw className={`h-3.5 w-3.5 ${driveBusy ? 'animate-spin' : ''}`} />
                       </button>
                     )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1 border-t border-white/30 pt-2 dark:border-white/[0.08]">
                     <button
                       type="button"
                       onClick={() => setScratchpadOpen((v) => !v)}
                       title="Global scratchpad (Ctrl/Cmd+Shift+J)"
                       aria-label="Toggle global scratchpad"
-                      className={`glass-btn h-8 w-8 p-0 ${
+                      className={`glass-btn h-8 flex-1 p-0 ${
                         scratchpadOpen ? '!border-amber-500/60 !text-amber-600 dark:!text-amber-300' : ''
                       }`}
                     >
@@ -4222,10 +4342,10 @@ export default function App() {
                                   ? `${formatMmSs(breakRemainingSec)} left`
                                   : `${breakWordsDelta}/${breakSettings.wordThreshold} words`
                             }`
-                          : 'Movement & break timer'
+                          : 'Break timer'
                       }
-                      aria-label="Movement and break timer"
-                      className={`glass-btn relative h-8 w-8 p-0 ${
+                      aria-label="Break timer"
+                      className={`glass-btn relative h-8 flex-1 p-0 ${
                         breakSettings.enabled
                           ? '!border-emerald-500/55 !text-emerald-600 dark:!text-emerald-300'
                           : ''
@@ -4234,7 +4354,7 @@ export default function App() {
                       <Footprints className="h-3.5 w-3.5" />
                       {breakSettings.enabled && (
                         <span
-                          className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${
+                          className={`absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full ${
                             breakRuntime.paused ? 'bg-amber-400' : 'animate-pulse bg-emerald-500'
                           }`}
                         />
@@ -4245,7 +4365,7 @@ export default function App() {
                       onClick={() => setShortcutsOpen(true)}
                       title="Keyboard shortcuts & help (Shift+?)"
                       aria-label="Keyboard shortcuts"
-                      className="glass-btn h-8 w-8 p-0"
+                      className="glass-btn h-8 flex-1 p-0"
                     >
                       <HelpCircle className="h-3.5 w-3.5" />
                     </button>
@@ -4254,7 +4374,7 @@ export default function App() {
                       onClick={() => setWallpaperModalOpen(true)}
                       title="Background & appearance"
                       aria-label="Background and appearance"
-                      className="glass-btn h-8 w-8 p-0"
+                      className="glass-btn h-8 flex-1 p-0"
                     >
                       <ImageIcon className="h-3.5 w-3.5" />
                     </button>
@@ -4263,7 +4383,7 @@ export default function App() {
                       onClick={handleToggleTheme}
                       title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
                       aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-                      className="glass-btn h-8 w-8 p-0"
+                      className="glass-btn h-8 flex-1 p-0"
                     >
                       {isDark ? (
                         <Sun className="h-3.5 w-3.5" />
@@ -5530,6 +5650,7 @@ export default function App() {
           notes={allBookNotes}
           initialNoteId={activeFile?.id ?? allBookNotes[0]?.id ?? null}
           defaultDark={isDark}
+          onSpeakingChange={setReaderTtsSpeaking}
           onSelectNote={(noteId) => {
             setWorkspaceSection('notes');
             setNotesViewMode('editor');
@@ -5900,6 +6021,46 @@ export default function App() {
         onTriggerBreakNow={triggerBreak}
         onClose={() => setBreakTimerOpen(false)}
       />
+
+      <ShareBookModal
+        open={shareBookProjectId !== null}
+        project={
+          shareBookProjectId
+            ? state.projects.find((p) => p.id === shareBookProjectId) ?? null
+            : null
+        }
+        notes={
+          shareBookProjectId
+            ? collectNotesWithPath(
+                state.projects.find((p) => p.id === shareBookProjectId)?.nodes ?? []
+              )
+            : []
+        }
+        onNotice={(text, tone) => setNotice({text, tone: tone ?? 'info'})}
+        onClose={() => setShareBookProjectId(null)}
+      />
+
+      {sharedReaderPayload && (
+        <ReaderModeModal
+          open
+          bookTitle={sharedReaderPayload.title}
+          bookSubtitle={sharedReaderPayload.subtitle}
+          notes={payloadToFlatNoteRefs(sharedReaderPayload)}
+          initialNoteId={sharedReaderPayload.chapters[0]?.id ?? null}
+          defaultDark={isDark}
+          sharedMode
+          noCopy={sharedReaderPayload.noCopy}
+          watermark={sharedReaderPayload.watermark}
+          exitLabel="Close Preview"
+          onSpeakingChange={setReaderTtsSpeaking}
+          onClose={() => {
+            setSharedReaderPayload(null);
+            if (window.location.hash.startsWith('#read=')) {
+              window.history.replaceState(null, '', window.location.pathname + window.location.search);
+            }
+          }}
+        />
+      )}
 
       {isBreakLocked && breakRuntime.lockedUntil !== null && (
         <BreakLockOverlay

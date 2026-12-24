@@ -67,6 +67,9 @@ export default defineConfig(() => {
         },
       },
     ],
+    worker: {
+      format: 'es' as const,
+    },
     optimizeDeps: {
       include: [
         'react',
@@ -76,6 +79,7 @@ export default defineConfig(() => {
         'tinymce',
         'apple-liquid-glass-webgl',
       ],
+      exclude: ['@mintplex-labs/piper-tts-web', 'onnxruntime-web'],
     },
     resolve: {
       dedupe: ['react', 'react-dom'],

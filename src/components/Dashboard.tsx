@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Share2,
   Sun,
   Trash2,
   Upload,
@@ -39,6 +40,7 @@ interface DashboardProps {
   onCreateProject: () => void;
   onEditProject: (project: Project) => void;
   onDuplicateProject: (project: Project) => void;
+  onShareProject: (project: Project) => void;
   onLinkSeries: (project: Project) => void;
   onTogglePinProject: (id: string) => void;
   onDeleteProject: (project: Project) => void;
@@ -67,6 +69,7 @@ export function Dashboard({
   onCreateProject,
   onEditProject,
   onDuplicateProject,
+  onShareProject,
   onLinkSeries,
   onTogglePinProject,
   onDeleteProject,
@@ -460,6 +463,15 @@ export function Dashboard({
                             </button>
                             <button
                               type="button"
+                              onClick={() => onShareProject(project)}
+                              title="Share reader link or export book JSON"
+                              aria-label={`Share ${project.title}`}
+                              className="flex h-7 w-7 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md transition-colors hover:bg-black/72"
+                            >
+                              <Share2 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => onLinkSeries(project)}
                               title="Link books in a series & carry over items"
                               aria-label={`Series links for ${project.title}`}
@@ -612,6 +624,15 @@ export function Dashboard({
                           className="tree-icon-btn h-7 w-7"
                         >
                           <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onShareProject(project)}
+                          title="Share reader link or export book JSON"
+                          aria-label={`Share ${project.title}`}
+                          className="tree-icon-btn h-7 w-7"
+                        >
+                          <Share2 className="h-3.5 w-3.5" />
                         </button>
                         <button
                           type="button"

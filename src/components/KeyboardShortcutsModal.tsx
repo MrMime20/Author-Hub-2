@@ -84,6 +84,15 @@ const GROUPS: Array<{title: string; items: ShortcutItem[]}> = [
       {keys: ['Shift', 'Enter'], label: 'Open popup menu for split buttons'},
     ],
   },
+  {
+    title: 'Workspace Jump Shortcuts',
+    items: [
+      {keys: ['Alt', '1 – 8'], label: 'Jump to Notes, Characters, Timelines, Mind Map, Maps, Generators, World DB, or Stats'},
+      {keys: ['Alt', 'D'], label: 'Open World Dictionaries inside World DB'},
+      {keys: ['Alt', 'R'], label: 'Toggle finished-book Reader Mode'},
+      {keys: ['Alt', 'Shift', 'B'], label: 'Open Break / Sedentary Timer settings'},
+    ],
+  },
 ];
 
 const TIPS = [

@@ -17,11 +17,18 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import {
+  DICTIONARIES_UPDATED_EVENT,
+  getPronunciationEntriesForProject,
+  type DictionaryPronunciationEntry,
+} from '../utils/dictionaries.ts';
 import {sanitizeHtml} from '../utils/sanitize.ts';
 import {countWordStats, type FlatNoteRef} from '../utils/storage.ts';
+import {applyPronunciationGuide} from '../utils/ttsNormalizer.ts';
 
 interface ReaderModeModalProps {
   open: boolean;
+  projectId?: string;
   bookTitle: string;
   bookSubtitle?: string;
   notes: FlatNoteRef[];
@@ -52,6 +59,7 @@ interface ReaderPrefs {
   piperVoice?: string;
   browserVoice?: string;
   speed?: number;
+  useDictPronunciations?: boolean;
 }
 
 const PIPER_VOICES: ReadonlyArray<{id: string; label: string; tier: 'high' | 'medium'}> = [
@@ -158,13 +166,21 @@ class PiperWorkerClient {
   async predict(
     voiceId: string,
     text: string,
-    onProgress?: (pct: number, label: string) => void
+    onProgress?: (pct: number, label: string) => void,
+    pronunciations?: DictionaryPronunciationEntry[]
   ): Promise<Blob> {
     const worker = this.ensureWorker();
     const id = this.nextId++;
     const blob = await new Promise<Blob>((resolve, reject) => {
       this.pending.set(id, {resolve, reject, onProgress});
-      worker.postMessage({type: 'predict', id, voiceId, text, pauseMs: 280});
+      worker.postMessage({
+        type: 'predict',
+        id,
+        voiceId,
+        text,
+        pauseMs: 280,
+        pronunciations,
+      });
     });
     this.readyVoices.add(voiceId);
     return blob;
@@ -303,6 +319,7 @@ function loadPrefs(defaultDark: boolean): ReaderPrefs {
             : 'en_US-lessac-high',
         browserVoice: typeof p.browserVoice === 'string' ? p.browserVoice : '',
         speed: typeof p.speed === 'number' && p.speed >= 0.5 && p.speed <= 2 ? p.speed : 1.0,
+        useDictPronunciations: typeof p.useDictPronunciations === 'boolean' ? p.useDictPronunciations : true,
       };
     }
   } catch {
@@ -317,6 +334,7 @@ function loadPrefs(defaultDark: boolean): ReaderPrefs {
     piperVoice: 'en_US-lessac-high',
     browserVoice: '',
     speed: 1.0,
+    useDictPronunciations: true,
   };
 }
 
@@ -330,6 +348,7 @@ function savePrefs(prefs: ReaderPrefs): void {
 
 export function ReaderModeModal({
   open,
+  projectId,
   bookTitle,
   bookSubtitle,
   notes,
@@ -382,6 +401,22 @@ export function ReaderModeModal({
   const piperVoice = prefs.piperVoice ?? 'en_US-amy-medium';
   const browserVoiceURI = prefs.browserVoice ?? '';
   const ttsSpeed = prefs.speed ?? 1.0;
+  const useDictPronunciations = prefs.useDictPronunciations !== false;
+
+  const [dictVersion, setDictVersion] = useState(0);
+  useEffect(() => {
+    const bump = () => setDictVersion((v) => v + 1);
+    window.addEventListener(DICTIONARIES_UPDATED_EVENT, bump);
+    return () => window.removeEventListener(DICTIONARIES_UPDATED_EVENT, bump);
+  }, []);
+
+  const pronunciations = useMemo(
+    () => (open && !sharedMode ? getPronunciationEntriesForProject(projectId) : []),
+    [open, sharedMode, projectId, dictVersion]
+  );
+  const activePronunciations = useDictPronunciations ? pronunciations : [];
+  const activePronuncTag =
+    useDictPronunciations && pronunciations.length > 0 ? `:d${pronunciations.length}` : ':d0';
 
   const activeNoteIdRef = useRef<string>('');
   activeNoteIdRef.current = activeNote?.id ?? '';
@@ -414,7 +449,7 @@ export function ReaderModeModal({
     };
   }, [hasWebSpeech]);
 
-  const activeVoiceKey = `piper:${piperVoice}`;
+  const activeVoiceKey = `piper:${piperVoice}${activePronuncTag}`;
 
   const chunkCacheKey = (noteId: string, cIdx: number, voiceKey: string) =>
     `${noteId}::${cIdx}::${voiceKey}`;
@@ -536,7 +571,7 @@ export function ReaderModeModal({
     voice: string,
     onProgress?: (pct: number, label: string) => void
   ): Promise<Blob> => {
-    const voiceKey = `piper:${voice}`;
+    const voiceKey = `piper:${voice}${activePronuncTag}`;
     const key = chunkCacheKey(noteId, cIdx, voiceKey);
     const cached = audioCacheRef.current.get(key);
     if (cached) return Promise.resolve(cached);
@@ -546,7 +581,7 @@ export function ReaderModeModal({
 
     const text = speechChunks[cIdx].text;
     const tracked = piperClient
-      .predict(voice, text, onProgress)
+      .predict(voice, text, onProgress, activePronunciations)
       .then((blob) => {
         audioCacheRef.current.set(key, blob);
         inFlightChunkRef.current.delete(key);
@@ -572,7 +607,7 @@ export function ReaderModeModal({
 
   const startBackgroundBuffering = (noteId: string, fromChunkIdx: number, voice: string) => {
     const myBufRun = ++bufferRunIdRef.current;
-    const voiceKey = `piper:${voice}`;
+    const voiceKey = `piper:${voice}${activePronuncTag}`;
     void (async () => {
       for (let i = fromChunkIdx; i < speechChunks.length; i++) {
         if (bufferRunIdRef.current !== myBufRun) return;
@@ -619,7 +654,8 @@ export function ReaderModeModal({
     const el = blockRefs.current[targetIdx];
     if (el) el.scrollIntoView({behavior: 'smooth', block: 'center'});
 
-    const utter = new SpeechSynthesisUtterance(blocks[targetIdx].text);
+    const spokenText = applyPronunciationGuide(blocks[targetIdx].text, activePronunciations);
+    const utter = new SpeechSynthesisUtterance(spokenText);
     const chosenVoice = browserVoices.find((v) => v.voiceURI === useVoiceUri);
     if (chosenVoice) utter.voice = chosenVoice;
     utter.rate = useSpeed;
@@ -1289,6 +1325,28 @@ export function ReaderModeModal({
                   </option>
                 ))}
               </select>
+            )}
+            {pronunciations.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !useDictPronunciations;
+                  bufferRunIdRef.current += 1;
+                  setPrefs((p) => ({...p, useDictPronunciations: next}));
+                }}
+                title={`${
+                  useDictPronunciations ? 'Using' : 'Click to use'
+                } ${pronunciations.length} dictionary pronunciation${
+                  pronunciations.length === 1 ? '' : 's'
+                } when speaking`}
+                className={`rounded-lg border px-2 py-1 text-[10.5px] font-medium tabular-nums transition whitespace-nowrap ${
+                  useDictPronunciations
+                    ? 'border-[#007AFF]/45 bg-[#007AFF]/15 text-[#0058B8] dark:border-[#5AC8FA]/40 dark:bg-[#0A84FF]/25 dark:text-[#5AC8FA]'
+                    : 'border-current/15 opacity-65 hover:opacity-100'
+                }`}
+              >
+                Dict ({pronunciations.length})
+              </button>
             )}
             <select
               value={ttsSpeed}

@@ -18,6 +18,7 @@ import {
   exportReaderSnapshotJson,
   exportSingleBookJson,
 } from '../utils/bookShare.ts';
+import {getDictionariesForProject} from '../utils/dictionaries.ts';
 import {countWordStats, type FlatNoteRef} from '../utils/storage.ts';
 
 interface ShareBookModalProps {
@@ -392,8 +393,14 @@ export function ShareBookModal({open, project, notes, onNotice, onClose}: ShareB
                 <button
                   type="button"
                   onClick={() => {
-                    exportSingleBookJson(project);
-                    onNotice?.(`Exported "${project.title}" as a shareable book JSON.`, 'info');
+                    const dicts = getDictionariesForProject(project.id, true);
+                    exportSingleBookJson(project, dicts);
+                    onNotice?.(
+                      dicts.length > 0
+                        ? `Exported "${project.title}" with ${dicts.length} ${dicts.length === 1 ? 'dictionary' : 'dictionaries'}.`
+                        : `Exported "${project.title}" as a shareable book JSON.`,
+                      'info'
+                    );
                   }}
                   className="glass-btn-primary mt-4 inline-flex w-full items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-medium"
                 >

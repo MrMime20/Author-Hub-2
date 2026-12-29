@@ -298,38 +298,83 @@ async function authorizedFetch(
   return res;
 }
 
-export async function findDriveFileId(): Promise<string | null> {
+export interface DriveFileInfo {
+  id: string;
+  modifiedTime?: string;
+}
+
+export async function findDriveFileInfo(): Promise<DriveFileInfo | null> {
   const params = new URLSearchParams({
     q: `name='${DRIVE_FILENAME}' and trashed=false`,
     fields: 'files(id, name, modifiedTime)',
     spaces: 'drive',
-    pageSize: '1',
+    pageSize: '5',
+    orderBy: 'modifiedTime desc',
   });
   const res = await authorizedFetch(`${DRIVE_API_BASE}/files?${params.toString()}`);
-  const data = (await res.json()) as {files?: Array<{id?: string}>};
-  const firstId = data.files?.[0]?.id;
-  cachedFileId = typeof firstId === 'string' ? firstId : null;
-  return cachedFileId;
+  const data = (await res.json()) as {files?: Array<{id?: string; modifiedTime?: string}>};
+  const first = data.files?.[0];
+  if (first && typeof first.id === 'string') {
+    cachedFileId = first.id;
+    return {
+      id: first.id,
+      modifiedTime: typeof first.modifiedTime === 'string' ? first.modifiedTime : undefined,
+    };
+  }
+  cachedFileId = null;
+  return null;
+}
+
+export async function findDriveFileId(): Promise<string | null> {
+  return (await findDriveFileInfo())?.id ?? null;
+}
+
+export interface DriveBackupPayload {
+  state: CodexState;
+  worldDictionaries?: unknown[];
+  modifiedTime?: string;
+}
+
+export async function pullBackupFromDrive(): Promise<DriveBackupPayload | null> {
+  const info = await findDriveFileInfo();
+  if (!info) return null;
+
+  const res = await authorizedFetch(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(info.id)}?alt=media`
+  );
+  const text = await res.text();
+  const state = parseImportedState(text);
+  if (!state) return null;
+  let worldDictionaries: unknown[] | undefined;
+  try {
+    const raw = JSON.parse(text) as {worldDictionaries?: unknown};
+    if (Array.isArray(raw?.worldDictionaries)) {
+      worldDictionaries = raw.worldDictionaries;
+    }
+  } catch {
+    // Ignore optional field parsing error
+  }
+  return {state, worldDictionaries, modifiedTime: info.modifiedTime};
 }
 
 export async function pullStateFromDrive(): Promise<CodexState | null> {
-  const fileId = await findDriveFileId();
-  if (!fileId) return null;
-
-  const res = await authorizedFetch(
-    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`
-  );
-  const text = await res.text();
-  return parseImportedState(text);
+  return (await pullBackupFromDrive())?.state ?? null;
 }
 
-export async function pushStateToDrive(state: CodexState): Promise<string> {
+export async function pushStateToDrive(
+  state: CodexState,
+  worldDictionaries?: unknown[]
+): Promise<string> {
   const fileId = cachedFileId ?? (await findDriveFileId());
   const metadata = {
     name: DRIVE_FILENAME,
     mimeType: 'application/json',
   };
-  const fileContent = JSON.stringify(state, null, 2);
+  const payload =
+    worldDictionaries && worldDictionaries.length > 0
+      ? {...state, worldDictionaries}
+      : state;
+  const fileContent = JSON.stringify(payload, null, 2);
 
   const boundary = `lorecodex-${Date.now()}`;
   const body = [

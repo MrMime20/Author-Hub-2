@@ -1,4 +1,5 @@
 import type {Project} from '../types.ts';
+import type {WorldDictionary} from './dictionaries.ts';
 import type {FlatNoteRef} from './storage.ts';
 
 export const BOOK_EXPORT_FORMAT = 'author-hub-book';
@@ -9,6 +10,7 @@ export interface SingleBookExportEnvelope {
   version: 1;
   exportedAt: string;
   project: Project;
+  dictionaries?: WorldDictionary[];
 }
 
 export interface SharedChapter {
@@ -58,18 +60,30 @@ function triggerJsonDownload(data: unknown, filename: string): void {
   URL.revokeObjectURL(url);
 }
 
-export function exportSingleBookJson(project: Project): void {
+export function exportSingleBookJson(
+  project: Project,
+  dictionaries?: WorldDictionary[]
+): void {
   const envelope: SingleBookExportEnvelope = {
     format: BOOK_EXPORT_FORMAT,
     version: 1,
     exportedAt: new Date().toISOString(),
     project,
+    ...(dictionaries && dictionaries.length > 0 ? {dictionaries} : {}),
   };
   const date = new Date().toISOString().slice(0, 10);
   triggerJsonDownload(envelope, `${slugify(project.title)}-${date}.authorbook.json`);
 }
 
-export function parseSingleBookJson(rawText: string, existingTitles: string[] = []): Project | null {
+export interface ParsedSingleBookBundle {
+  project: Project;
+  dictionaries?: unknown[];
+}
+
+export function parseSingleBookBundle(
+  rawText: string,
+  existingTitles: string[] = []
+): ParsedSingleBookBundle | null {
   try {
     const parsed = JSON.parse(rawText) as Partial<SingleBookExportEnvelope>;
     if (parsed?.format !== BOOK_EXPORT_FORMAT || !parsed.project || typeof parsed.project !== 'object') {
@@ -92,10 +106,17 @@ export function parseSingleBookJson(rawText: string, existingTitles: string[] = 
     cloned.pinned = false;
     cloned.createdAt = now;
     cloned.updatedAt = now;
-    return cloned;
+    return {
+      project: cloned,
+      dictionaries: Array.isArray(parsed.dictionaries) ? parsed.dictionaries : undefined,
+    };
   } catch {
     return null;
   }
+}
+
+export function parseSingleBookJson(rawText: string, existingTitles: string[] = []): Project | null {
+  return parseSingleBookBundle(rawText, existingTitles)?.project ?? null;
 }
 
 export function buildReaderSharePayload(opts: {

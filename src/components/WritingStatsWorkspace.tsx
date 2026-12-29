@@ -1,19 +1,31 @@
 import {useMemo, useState} from 'react';
 import {
   ArrowUpRight,
+  Award,
+  BookOpen,
+  Calendar,
   Check,
   Clock,
   FileText,
   Flame,
   Gauge,
+  HelpCircle,
+  Lock,
+  Moon,
   Pencil,
   PenLine,
   Play,
+  RotateCcw,
+  Sparkles,
+  Sunrise,
   Target,
+  Timer,
   Trash2,
   TrendingUp,
+  Trophy,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import type {CharacterProfile, WritingSession} from '../types.ts';
 import {countWordStats, stripHtml, type FlatNoteRef} from '../utils/storage.ts';
@@ -42,6 +54,71 @@ interface WritingStatsWorkspaceProps {
 }
 
 type ChapterSortKey = 'wpm' | 'words' | 'time' | 'sessions';
+type BadgeFilterKey = 'all' | 'earned' | 'locked' | 'mystery';
+type BadgeTierName = 'Locked' | 'Bronze' | 'Silver' | 'Gold' | 'Platinum' | 'Mythic';
+
+const TIER_NAMES: readonly BadgeTierName[] = [
+  'Locked',
+  'Bronze',
+  'Silver',
+  'Gold',
+  'Platinum',
+  'Mythic',
+];
+
+const TIER_STYLES: Record<
+  BadgeTierName,
+  {card: string; bar: string; dot: string; label: string; icon: string}
+> = {
+  Locked: {
+    card: 'border-zinc-900/[0.08] bg-zinc-900/[0.025] opacity-85 dark:border-white/[0.08] dark:bg-white/[0.03]',
+    bar: 'bg-[#0071e3]/75 dark:bg-[#5AC8FA]/75',
+    dot: 'bg-zinc-900/15 dark:bg-white/15',
+    label: 'text-zinc-500 dark:text-zinc-400',
+    icon: 'bg-zinc-900/[0.06] text-zinc-500 dark:bg-white/[0.08] dark:text-zinc-400',
+  },
+  Bronze: {
+    card: 'border-amber-700/30 bg-amber-600/[0.06] dark:border-amber-500/25 dark:bg-amber-500/[0.08]',
+    bar: 'bg-amber-600 dark:bg-amber-500',
+    dot: 'bg-amber-600 dark:bg-amber-500',
+    label: 'text-amber-800 dark:text-amber-300',
+    icon: 'bg-amber-600/15 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300',
+  },
+  Silver: {
+    card: 'border-slate-400/45 bg-slate-400/[0.08] dark:border-slate-300/30 dark:bg-slate-300/[0.09]',
+    bar: 'bg-slate-500 dark:bg-slate-300',
+    dot: 'bg-slate-500 dark:bg-slate-300',
+    label: 'text-slate-700 dark:text-slate-200',
+    icon: 'bg-slate-500/15 text-slate-700 dark:bg-slate-300/20 dark:text-slate-200',
+  },
+  Gold: {
+    card: 'border-yellow-500/40 bg-yellow-500/[0.09] dark:border-yellow-400/35 dark:bg-yellow-400/[0.11]',
+    bar: 'bg-gradient-to-r from-amber-500 to-yellow-400',
+    dot: 'bg-yellow-500 dark:bg-yellow-400',
+    label: 'text-yellow-800 dark:text-yellow-300',
+    icon: 'bg-yellow-500/20 text-yellow-700 dark:bg-yellow-400/20 dark:text-yellow-300',
+  },
+  Platinum: {
+    card: 'border-cyan-500/35 bg-cyan-500/[0.08] dark:border-cyan-400/30 dark:bg-cyan-400/[0.1]',
+    bar: 'bg-gradient-to-r from-sky-500 to-cyan-400',
+    dot: 'bg-cyan-500 dark:bg-cyan-400',
+    label: 'text-cyan-800 dark:text-cyan-300',
+    icon: 'bg-cyan-500/18 text-cyan-700 dark:bg-cyan-400/20 dark:text-cyan-300',
+  },
+  Mythic: {
+    card: 'border-fuchsia-500/40 bg-gradient-to-br from-violet-500/[0.1] via-fuchsia-500/[0.08] to-amber-400/[0.1] dark:border-fuchsia-400/35 dark:from-violet-400/[0.14] dark:via-fuchsia-400/[0.1] dark:to-amber-300/[0.12]',
+    bar: 'bg-gradient-to-r from-violet-500 via-fuchsia-500 to-amber-400',
+    dot: 'bg-fuchsia-500 dark:bg-fuchsia-400',
+    label: 'text-fuchsia-700 dark:text-fuchsia-300',
+    icon: 'bg-fuchsia-500/20 text-fuchsia-700 dark:bg-fuchsia-400/22 dark:text-fuchsia-200',
+  },
+};
+
+function isPalindromeCount(n: number): boolean {
+  if (n < 100) return false;
+  const s = String(Math.round(n));
+  return s === s.split('').reverse().join('');
+}
 
 export function formatDurationCompact(totalSec: number): string {
   const sec = Math.max(0, Math.round(totalSec));
@@ -80,11 +157,21 @@ export function WritingStatsWorkspace({
   onStartTracking,
 }: WritingStatsWorkspaceProps) {
   const [chapterSort, setChapterSort] = useState<ChapterSortKey>('wpm');
+  const [badgeFilter, setBadgeFilter] = useState<BadgeFilterKey>('all');
   const [editingGoals, setEditingGoals] = useState(false);
   const [bookGoalDraft, setBookGoalDraft] = useState('');
   const [dailyGoalDraft, setDailyGoalDraft] = useState('');
 
-  const {todayWords, streakDays, heatmapWeeks, activeDaysCount} = useMemo(() => {
+  const [hoveredDay, setHoveredDay] = useState<{dateLabel: string; words: number} | null>(null);
+
+  const {
+    todayWords,
+    streakDays,
+    longestStreak,
+    bestDay,
+    heatmapWeeks,
+    activeDaysCount,
+  } = useMemo(() => {
     const dayTotals = new Map<string, number>();
     const toLocalKey = (d: Date) =>
       `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -109,6 +196,34 @@ export function WritingStatsWorkspace({
     while ((dayTotals.get(toLocalKey(cursor)) ?? 0) > 0) {
       streak += 1;
       cursor.setDate(cursor.getDate() - 1);
+    }
+
+    // Compute longest all-time streak and best single writing day
+    const sortedActiveKeys = Array.from(dayTotals.entries())
+      .filter(([, w]) => w > 0)
+      .sort(([a], [b]) => a.localeCompare(b));
+    let best = 0;
+    let bestSingleDay: {dateLabel: string; words: number} | null = null;
+    let run = 0;
+    let prevTime = -1;
+    for (const [k, w] of sortedActiveKeys) {
+      if (!bestSingleDay || w > bestSingleDay.words) {
+        const [yy, mm, dd] = k.split('-').map(Number);
+        const dt = new Date(yy, (mm || 1) - 1, dd || 1);
+        bestSingleDay = {
+          dateLabel: dt.toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'}),
+          words: w,
+        };
+      }
+      const [yy, mm, dd] = k.split('-').map(Number);
+      const t = Date.UTC(yy, (mm || 1) - 1, dd || 1);
+      if (prevTime !== -1 && Math.round((t - prevTime) / 86_400_000) === 1) {
+        run += 1;
+      } else {
+        run = 1;
+      }
+      if (run > best) best = run;
+      prevTime = t;
     }
 
     // Build 16-week (112-day) heatmap aligned to Sunday-Saturday columns
@@ -143,6 +258,8 @@ export function WritingStatsWorkspace({
     return {
       todayWords: Math.max(0, todayNet),
       streakDays: streak,
+      longestStreak: Math.max(best, streak),
+      bestDay: bestSingleDay,
       heatmapWeeks: weeks,
       activeDaysCount: activeDays,
     };
@@ -182,6 +299,320 @@ export function WritingStatsWorkspace({
       count: sessions.length,
     };
   }, [sessions]);
+
+  const {
+    tieredBadges,
+    mysteryBadges,
+    unlockedTiersCount,
+    totalTiersCount,
+    earnedMysteryCount,
+  } = useMemo(() => {
+    const bookWords = Math.max(0, totalBookWords);
+    const totalHours = Number((overall.totalSec / 3600).toFixed(2));
+    const longestSessionMins = sessions.reduce(
+      (best, s) => Math.max(best, Math.floor(Math.max(0, s.durationSec) / 60)),
+      0
+    );
+    const bestSessionWords = sessions.reduce(
+      (best, s) => Math.max(best, Math.max(0, s.wordsWritten)),
+      0
+    );
+    const substantialChapters = notes.reduce((acc, n) => {
+      const wc = countWordStats(stripHtml(n.node.content || '')).words;
+      return wc >= 100 ? acc + 1 : acc;
+    }, 0);
+
+    const toLocalKey = (d: Date) =>
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const dayTotals = new Map<string, number>();
+    let hasNightOwl = false;
+    let hasEarlyBird = false;
+    let hasSat = false;
+    let hasSun = false;
+    let hasPalindrome = false;
+    let hasCenturySprint = false;
+    const activeDayTimestamps: number[] = [];
+
+    for (const s of sessions) {
+      const dt = new Date(s.endedAt);
+      if (Number.isNaN(dt.getTime())) continue;
+      const w = Math.max(0, s.wordsWritten);
+      const key = toLocalKey(dt);
+      dayTotals.set(key, (dayTotals.get(key) ?? 0) + w);
+      const hr = dt.getHours();
+      if (w > 0 && (hr >= 22 || hr < 4)) hasNightOwl = true;
+      if (w > 0 && hr >= 4 && hr < 7) hasEarlyBird = true;
+      if (w > 0 && dt.getDay() === 6) hasSat = true;
+      if (w > 0 && dt.getDay() === 0) hasSun = true;
+      if (isPalindromeCount(w)) hasPalindrome = true;
+      if (w >= 100 && s.durationSec > 0 && s.durationSec <= 180) hasCenturySprint = true;
+    }
+
+    for (const [k, w] of dayTotals.entries()) {
+      if (w <= 0) continue;
+      const [yy, mm, dd] = k.split('-').map(Number);
+      activeDayTimestamps.push(Date.UTC(yy, (mm || 1) - 1, dd || 1));
+    }
+    activeDayTimestamps.sort((a, b) => a - b);
+    let hasComeback = false;
+    for (let i = 1; i < activeDayTimestamps.length; i += 1) {
+      const diffDays = Math.round((activeDayTimestamps[i] - activeDayTimestamps[i - 1]) / 86_400_000);
+      if (diffDays >= 5) {
+        hasComeback = true;
+        break;
+      }
+    }
+
+    const goalThreshold = dailyWordGoal && dailyWordGoal > 0 ? dailyWordGoal : 500;
+    let goalDaysHit = 0;
+    for (const w of dayTotals.values()) {
+      if (w >= goalThreshold) goalDaysHit += 1;
+    }
+
+    const defs: Array<{
+      id: string;
+      title: string;
+      unit: string;
+      detail: string;
+      current: number;
+      thresholds: [number, number, number, number, number];
+      Icon: typeof Award;
+      formatVal?: (v: number) => string;
+    }> = [
+      {
+        id: 'wordsmith',
+        title: 'Wordsmith',
+        unit: 'words',
+        detail: 'Total words in this book',
+        current: bookWords,
+        thresholds: [1_000, 10_000, 25_000, 50_000, 100_000],
+        Icon: BookOpen,
+      },
+      {
+        id: 'session-logger',
+        title: 'Session Logger',
+        unit: 'sessions',
+        detail: 'Tracked writing sessions',
+        current: overall.count,
+        thresholds: [1, 5, 20, 50, 150],
+        Icon: PenLine,
+      },
+      {
+        id: 'daily-flame',
+        title: 'Daily Flame',
+        unit: 'days',
+        detail: 'Longest writing streak',
+        current: longestStreak,
+        thresholds: [3, 7, 14, 30, 100],
+        Icon: Flame,
+      },
+      {
+        id: 'momentum',
+        title: 'Momentum',
+        unit: 'days',
+        detail: 'Current active streak',
+        current: streakDays,
+        thresholds: [2, 5, 10, 21, 50],
+        Icon: TrendingUp,
+      },
+      {
+        id: 'quick-fingers',
+        title: 'Quick Fingers',
+        unit: 'WPM',
+        detail: 'Peak session pace',
+        current: Math.round(overall.bestWpm),
+        thresholds: [25, 40, 55, 70, 90],
+        Icon: Gauge,
+      },
+      {
+        id: 'endurance',
+        title: 'Endurance',
+        unit: 'hrs',
+        detail: 'Total tracked writing time',
+        current: totalHours,
+        thresholds: [0.5, 2, 10, 25, 60],
+        Icon: Clock,
+        formatVal: (v) => (v % 1 === 0 ? String(v) : v.toFixed(1)),
+      },
+      {
+        id: 'marathoner',
+        title: 'Marathoner',
+        unit: 'min',
+        detail: 'Longest single session',
+        current: longestSessionMins,
+        thresholds: [10, 25, 45, 60, 120],
+        Icon: Timer,
+      },
+      {
+        id: 'best-day',
+        title: 'Best Day',
+        unit: 'words',
+        detail: 'Highest single-day output',
+        current: bestDay?.words ?? 0,
+        thresholds: [250, 500, 1_000, 2_000, 5_000],
+        Icon: Trophy,
+      },
+      {
+        id: 'sprinter',
+        title: 'Sprinter',
+        unit: 'words',
+        detail: 'Most words in one session',
+        current: bestSessionWords,
+        thresholds: [100, 300, 600, 1_000, 2_000],
+        Icon: Zap,
+      },
+      {
+        id: 'chapter-builder',
+        title: 'Chapter Builder',
+        unit: 'chapters',
+        detail: 'Chapters with 100+ words',
+        current: substantialChapters,
+        thresholds: [1, 5, 10, 20, 40],
+        Icon: FileText,
+      },
+      {
+        id: 'consistency',
+        title: 'Consistency',
+        unit: 'days',
+        detail: 'Active days (last 16 weeks)',
+        current: activeDaysCount,
+        thresholds: [3, 10, 25, 50, 90],
+        Icon: Calendar,
+      },
+      {
+        id: 'goal-crusher',
+        title: 'Goal Crusher',
+        unit: 'days',
+        detail: `Days hitting ${goalThreshold.toLocaleString()}w`,
+        current: goalDaysHit,
+        thresholds: [1, 3, 7, 14, 30],
+        Icon: Target,
+      },
+    ];
+
+    const tiered = defs.map((def) => {
+      let tierIdx = 0;
+      for (const t of def.thresholds) {
+        if (def.current >= t) tierIdx += 1;
+        else break;
+      }
+      const maxed = tierIdx === def.thresholds.length;
+      const prevThreshold = tierIdx === 0 ? 0 : def.thresholds[tierIdx - 1];
+      const nextTarget = maxed ? def.thresholds[def.thresholds.length - 1] : def.thresholds[tierIdx];
+      const span = Math.max(0.0001, nextTarget - prevThreshold);
+      const pct = maxed
+        ? 100
+        : Math.max(0, Math.min(100, Math.round(((def.current - prevThreshold) / span) * 100)));
+      const tierName = TIER_NAMES[tierIdx] ?? 'Locked';
+      const fmt = def.formatVal ?? ((v: number) => Math.round(v).toLocaleString());
+      return {
+        ...def,
+        tierIdx,
+        tierName,
+        maxed,
+        nextTarget,
+        pct,
+        currentLabel: fmt(def.current),
+        nextLabel: fmt(nextTarget),
+        earned: tierIdx > 0,
+      };
+    });
+
+    const mysteries: Array<{
+      id: string;
+      title: string;
+      clue: string;
+      reveal: string;
+      earned: boolean;
+      Icon: typeof Award;
+    }> = [
+      {
+        id: 'night-owl',
+        title: 'Night Owl',
+        clue: 'Write when the world goes quiet...',
+        reveal: 'Finished a session between 10 PM and 4 AM',
+        earned: hasNightOwl,
+        Icon: Moon,
+      },
+      {
+        id: 'early-bird',
+        title: 'Early Bird',
+        clue: 'Beat the sunrise to the page...',
+        reveal: 'Finished a session between 4 AM and 7 AM',
+        earned: hasEarlyBird,
+        Icon: Sunrise,
+      },
+      {
+        id: 'weekend-warrior',
+        title: 'Weekend Warrior',
+        clue: 'No days off when the story calls...',
+        reveal: 'Wrote on both Saturday and Sunday',
+        earned: hasSat && hasSun,
+        Icon: Sparkles,
+      },
+      {
+        id: 'mirror-draft',
+        title: 'Mirror Draft',
+        clue: 'A balanced number leaves a hidden mark...',
+        reveal: 'Logged a 100+ word palindrome session (e.g. 121)',
+        earned: hasPalindrome,
+        Icon: Award,
+      },
+      {
+        id: 'century-sprint',
+        title: 'Century Sprint',
+        clue: 'Fast enough to catch lightning...',
+        reveal: 'Wrote 100+ words in 3 minutes or less',
+        earned: hasCenturySprint,
+        Icon: Zap,
+      },
+      {
+        id: 'comeback-kid',
+        title: 'Comeback Kid',
+        clue: 'Every great return begins after silence...',
+        reveal: 'Returned to write after a 5+ day break',
+        earned: hasComeback,
+        Icon: RotateCcw,
+      },
+    ];
+
+    const unlockedTiers = tiered.reduce((sum, b) => sum + b.tierIdx, 0);
+    const totalTiers = tiered.length * 5;
+    const earnedMysteries = mysteries.filter((m) => m.earned).length;
+
+    return {
+      tieredBadges: tiered,
+      mysteryBadges: mysteries,
+      unlockedTiersCount: unlockedTiers,
+      totalTiersCount: totalTiers,
+      earnedMysteryCount: earnedMysteries,
+    };
+  }, [
+    totalBookWords,
+    overall.count,
+    overall.bestWpm,
+    overall.totalSec,
+    longestStreak,
+    streakDays,
+    sessions,
+    notes,
+    bestDay,
+    activeDaysCount,
+    dailyWordGoal,
+  ]);
+
+  const visibleTieredBadges = useMemo(() => {
+    if (badgeFilter === 'mystery') return [];
+    if (badgeFilter === 'earned') return tieredBadges.filter((b) => b.earned);
+    if (badgeFilter === 'locked') return tieredBadges.filter((b) => !b.maxed);
+    return tieredBadges;
+  }, [tieredBadges, badgeFilter]);
+
+  const visibleMysteryBadges = useMemo(() => {
+    if (badgeFilter === 'earned') return mysteryBadges.filter((m) => m.earned);
+    if (badgeFilter === 'locked') return mysteryBadges.filter((m) => !m.earned);
+    return mysteryBadges;
+  }, [mysteryBadges, badgeFilter]);
 
   const recentTrend = useMemo(() => {
     return [...sessions]
@@ -392,15 +823,28 @@ export function WritingStatsWorkspace({
 
       {/* 16-Week Daily Writing Activity Heatmap */}
       <div className="mt-4 border-t border-zinc-900/[0.08] pt-3.5 dark:border-white/[0.08]">
-        <div className="mb-2 flex items-center justify-between gap-2 text-[11px]">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <span className="font-medium text-zinc-700 dark:text-zinc-200">
             Daily Activity (last 16 weeks)
           </span>
           <span className="tabular-nums text-zinc-500 dark:text-zinc-400">
-            {activeDaysCount} active {activeDaysCount === 1 ? 'day' : 'days'}
+            {hoveredDay ? (
+              <strong className="font-medium text-zinc-900 dark:text-zinc-100">
+                {hoveredDay.dateLabel} · {hoveredDay.words.toLocaleString()} words
+              </strong>
+            ) : (
+              <>
+                {activeDaysCount} active {activeDaysCount === 1 ? 'day' : 'days'}
+                {longestStreak > 0 && ` · Best streak ${longestStreak}d`}
+                {bestDay && ` · Record ${bestDay.words.toLocaleString()}w`}
+              </>
+            )}
           </span>
         </div>
-        <div className="overflow-x-auto pb-1">
+        <div
+          className="overflow-x-auto pb-1"
+          onMouseLeave={() => setHoveredDay(null)}
+        >
           <div className="inline-flex gap-1">
             {heatmapWeeks.map((week, wIdx) => (
               <div key={`wk-${wIdx}`} className="flex flex-col gap-1">
@@ -418,6 +862,9 @@ export function WritingStatsWorkspace({
                   return (
                     <span
                       key={day.key}
+                      onMouseEnter={() => {
+                        if (!day.future) setHoveredDay({dateLabel: day.dateLabel, words: day.words});
+                      }}
                       title={
                         day.future
                           ? ''
@@ -440,6 +887,162 @@ export function WritingStatsWorkspace({
           <span className="h-2.5 w-2.5 rounded-[2px] bg-emerald-500 dark:bg-emerald-400" />
           <span>More</span>
         </div>
+      </div>
+
+      {/* Tiered & Mystery Milestone Badges */}
+      <div className="mt-4 border-t border-zinc-900/[0.08] pt-3.5 dark:border-white/[0.08]">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-zinc-800 dark:text-zinc-100">
+              <Award className="h-3.5 w-3.5 text-amber-500" />
+              Milestones
+            </span>
+            <span className="tabular-nums text-zinc-500 dark:text-zinc-400">
+              {unlockedTiersCount} / {totalTiersCount} tiers · {earnedMysteryCount} / {mysteryBadges.length} mysteries
+            </span>
+          </div>
+          <div className="inline-flex items-center gap-0.5 rounded-full border border-zinc-900/[0.08] bg-zinc-900/[0.04] p-0.5 dark:border-white/[0.1] dark:bg-white/[0.05]">
+            {(
+              [
+                ['all', 'All'],
+                ['earned', 'Earned'],
+                ['locked', 'Locked'],
+                ['mystery', 'Mystery'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setBadgeFilter(key)}
+                className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-medium transition-colors ${
+                  badgeFilter === key
+                    ? 'bg-white text-zinc-900 shadow-sm dark:bg-white/20 dark:text-white'
+                    : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {visibleTieredBadges.length > 0 && (
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {visibleTieredBadges.map((b) => {
+              const Icon = b.Icon;
+              const style = TIER_STYLES[b.tierName];
+              return (
+                <div
+                  key={b.id}
+                  className={`rounded-xl border px-3 py-2.5 transition-all duration-200 hover:-translate-y-0.5 ${style.card}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${style.icon}`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="truncate text-[12px] font-semibold text-zinc-900 dark:text-zinc-50">
+                          {b.title}
+                        </div>
+                        <div className={`text-[10px] font-medium ${style.label}`}>
+                          {b.maxed ? 'Mythic Max' : b.tierName}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1 pt-1" title={`Tier ${b.tierIdx} of 5`}>
+                      {[0, 1, 2, 3, 4].map((idx) => (
+                        <span
+                          key={idx}
+                          className={`h-1.5 w-1.5 rounded-full transition-colors ${
+                            idx < b.tierIdx
+                              ? style.dot
+                              : 'bg-zinc-900/[0.12] dark:bg-white/[0.14]'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="mt-2 flex items-baseline justify-between gap-2 text-[10.5px] text-zinc-500 dark:text-zinc-400">
+                    <span className="truncate">{b.detail}</span>
+                    <span className="shrink-0 tabular-nums text-zinc-700 dark:text-zinc-200">
+                      {b.currentLabel} / {b.nextLabel} {b.unit}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-900/[0.08] dark:bg-white/[0.1]">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${style.bar}`}
+                      style={{width: `${b.pct}%`}}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {visibleMysteryBadges.length > 0 && (
+          <div className={visibleTieredBadges.length > 0 ? 'mt-4' : ''}>
+            <div className="mb-2 flex items-center gap-1.5 text-[10.5px] font-semibold text-zinc-600 dark:text-zinc-300">
+              <Sparkles className="h-3.5 w-3.5 text-fuchsia-500 dark:text-fuchsia-400" />
+              Mystery Badges
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {visibleMysteryBadges.map((m) => {
+                const Icon = m.Icon;
+                return (
+                  <div
+                    key={m.id}
+                    className={`rounded-xl border px-3 py-2.5 transition-all duration-200 ${
+                      m.earned
+                        ? 'border-fuchsia-500/35 bg-gradient-to-br from-fuchsia-500/[0.08] to-indigo-500/[0.07] dark:border-fuchsia-400/30 dark:from-fuchsia-400/[0.12] dark:to-indigo-400/[0.1]'
+                        : 'border-dashed border-zinc-900/15 bg-zinc-900/[0.02] dark:border-white/15 dark:bg-white/[0.025]'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                          m.earned
+                            ? 'bg-fuchsia-500/18 text-fuchsia-700 dark:bg-fuchsia-400/22 dark:text-fuchsia-200'
+                            : 'bg-zinc-900/[0.06] text-zinc-400 dark:bg-white/[0.08] dark:text-zinc-500'
+                        }`}
+                      >
+                        {m.earned ? (
+                          <Icon className="h-3.5 w-3.5" />
+                        ) : (
+                          <HelpCircle className="h-3.5 w-3.5" />
+                        )}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="truncate text-[12px] font-semibold text-zinc-900 dark:text-zinc-50">
+                            {m.earned ? m.title : '???'}
+                          </span>
+                          {m.earned ? (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-fuchsia-600 dark:text-fuchsia-300" />
+                          ) : (
+                            <Lock className="h-3 w-3 shrink-0 text-zinc-400 dark:text-zinc-500" />
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-[10.5px] leading-snug text-zinc-500 dark:text-zinc-400">
+                          {m.earned ? m.reveal : m.clue}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {visibleTieredBadges.length === 0 && visibleMysteryBadges.length === 0 && (
+          <div className="rounded-xl border border-zinc-900/[0.07] bg-zinc-900/[0.02] px-4 py-5 text-center text-xs text-zinc-500 dark:border-white/[0.08] dark:bg-white/[0.025] dark:text-zinc-400">
+            No badges match this filter yet.
+          </div>
+        )}
       </div>
     </div>
   );

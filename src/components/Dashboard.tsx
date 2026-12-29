@@ -158,21 +158,30 @@ export function Dashboard({
       {/* Floating Liquid Glass Dashboard Header */}
       <header
         data-lg-surface
-        className="glass-panel glass-panel-pill flex h-14 shrink-0 items-center justify-between gap-4 px-5"
+        className="glass-panel glass-panel-pill flex h-14 shrink-0 items-center justify-between gap-2 px-3 sm:gap-4 sm:px-5"
       >
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-gradient-to-b from-[#1b8fff] to-[#0071e3] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_4px_12px_-3px_rgba(0,113,227,0.55)]">
             <BookOpen className="h-3.5 w-3.5" />
           </span>
           <h1
-            className="truncate whitespace-nowrap text-[18px] font-semibold tracking-tight text-zinc-900 dark:text-zinc-50"
+            className="truncate whitespace-nowrap text-[16px] font-semibold tracking-tight text-zinc-900 sm:text-[18px] dark:text-zinc-50"
             style={{fontFamily: 'var(--font-display)'}}
           >
             Author Hub 2
           </h1>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={onExportBackup}
+            title="Export backup"
+            aria-label="Export backup"
+            className="glass-icon-btn h-8 w-8 sm:hidden"
+          >
+            <Download className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onClick={onExportBackup}
@@ -181,6 +190,15 @@ export function Dashboard({
           >
             <Download className="h-3.5 w-3.5" />
             Export
+          </button>
+          <button
+            type="button"
+            onClick={onTriggerImport}
+            title="Import backup"
+            aria-label="Import backup"
+            className="glass-icon-btn h-8 w-8 sm:hidden"
+          >
+            <Upload className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
@@ -196,9 +214,9 @@ export function Dashboard({
             onClick={onGoogleAuthClick}
             disabled={driveBusy}
             title={driveStatus}
-            className="glass-btn px-3 py-1.5 text-xs font-medium"
+            className="glass-btn px-2.5 py-1.5 text-xs font-medium sm:px-3"
           >
-            {driveBusy ? 'Connecting...' : driveSignedIn ? 'Sign out' : 'Drive'}
+            {driveBusy ? '...' : driveSignedIn ? 'Sign out' : 'Drive'}
           </button>
           {driveSignedIn && (
             <button

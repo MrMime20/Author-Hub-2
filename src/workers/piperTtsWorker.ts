@@ -1,9 +1,21 @@
 import {TtsSession, type Progress, type VoiceId} from '@mintplex-labs/piper-tts-web';
-import {normalizeTextForTts, splitAtEmDashPauses} from '../utils/ttsNormalizer.ts';
+import {
+  applyPronunciationGuide,
+  normalizeTextForTts,
+  splitAtEmDashPauses,
+  type PronunciationRule,
+} from '../utils/ttsNormalizer.ts';
 
 type WorkerRequest =
   | {type: 'init'; id: number; voiceId: VoiceId}
-  | {type: 'predict'; id: number; voiceId: VoiceId; text: string; pauseMs?: number};
+  | {
+      type: 'predict';
+      id: number;
+      voiceId: VoiceId;
+      text: string;
+      pauseMs?: number;
+      pronunciations?: PronunciationRule[];
+    };
 
 type WorkerResponse =
   | {type: 'progress'; id: number; pct: number; label: string}
@@ -158,7 +170,8 @@ self.addEventListener('message', async (ev: MessageEvent<WorkerRequest>) => {
   if (msg.type === 'predict') {
     try {
       const session = await ensureSession(msg.voiceId, msg.id);
-      const normalized = normalizeTextForTts(msg.text);
+      const baseNormalized = normalizeTextForTts(msg.text);
+      const normalized = applyPronunciationGuide(baseNormalized, msg.pronunciations);
       const clauses = splitAtEmDashPauses(normalized);
 
       if (clauses.length <= 1) {

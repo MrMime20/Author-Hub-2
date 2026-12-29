@@ -208,6 +208,44 @@ export function normalizeTextForTts(raw: string): string {
   return s;
 }
 
+export interface PronunciationRule {
+  term: string;
+  spoken: string;
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Replaces world dictionary terms with their phonetic respellings before Piper speaks them.
+ * Matches longest terms first on Unicode word boundaries so multi-word titles win cleanly
+ * and short words never corrupt unrelated English text.
+ */
+export function applyPronunciationGuide(
+  text: string,
+  rules?: PronunciationRule[]
+): string {
+  if (!rules || rules.length === 0) return text;
+  const sorted = [...rules]
+    .filter((r) => r.term.trim().length > 0 && r.spoken.trim().length > 0)
+    .sort((a, b) => b.term.length - a.term.length);
+  if (sorted.length === 0) return text;
+
+  const lookup = new Map<string, string>();
+  const patternParts: string[] = [];
+  for (const r of sorted) {
+    const key = r.term.toLowerCase();
+    if (lookup.has(key)) continue;
+    lookup.set(key, r.spoken.trim());
+    patternParts.push(escapeRegExp(r.term.trim()));
+  }
+  if (patternParts.length === 0) return text;
+
+  const re = new RegExp(`(?<![\\p{L}\\p{N}])(${patternParts.join('|')})(?![\\p{L}\\p{N}])`, 'giu');
+  return text.replace(re, (match) => lookup.get(match.toLowerCase()) ?? match);
+}
+
 /**
  * Splits text at em dashes (—), en dashes used as breaks ( – ), and double hyphens (--)
  * so the Piper worker can insert a genuine silent PCM pause between clauses.

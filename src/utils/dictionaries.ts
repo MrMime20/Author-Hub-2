@@ -378,14 +378,336 @@ export function parseDictionaryImportJson(
   return imported;
 }
 
+export const DICTIONARIES_UPDATED_EVENT = 'author-hub-dictionaries-updated';
+
+export function notifyDictionariesUpdated(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(DICTIONARIES_UPDATED_EVENT));
+  }
+}
+
+export function getDictionariesForProject(
+  projectId: string,
+  includeShared = false
+): WorldDictionary[] {
+  const {dictionaries} = loadDictionaryStore();
+  return dictionaries.filter(
+    (d) => d.projectId === projectId || (includeShared && Boolean(d.sharedAcrossBooks))
+  );
+}
+
+/**
+ * Merges dictionaries carried inside a single-book export into the local dictionary store
+ * under a brand-new book project ID, never overwriting existing dictionaries.
+ */
+export function mergeImportedDictionariesForProject(
+  rawList: unknown,
+  targetProjectId: string
+): number {
+  if (!Array.isArray(rawList) || rawList.length === 0) return 0;
+  const now = new Date().toISOString();
+  const imported = rawList
+    .map((item) => sanitizeDictionary(item, targetProjectId))
+    .filter((d): d is WorldDictionary => d !== null)
+    .map((d) => ({
+      ...d,
+      id: generateId('dict'),
+      projectId: targetProjectId,
+      sharedAcrossBooks: false,
+      words: d.words.map((w) => ({...w, id: generateId('dw')})),
+      rules: d.rules.map((r) => ({...r, id: generateId('dr')})),
+      phrases: d.phrases.map((p) => ({...p, id: generateId('dp')})),
+      createdAt: now,
+      updatedAt: now,
+    }));
+  if (imported.length === 0) return 0;
+  const store = loadDictionaryStore();
+  saveDictionaryStore({
+    version: 1,
+    dictionaries: [...store.dictionaries, ...imported],
+  });
+  notifyDictionariesUpdated();
+  return imported.length;
+}
+
+/**
+ * Replaces the local dictionary store from a full backup or Google Drive restore.
+ * Validates every entry cleanly before saving.
+ */
+export function replaceDictionaryStoreFromBackup(rawList: unknown): number {
+  if (!Array.isArray(rawList)) return 0;
+  const sanitized = rawList
+    .map((item) => sanitizeDictionary(item))
+    .filter((d): d is WorldDictionary => d !== null);
+  saveDictionaryStore({version: 1, dictionaries: sanitized});
+  notifyDictionariesUpdated();
+  return sanitized.length;
+}
+
+export interface DictionaryPronunciationEntry {
+  term: string;
+  spoken: string;
+}
+
+/**
+ * Extracts Piper-ready pronunciation overrides from the active book's dictionaries
+ * (plus any dictionaries marked "Share across all books").
+ * Converts human guides like "SOH-len" or "mee-RAY" into lowercase phonetic respellings
+ * so espeak-ng speaks syllables smoothly instead of spelling ALL-CAPS letters aloud.
+ */
+export function getPronunciationEntriesForProject(
+  projectId?: string | null
+): DictionaryPronunciationEntry[] {
+  const {dictionaries} = loadDictionaryStore();
+  const relevant = projectId
+    ? dictionaries.filter((d) => d.projectId === projectId || Boolean(d.sharedAcrossBooks))
+    : dictionaries.filter((d) => Boolean(d.sharedAcrossBooks));
+
+  const byLowerTerm = new Map<string, DictionaryPronunciationEntry>();
+  for (const dict of relevant) {
+    for (const w of dict.words) {
+      const term = w.term.trim();
+      const rawGuide = (w.pronunciation ?? '').trim();
+      if (!term || !rawGuide) continue;
+      // Skip affixes like "-or" so we don't distort normal English words
+      if (term.startsWith('-') || term.endsWith('-')) continue;
+      // Skip IPA strings wrapped in slashes and strip stray slashes
+      const cleaned = rawGuide
+        .replace(/^\/+|\/+$/g, '')
+        .replace(/[ˈˌ]/g, '')
+        .replace(/\s*-\s*/g, '-')
+        .trim();
+      if (!cleaned) continue;
+      // Lowercase so espeak-ng never spells out stressed syllables like "SOH" as "S-O-H"
+      const spoken = cleaned.toLowerCase();
+      const key = term.toLowerCase();
+      if (!byLowerTerm.has(key)) {
+        byLowerTerm.set(key, {term, spoken});
+      }
+    }
+  }
+  return Array.from(byLowerTerm.values());
+}
+
+export type GlossMatchKind = 'exact' | 'synonym' | 'phrase' | 'keyword' | 'stem' | 'fuzzy';
+
+export interface GlossCandidate {
+  wordId: string;
+  /** Short readable output text (term when English->Lang, concise gloss when Lang->English) */
+  display: string;
+  /** Full original meaning / definition */
+  fullMeaning: string;
+  term: string;
+  pos: DictionaryPartOfSpeech;
+  pronunciation?: string;
+  literal?: string;
+  score: number;
+  matchKind: GlossMatchKind;
+}
+
 export interface WordGlossToken {
   raw: string;
   clean: string;
   matchedTerm?: string;
   matchedMeaning?: string;
+  fullMeaning?: string;
   pos?: DictionaryPartOfSpeech;
   pronunciation?: string;
   isPartial?: boolean;
+  matchKind?: GlossMatchKind;
+  candidates: GlossCandidate[];
+}
+
+const ENGLISH_STOPWORDS = new Set([
+  'a', 'an', 'the', 'of', 'to', 'in', 'for', 'with', 'on', 'at', 'by', 'from',
+  'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'or', 'and', 'but',
+  'if', 'into', 'than', 'that', 'this', 'these', 'those', 'it', 'its', 'one',
+  'used', 'very', 'more', 'some', 'such', 'who', 'whom', 'whose', 'which',
+]);
+
+/** Extracts a concise, readable gloss from a long dictionary definition. */
+export function extractShortGloss(meaning: string, maxLen = 36): string {
+  const cleaned = meaning.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  // Split at primary clause separators
+  const firstClause = cleaned.split(/\s*[;|—]|\s*\(/)[0]?.trim() ?? cleaned;
+  // If first segment still has commas, take first short comma piece
+  const commaParts = firstClause.split(',').map((s) => s.trim()).filter(Boolean);
+  let short = commaParts[0] ?? firstClause;
+  // Drop trailing period
+  short = short.replace(/[.!?]+$/, '').trim();
+  if (short.length <= maxLen) return short;
+  const cut = short.slice(0, maxLen).replace(/\s+\S*$/, '').trim();
+  return `${cut || short.slice(0, maxLen)}…`;
+}
+
+function tokenizeNormalized(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}'\s-]+/gu, ' ')
+    .split(/\s+/)
+    .map((t) => t.replace(/^[-']+|[-']+$/g, ''))
+    .filter(Boolean);
+}
+
+function levenshteinBounded(a: string, b: string, maxDist: number): number {
+  if (a === b) return 0;
+  if (Math.abs(a.length - b.length) > maxDist) return maxDist + 1;
+  const m = a.length;
+  const n = b.length;
+  let prev = Array.from({length: n + 1}, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const curr = [i];
+    let rowMin = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      const val = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      curr[j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    prev = curr;
+  }
+  return prev[n];
+}
+
+function wordToCandidate(
+  w: DictionaryWord,
+  direction: 'toLang' | 'toEnglish',
+  score: number,
+  matchKind: GlossMatchKind
+): GlossCandidate {
+  const shortGloss = extractShortGloss(w.meaning);
+  return {
+    wordId: w.id,
+    display: direction === 'toEnglish' ? shortGloss || w.meaning : w.term,
+    fullMeaning: w.meaning,
+    term: w.term,
+    pos: w.pos,
+    pronunciation: w.pronunciation,
+    literal: w.literal,
+    score,
+    matchKind,
+  };
+}
+
+function rankCandidatesForQuery(
+  query: string,
+  words: DictionaryWord[],
+  direction: 'toLang' | 'toEnglish',
+  isMultiWord: boolean
+): GlossCandidate[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const qTokens = tokenizeNormalized(q);
+  const meaningfulQTokens = qTokens.filter((t) => !ENGLISH_STOPWORDS.has(t));
+  const bestByWord = new Map<string, GlossCandidate>();
+
+  const record = (w: DictionaryWord, score: number, kind: GlossMatchKind) => {
+    const existing = bestByWord.get(w.id);
+    if (!existing || score > existing.score) {
+      bestByWord.set(w.id, wordToCandidate(w, direction, score, kind));
+    }
+  };
+
+  for (const w of words) {
+    const termLow = w.term.toLowerCase().trim();
+    const meaningLow = w.meaning.toLowerCase().trim();
+
+    if (direction === 'toEnglish') {
+      if (termLow === q) {
+        record(w, 100, 'exact');
+        continue;
+      }
+      if (!isMultiWord && q.length >= 3) {
+        if (termLow.startsWith(q) || (termLow.length >= 3 && q.startsWith(termLow))) {
+          record(w, 65, 'stem');
+          continue;
+        }
+        const maxD = q.length >= 7 ? 2 : 1;
+        if (levenshteinBounded(termLow, q, maxD) <= maxD) {
+          record(w, 45, 'fuzzy');
+        }
+      }
+      continue;
+    }
+
+    // English -> Target Language (handles long definitions cleanly!)
+    const clauses = meaningLow
+      .split(/[,;/|—()]+/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+
+    // 1) Exact match against any synonym / short clause (also ignoring leading "to " / "a " / "the ")
+    let matchedClause = false;
+    for (let idx = 0; idx < clauses.length; idx++) {
+      const c = clauses[idx].replace(/^(?:to|a|an|the)\s+/, '').trim();
+      if (c === q) {
+        record(w, idx === 0 ? 100 : 94, isMultiWord ? 'phrase' : idx === 0 ? 'exact' : 'synonym');
+        matchedClause = true;
+        break;
+      }
+    }
+    if (matchedClause) continue;
+
+    // 2) Multi-word phrase contained verbatim in definition or literal meaning
+    if (isMultiWord) {
+      if (meaningLow.includes(q) || (w.literal ?? '').toLowerCase().includes(q)) {
+        record(w, 86, 'phrase');
+      }
+      continue;
+    }
+
+    // Skip single-token stopwords unless exact clause matched above
+    if (ENGLISH_STOPWORDS.has(q)) continue;
+
+    // 3) Exact whole-word match inside long definition, literal, or tags
+    const meaningWords = tokenizeNormalized(meaningLow);
+    const literalWords = w.literal ? tokenizeNormalized(w.literal) : [];
+    const tagWords = w.tags.map((t) => t.toLowerCase());
+
+    if (meaningWords.includes(q)) {
+      // Score higher when word appears early or in a concise definition
+      const posIdx = meaningWords.indexOf(q);
+      const lengthBonus = Math.max(0, 12 - Math.min(12, meaningWords.length));
+      const earlyBonus = Math.max(0, 6 - Math.min(6, posIdx));
+      record(w, 72 + Math.round((lengthBonus + earlyBonus) * 0.5), 'keyword');
+      continue;
+    }
+    if (literalWords.includes(q) || tagWords.includes(q)) {
+      record(w, 66, 'keyword');
+      continue;
+    }
+
+    // 4) Stem / prefix match on meaningful words in definition (e.g. "lanterns" -> "lantern")
+    if (q.length >= 3) {
+      const stemHit = meaningWords.some(
+        (mw) =>
+          !ENGLISH_STOPWORDS.has(mw) &&
+          ((mw.length >= 4 && mw.startsWith(q)) || (q.length >= 4 && mw.length >= 4 && q.startsWith(mw)))
+      );
+      if (stemHit) {
+        record(w, 55, 'stem');
+        continue;
+      }
+    }
+
+    // 5) Mild typo-tolerant fuzzy match for single words >= 4 chars
+    if (q.length >= 4 && meaningfulQTokens.length === 1) {
+      const maxD = q.length >= 7 ? 2 : 1;
+      const fuzzyHit = clauses.some((c) => {
+        const bare = c.replace(/^(?:to|a|an|the)\s+/, '').trim();
+        return !bare.includes(' ') && levenshteinBounded(bare, q, maxD) <= maxD;
+      });
+      if (fuzzyHit) {
+        record(w, 42, 'fuzzy');
+      }
+    }
+  }
+
+  return Array.from(bestByWord.values())
+    .sort((a, b) => b.score - a.score || a.fullMeaning.length - b.fullMeaning.length || a.term.localeCompare(b.term))
+    .slice(0, 5);
 }
 
 export function translatePhraseWithDictionary(
@@ -393,67 +715,78 @@ export function translatePhraseWithDictionary(
   words: DictionaryWord[],
   direction: 'toLang' | 'toEnglish'
 ): WordGlossToken[] {
-  const tokens = input
+  const rawTokens = input
     .trim()
     .split(/\s+/)
     .filter(Boolean);
-  if (tokens.length === 0) return [];
+  if (rawTokens.length === 0) return [];
 
-  // Build fast lookup maps once per call (memoized by caller)
-  const exactMap = new Map<string, DictionaryWord>();
-  for (const w of words) {
-    if (direction === 'toEnglish') {
-      exactMap.set(w.term.toLowerCase(), w);
-    } else {
-      const meanings = w.meaning
-        .toLowerCase()
-        .split(/[,;/]/)
-        .map((m) => m.trim())
-        .filter(Boolean);
-      for (const m of meanings) {
-        if (!exactMap.has(m)) exactMap.set(m, w);
-        // Also index leading single word after stripping "to "
-        const bare = m.startsWith('to ') ? m.slice(3).trim() : m;
-        if (bare && !exactMap.has(bare)) exactMap.set(bare, w);
+  const result: WordGlossToken[] = [];
+  let i = 0;
+
+  while (i < rawTokens.length) {
+    // Try multi-word phrase matches first (3 words, then 2 words) so idioms & long terms match whole!
+    let matchedWindow = 0;
+    for (const win of [3, 2]) {
+      if (i + win > rawTokens.length) continue;
+      const rawSlice = rawTokens.slice(i, i + win).join(' ');
+      const cleanSlice = rawSlice
+        .replace(/^[^\p{L}\p{N}'-]+|[^\p{L}\p{N}'-]+$/gu, '')
+        .toLowerCase();
+      if (!cleanSlice) continue;
+      const cands = rankCandidatesForQuery(cleanSlice, words, direction, true);
+      if (cands.length > 0 && cands[0].score >= 86) {
+        const top = cands[0];
+        result.push({
+          raw: rawSlice,
+          clean: cleanSlice,
+          matchedTerm: top.display,
+          matchedMeaning: direction === 'toEnglish' ? top.term : top.fullMeaning,
+          fullMeaning: top.fullMeaning,
+          pos: top.pos,
+          pronunciation: top.pronunciation,
+          isPartial: top.matchKind !== 'exact' && top.matchKind !== 'phrase',
+          matchKind: top.matchKind,
+          candidates: cands,
+        });
+        matchedWindow = win;
+        break;
       }
     }
-  }
+    if (matchedWindow > 0) {
+      i += matchedWindow;
+      continue;
+    }
 
-  return tokens.map((raw) => {
+    const raw = rawTokens[i];
     const clean = raw.replace(/^[^\p{L}\p{N}'-]+|[^\p{L}\p{N}'-]+$/gu, '').toLowerCase();
-    if (!clean) return {raw, clean: ''};
-    const exact = exactMap.get(clean);
-    if (exact) {
-      return {
+    if (!clean) {
+      result.push({raw, clean: '', candidates: []});
+      i += 1;
+      continue;
+    }
+    const cands = rankCandidatesForQuery(clean, words, direction, false);
+    if (cands.length > 0) {
+      const top = cands[0];
+      result.push({
         raw,
         clean,
-        matchedTerm: direction === 'toEnglish' ? exact.meaning : exact.term,
-        matchedMeaning: direction === 'toEnglish' ? exact.term : exact.meaning,
-        pos: exact.pos,
-        pronunciation: exact.pronunciation,
-        isPartial: false,
-      };
-    }
-    // Lightweight prefix/stem fallback for longer words
-    if (clean.length >= 3) {
-      const partial = words.find((w) => {
-        const hay = direction === 'toEnglish' ? w.term.toLowerCase() : w.meaning.toLowerCase();
-        return hay.startsWith(clean) || (hay.length >= 3 && clean.startsWith(hay));
+        matchedTerm: top.display,
+        matchedMeaning: direction === 'toEnglish' ? top.term : top.fullMeaning,
+        fullMeaning: top.fullMeaning,
+        pos: top.pos,
+        pronunciation: top.pronunciation,
+        isPartial: top.matchKind !== 'exact' && top.matchKind !== 'synonym',
+        matchKind: top.matchKind,
+        candidates: cands,
       });
-      if (partial) {
-        return {
-          raw,
-          clean,
-          matchedTerm: direction === 'toEnglish' ? partial.meaning : partial.term,
-          matchedMeaning: direction === 'toEnglish' ? partial.term : partial.meaning,
-          pos: partial.pos,
-          pronunciation: partial.pronunciation,
-          isPartial: true,
-        };
-      }
+    } else {
+      result.push({raw, clean, candidates: []});
     }
-    return {raw, clean};
-  });
+    i += 1;
+  }
+
+  return result;
 }
 
 export function coinWordsFromConfig(config: WordCoinerConfig, count = 12): string[] {

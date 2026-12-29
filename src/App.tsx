@@ -95,10 +95,15 @@ import {ShareBookModal} from './components/ShareBookModal.tsx';
 import {
   decodeReaderShareHash,
   parseReaderSnapshotJson,
-  parseSingleBookJson,
+  parseSingleBookBundle,
   payloadToFlatNoteRefs,
   type ReaderSharePayload,
 } from './utils/bookShare.ts';
+import {
+  loadDictionaryStore,
+  mergeImportedDictionariesForProject,
+  replaceDictionaryStoreFromBackup,
+} from './utils/dictionaries.ts';
 import {
   RichTextEditor,
   type RichTextEditorActions,
@@ -150,7 +155,7 @@ import {
   getLastDriveSyncTime,
   isDriveConfigured,
   isDriveSessionRemembered,
-  pullStateFromDrive,
+  pullBackupFromDrive,
   pushStateToDrive,
   recordDriveSyncTime,
   trySilentDriveReconnect,
@@ -795,7 +800,119 @@ export default function App() {
     };
   }, []);
 
-  // Restore remembered Google Drive connection silently on page reload
+  // Reconcile local vs Google Drive before enabling auto-push so an older device never overwrites newer iPad/desktop edits
+  const reconcileWithDrive = async (opts?: {
+    announceUpToDate?: boolean;
+    alwaysPromptIfRemoteExists?: boolean;
+  }): Promise<void> => {
+    driveReadyRef.current = false;
+    const localSnapshot = latestStateRef.current;
+    const localIso = getLatestProjectTimestamp(localSnapshot);
+    const localMs = localIso ? Date.parse(localIso) || 0 : 0;
+    const remoteBackup = await pullBackupFromDrive();
+
+    if (!remoteBackup) {
+      await pushStateToDrive(localSnapshot, loadDictionaryStore().dictionaries);
+      driveReadyRef.current = true;
+      const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+      setDriveStatus(`Synced to Drive (${time})`);
+      setSaveLabel('Saved to Drive');
+      if (opts?.announceUpToDate) {
+        setNotice({text: 'Uploaded library to Google Drive.', tone: 'info'});
+      }
+      return;
+    }
+
+    const remoteIso = getLatestProjectTimestamp(remoteBackup.state);
+    const remoteMs = remoteIso ? Date.parse(remoteIso) || 0 : 0;
+    const remoteModifiedMs = remoteBackup.modifiedTime
+      ? Date.parse(remoteBackup.modifiedTime) || 0
+      : 0;
+    const lastSyncStr = getLastDriveSyncTime();
+    const lastSyncMs = lastSyncStr ? Date.parse(lastSyncStr) || 0 : 0;
+
+    const remoteIsNewer =
+      remoteMs > localMs + 2000 ||
+      (remoteModifiedMs > 0 && lastSyncMs > 0 && remoteModifiedMs > lastSyncMs + 5000 && localMs <= lastSyncMs + 5000);
+    const localIsNewer = localMs > remoteMs + 2000 && !remoteIsNewer;
+
+    const formatWhen = (ms: number) =>
+      ms > 0
+        ? new Date(ms).toLocaleString([], {
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : 'Unknown time';
+
+    const applyRemote = () => {
+      skipNextDrivePushRef.current = true;
+      driveReadyRef.current = true;
+      recordDriveSyncTime();
+      setState(remoteBackup.state);
+      if (remoteBackup.worldDictionaries) {
+        replaceDictionaryStoreFromBackup(remoteBackup.worldDictionaries);
+      }
+      const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+      setDriveStatus(`Synced from Drive (${time})`);
+      setSaveLabel('Saved to Drive');
+      setPendingConfirm(null);
+      setNotice({text: 'Loaded latest library from Google Drive.', tone: 'info'});
+    };
+
+    const pushLocal = async () => {
+      setPendingConfirm(null);
+      driveReadyRef.current = true;
+      try {
+        await pushStateToDrive(latestStateRef.current, loadDictionaryStore().dictionaries);
+        const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+        setDriveStatus(`Synced to Drive (${time})`);
+        setSaveLabel('Saved to Drive');
+        if (opts?.announceUpToDate) {
+          setNotice({text: 'Synced library to Google Drive.', tone: 'info'});
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Drive sync failed.';
+        setDriveStatus('Drive sync error');
+        setNotice({text: message, tone: 'error'});
+      }
+    };
+
+    if (remoteIsNewer || opts?.alwaysPromptIfRemoteExists) {
+      setDriveStatus('Newer save found in Drive');
+      setPendingConfirm({
+        title: remoteIsNewer ? 'Newer save found in Google Drive' : 'Sync from Google Drive?',
+        description: `Drive save (${remoteBackup.state.projects.length} books · ${formatWhen(
+          Math.max(remoteMs, remoteModifiedMs)
+        )}) vs. this device (${localSnapshot.projects.length} books · ${formatWhen(localMs)}). Load Drive's version so you don't overwrite newer edits from another device.`,
+        confirmLabel: 'Load from Drive',
+        cancelLabel: 'Keep local & overwrite',
+        onConfirm: applyRemote,
+        onCancel: () => {
+          void pushLocal();
+        },
+      });
+      return;
+    }
+
+    if (localIsNewer) {
+      await pushLocal();
+      return;
+    }
+
+    // In sync
+    driveReadyRef.current = true;
+    recordDriveSyncTime();
+    const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+    setDriveStatus(`Synced with Drive (${time})`);
+    setSaveLabel('Saved to Drive');
+    if (opts?.announceUpToDate) {
+      setNotice({text: 'Already up to date with Google Drive.', tone: 'info'});
+    }
+  };
+
+  // Restore remembered Google Drive connection silently on page reload AND check if another device saved newer edits
   useEffect(() => {
     if (!driveConfigured || !isDriveSessionRemembered()) return;
     let cancelled = false;
@@ -807,15 +924,13 @@ export default function App() {
       if (ok) {
         setDriveSignedIn(true);
         setDriveNeedsResume(false);
-        driveReadyRef.current = true;
-        const last = getLastDriveSyncTime();
-        if (last) {
-          const time = new Date(last).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-          setDriveStatus(`Connected to Drive (last sync ${time})`);
-        } else {
-          setDriveStatus('Connected to Google Drive');
+        try {
+          await reconcileWithDrive({announceUpToDate: false});
+        } catch {
+          // Keep user connected even if offline check fails temporarily
+          driveReadyRef.current = false;
+          setDriveStatus('Connected to Drive (offline)');
         }
-        setSaveLabel('Saved to Drive');
       } else {
         setDriveSignedIn(false);
         setDriveNeedsResume(true);
@@ -850,7 +965,7 @@ export default function App() {
     }
     driveTimeoutRef.current = window.setTimeout(async () => {
       try {
-        await pushStateToDrive(state);
+        await pushStateToDrive(state, loadDictionaryStore().dictionaries);
         const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
         setDriveStatus(`Synced to Drive (${time})`);
         setSaveLabel('Saved to Drive');
@@ -1255,6 +1370,41 @@ export default function App() {
           handleStopWpm();
         }
         return;
+      }
+      // Quick workspace jump shortcuts (Alt+1..8, Alt+D dictionaries, Alt+R reader mode)
+      if (!mod && e.altKey && !e.shiftKey) {
+        const jumpMap: Record<string, WorkspaceSection> = {
+          Digit1: 'notes',
+          Digit2: 'characters',
+          Digit3: 'timelines',
+          Digit4: 'mindmaps',
+          Digit5: 'maps',
+          Digit6: 'generators',
+          Digit7: 'codex',
+          Digit8: 'stats',
+        };
+        const nextSection = jumpMap[e.code];
+        if (nextSection) {
+          e.preventDefault();
+          if (nextSection === 'codex') setCodexInitialTab('codex');
+          setWorkspaceSection(nextSection);
+          setSearchQuery('');
+          return;
+        }
+        if (e.code === 'KeyD' || key === 'd') {
+          e.preventDefault();
+          setCodexInitialTab('dictionaries');
+          setWorkspaceSection('codex');
+          setSearchQuery('');
+          return;
+        }
+        if (e.code === 'KeyR' || key === 'r') {
+          if (activeFile || allBookNotes.length > 0) {
+            e.preventDefault();
+            setReaderModeOpen((prev) => !prev);
+          }
+          return;
+        }
       }
       if (mod && !e.shiftKey && (e.code === 'KeyK' || key === 'k')) {
         e.preventDefault();
@@ -3161,7 +3311,10 @@ export default function App() {
   };
 
   const handleExportBackup = () => {
-    const blob = new Blob([JSON.stringify(state, null, 2)], {type: 'application/json'});
+    const dictList = loadDictionaryStore().dictionaries;
+    const backupPayload =
+      dictList.length > 0 ? {...state, worldDictionaries: dictList} : state;
+    const blob = new Blob([JSON.stringify(backupPayload, null, 2)], {type: 'application/json'});
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -3170,7 +3323,13 @@ export default function App() {
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
-    setNotice({text: 'Backup downloaded as JSON.', tone: 'info'});
+    setNotice({
+      text:
+        dictList.length > 0
+          ? `Backup downloaded (including ${dictList.length} ${dictList.length === 1 ? 'dictionary' : 'dictionaries'}).`
+          : 'Backup downloaded as JSON.',
+      tone: 'info',
+    });
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -3182,18 +3341,25 @@ export default function App() {
       const text = await file.text();
 
       // 1) Single-book JSON (.authorbook.json) — safely adds as a NEW book without overwriting account data!
-      const singleBook = parseSingleBookJson(
+      const singleBundle = parseSingleBookBundle(
         text,
         state.projects.map((p) => p.title)
       );
-      if (singleBook) {
+      if (singleBundle) {
+        const singleBook = singleBundle.project;
+        const addedDicts = singleBundle.dictionaries
+          ? mergeImportedDictionariesForProject(singleBundle.dictionaries, singleBook.id)
+          : 0;
         setState((prev) => ({
           ...prev,
           projects: [singleBook, ...prev.projects],
           activeProjectId: singleBook.id,
         }));
         setNotice({
-          text: `Imported "${singleBook.title}" as a new book. Your existing books are untouched!`,
+          text:
+            addedDicts > 0
+              ? `Imported "${singleBook.title}" with ${addedDicts} ${addedDicts === 1 ? 'dictionary' : 'dictionaries'}. Your existing books are untouched!`
+              : `Imported "${singleBook.title}" as a new book. Your existing books are untouched!`,
           tone: 'info',
         });
         return;
@@ -3216,13 +3382,29 @@ export default function App() {
         });
         return;
       }
+      let backupDicts: unknown[] | undefined;
+      try {
+        const raw = JSON.parse(text) as {worldDictionaries?: unknown};
+        if (Array.isArray(raw?.worldDictionaries)) {
+          backupDicts = raw.worldDictionaries;
+        }
+      } catch {
+        // Ignore optional field error
+      }
       setPendingConfirm({
         title: 'Import full backup file?',
-        description: `Replacing your current library with "${file.name}" will overwrite your local books, characters, and notes.`,
+        description: `Replacing your current library with "${file.name}" will overwrite your local books, characters, and notes${
+          backupDicts && backupDicts.length > 0
+            ? ` (and restore ${backupDicts.length} world ${backupDicts.length === 1 ? 'dictionary' : 'dictionaries'})`
+            : ''
+        }.`,
         confirmLabel: 'Import & Replace',
         destructive: true,
         onConfirm: () => {
           setState(parsed);
+          if (backupDicts) {
+            replaceDictionaryStoreFromBackup(backupDicts);
+          }
           setPendingConfirm(null);
           setNotice({text: 'Backup imported successfully.', tone: 'info'});
         },
@@ -3269,55 +3451,15 @@ export default function App() {
       setDriveNeedsResume(false);
 
       if (isResuming) {
-        driveReadyRef.current = true;
-        await pushStateToDrive(state);
-        const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-        setDriveStatus(`Synced to Drive (${time})`);
-        setSaveLabel('Saved to Drive');
-        setNotice({text: 'Google Drive sync resumed.', tone: 'info'});
+        setDriveStatus('Checking Google Drive for newer edits...');
+        await reconcileWithDrive({announceUpToDate: true});
         return;
       }
 
-      const remote = await pullStateFromDrive();
-      if (remote) {
-        setPendingConfirm({
-          title: 'Sync from Google Drive?',
-          description:
-            'Found an existing Author Hub 2 file in your Google Drive. Load it here, or keep your local library and push it to Drive instead.',
-          confirmLabel: 'Load from Drive',
-          cancelLabel: 'Keep local library',
-          onConfirm: () => {
-            skipNextDrivePushRef.current = true;
-            driveReadyRef.current = true;
-            recordDriveSyncTime();
-            setState(remote);
-            const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-            setDriveStatus(`Synced from Drive (${time})`);
-            setSaveLabel('Saved to Drive');
-            setPendingConfirm(null);
-          },
-          onCancel: async () => {
-            setPendingConfirm(null);
-            driveReadyRef.current = true;
-            try {
-              await pushStateToDrive(state);
-              const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-              setDriveStatus(`Synced to Drive (${time})`);
-              setSaveLabel('Saved to Drive');
-            } catch (err) {
-              const message = err instanceof Error ? err.message : 'Drive sync failed.';
-              setDriveStatus('Drive sync error');
-              setNotice({text: message, tone: 'error'});
-            }
-          },
-        });
-      } else {
-        await pushStateToDrive(state);
-        driveReadyRef.current = true;
-        const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-        setDriveStatus(`Synced to Drive (${time})`);
-        setSaveLabel('Saved to Drive');
-      }
+      await reconcileWithDrive({
+        announceUpToDate: true,
+        alwaysPromptIfRemoteExists: true,
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Google Drive sign-in failed.';
       driveReadyRef.current = false;
@@ -3336,13 +3478,9 @@ export default function App() {
   const handleManualDriveSync = async () => {
     if (!driveSignedIn || driveBusy) return;
     setDriveBusy(true);
-    setDriveStatus('Syncing to Drive...');
+    setDriveStatus('Checking Drive...');
     try {
-      await pushStateToDrive(state);
-      const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-      setDriveStatus(`Synced to Drive (${time})`);
-      setSaveLabel('Saved to Drive');
-      setNotice({text: 'Synced library to Google Drive.', tone: 'info'});
+      await reconcileWithDrive({announceUpToDate: true});
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Drive sync failed.';
       setDriveStatus('Drive sync error');
@@ -3598,7 +3736,7 @@ export default function App() {
   }, [activeProject, activeFile, isDark, wpmSession, focusMode, scratchpadOpen, triggerBreak]);
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden text-zinc-900 dark:text-zinc-100">
+    <div className="relative h-[100dvh] w-full overflow-hidden text-zinc-900 dark:text-zinc-100">
       {/* Hidden shared backup file input */}
       <input
         ref={fileInputRef}
@@ -3629,7 +3767,13 @@ export default function App() {
       />
 
       {/* Shared WebGL2 Liquid Glass workspace container */}
-      <div ref={glassRootRef} className="relative z-10 flex h-full w-full p-3">
+      <div
+        ref={glassRootRef}
+        className="relative z-10 flex h-full w-full p-2 sm:p-3"
+        style={{
+          paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))',
+        }}
+      >
         {!activeProject ? (
           <Dashboard
             projects={state.projects}
@@ -5662,6 +5806,7 @@ export default function App() {
       {activeProject && (
         <ReaderModeModal
           open={readerModeOpen}
+          projectId={activeProject.id}
           bookTitle={activeProject.title}
           bookSubtitle={activeProject.subtitle}
           notes={allBookNotes}

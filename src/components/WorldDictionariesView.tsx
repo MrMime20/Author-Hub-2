@@ -25,6 +25,7 @@ import {
   coinWordsFromConfig,
   createSampleDictionary,
   DEFAULT_COINER_CONFIG,
+  DICTIONARIES_UPDATED_EVENT,
   DICTIONARY_COLORS,
   downloadDictionaryJson,
   loadDictionaryStore,
@@ -203,7 +204,8 @@ export function WorldDictionariesView({projectId, onNotice}: WorldDictionariesVi
 
   // Phrases & Translator
   const [translatorInput, setTranslatorInput] = useState('');
-  const [translatorDir, setTranslatorDir] = useState<'toLang' | 'toEnglish'>('toEnglish');
+  const [translatorDir, setTranslatorDir] = useState<'toLang' | 'toEnglish'>('toLang');
+  const [translatorChoices, setTranslatorChoices] = useState<Record<number, string>>({});
   const [coinedWords, setCoinedWords] = useState<string[]>([]);
   const [coinerConfigOpen, setCoinerConfigOpen] = useState(false);
 
@@ -295,11 +297,26 @@ export function WorldDictionariesView({projectId, onNotice}: WorldDictionariesVi
   const copyTimerRef = useRef<number | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const isFirstMountRef = useRef(true);
+  const skipNextSaveRef = useRef(false);
+
+  // Reload live when an external import or Drive restore updates dictionaries
+  useEffect(() => {
+    const onExternalUpdate = () => {
+      skipNextSaveRef.current = true;
+      setStore(loadDictionaryStore());
+    };
+    window.addEventListener(DICTIONARIES_UPDATED_EVENT, onExternalUpdate);
+    return () => window.removeEventListener(DICTIONARIES_UPDATED_EVENT, onExternalUpdate);
+  }, []);
 
   // Debounced persistence to its own localStorage key — never touches lorecodex_state_v1
   useEffect(() => {
     if (isFirstMountRef.current) {
       isFirstMountRef.current = false;
+      return;
+    }
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
       return;
     }
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
@@ -447,6 +464,11 @@ export function WorldDictionariesView({projectId, onNotice}: WorldDictionariesVi
     if (!activeDict || !translatorInput.trim()) return [];
     return translatePhraseWithDictionary(translatorInput, activeDict.words, translatorDir);
   }, [activeDict, translatorInput, translatorDir]);
+
+  // Reset user candidate picks when query or direction changes
+  useEffect(() => {
+    setTranslatorChoices({});
+  }, [translatorInput, translatorDir, selectedDictId]);
 
   // Part of speech stats
   const posStats = useMemo(() => {
@@ -1486,95 +1508,250 @@ export function WorldDictionariesView({projectId, onNotice}: WorldDictionariesVi
 
                 {subTab === 'phrases' && (
                   <div key="tab-phrases" className="dict-panel-enter space-y-6">
-                    {/* Quick Word-by-Word Lookup / Rough Translator */}
+                    {/* Quick Lookup & Smart Translator */}
                     <section className="rounded-2xl border border-zinc-900/[0.08] bg-white/55 p-4 dark:border-white/[0.09] dark:bg-white/[0.045]">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
-                            Quick Lookup & Rough Translator
+                            Quick Lookup & Translator
                           </h3>
                           <p className="text-[11.5px] text-zinc-500 dark:text-zinc-400">
-                            Instant word-by-word gloss using your own dictionary entries.
+                            Matches whole phrases, keywords inside long definitions, stems, and slight typos.
                           </p>
                         </div>
                         <button
                           type="button"
                           onClick={() =>
-                            setTranslatorDir((d) => (d === 'toEnglish' ? 'toLang' : 'toEnglish'))
+                            setTranslatorDir((d) => (d === 'toLang' ? 'toEnglish' : 'toLang'))
                           }
                           className="glass-btn px-3 py-1.5 text-xs font-medium whitespace-nowrap"
                         >
                           <ArrowLeftRight className="h-3.5 w-3.5" />
-                          {translatorDir === 'toEnglish'
+                          {translatorDir === 'toLang'
                             ? `English → ${activeDict.name}`
                             : `${activeDict.name} → English`}
                         </button>
                       </div>
 
-                      <div className="mt-3 flex gap-2">
-                        <input
-                          type="text"
-                          value={translatorInput}
-                          onChange={(e) => setTranslatorInput(e.target.value)}
-                          placeholder={
-                            translatorDir === 'toEnglish'
-                              ? 'Type English words (e.g. lantern home)...'
-                              : `Type ${activeDict.name} words (e.g. solen vaer)...`
-                          }
-                          className="glass-input min-w-0 flex-1 px-3.5 py-2 text-sm outline-none"
-                        />
-                        {glossTokens.some((t) => t.matchedTerm) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const line = glossTokens
-                                .map((t) => t.matchedTerm ?? t.raw)
-                                .join(' ');
-                              handleCopyText('gloss-out', line, line);
-                            }}
-                            className="glass-btn px-3 py-2 text-xs font-medium whitespace-nowrap"
-                          >
-                            {copiedId === 'gloss-out' ? (
-                              <Check className="h-3.5 w-3.5 text-emerald-600" />
-                            ) : (
-                              <Copy className="h-3.5 w-3.5" />
-                            )}
-                            Copy
-                          </button>
+                      <div className="mt-3 flex flex-wrap gap-2 sm:flex-nowrap">
+                        <div className="relative min-w-0 flex-1">
+                          <input
+                            type="text"
+                            value={translatorInput}
+                            onChange={(e) => setTranslatorInput(e.target.value)}
+                            placeholder={
+                              translatorDir === 'toLang'
+                                ? 'Type English words or ideas (e.g. safe harbor, lantern)...'
+                                : `Type ${activeDict.name} words (e.g. solen vaer)...`
+                            }
+                            className="glass-input w-full px-3.5 py-2 pr-8 text-base outline-none sm:text-sm"
+                          />
+                          {translatorInput && (
+                            <button
+                              type="button"
+                              onClick={() => setTranslatorInput('')}
+                              aria-label="Clear translator"
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        {glossTokens.some((t) => t.candidates.length > 0) && (
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const line = glossTokens
+                                  .map((t, i) => {
+                                    const chosen =
+                                      t.candidates.find((c) => c.wordId === translatorChoices[i]) ??
+                                      t.candidates[0];
+                                    return chosen?.display ?? t.raw;
+                                  })
+                                  .join(' ');
+                                handleCopyText('gloss-out', line, line);
+                              }}
+                              className="glass-btn px-3 py-2 text-xs font-medium whitespace-nowrap"
+                            >
+                              {copiedId === 'gloss-out' ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                              Copy
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const assembled = glossTokens
+                                  .map((t, i) => {
+                                    const chosen =
+                                      t.candidates.find((c) => c.wordId === translatorChoices[i]) ??
+                                      t.candidates[0];
+                                    return chosen?.display ?? t.raw;
+                                  })
+                                  .join(' ');
+                                const pron = glossTokens
+                                  .map((t, i) => {
+                                    const chosen =
+                                      t.candidates.find((c) => c.wordId === translatorChoices[i]) ??
+                                      t.candidates[0];
+                                    return chosen?.pronunciation ?? '';
+                                  })
+                                  .filter(Boolean)
+                                  .join(' ');
+                                setEditingPhraseId(null);
+                                setPhraseDraft({
+                                  phrase: translatorDir === 'toLang' ? assembled : translatorInput.trim(),
+                                  translation: translatorDir === 'toLang' ? translatorInput.trim() : assembled,
+                                  pronunciation: pron,
+                                  literal: '',
+                                  context: 'Saved from Quick Lookup',
+                                });
+                                setPhraseModalOpen(true);
+                              }}
+                              className="glass-btn-primary px-3 py-2 text-xs font-medium whitespace-nowrap"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              Save
+                            </button>
+                          </div>
                         )}
                       </div>
 
                       {glossTokens.length > 0 && (
-                        <div className="mt-3 flex flex-wrap gap-3 border-t border-zinc-900/[0.06] pt-3 dark:border-white/[0.08]">
-                          {glossTokens.map((tok, i) => (
-                            <div key={`${tok.raw}-${i}`} className="min-w-[60px]">
-                              <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                                {tok.raw}
-                              </div>
-                              <div
-                                className={`text-sm font-medium ${
-                                  tok.matchedTerm
-                                    ? 'text-zinc-900 dark:text-zinc-50'
-                                    : 'italic text-zinc-400 dark:text-zinc-500'
-                                }`}
-                              >
-                                {tok.matchedTerm ? (
-                                  <>
-                                    {tok.isPartial ? '~' : ''}
-                                    {tok.matchedTerm}
-                                  </>
-                                ) : (
-                                  '?'
-                                )}
-                              </div>
-                              {tok.pronunciation && (
-                                <div className="font-mono text-[10px] text-zinc-400">
-                                  /{tok.pronunciation}/
-                                </div>
-                              )}
+                        <>
+                          {/* Assembled clean result preview */}
+                          <div className="mt-3 rounded-xl bg-zinc-900/[0.04] px-3.5 py-2.5 dark:bg-white/[0.06]">
+                            <div className="text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">
+                              {translatorDir === 'toLang'
+                                ? `${activeDict.name} draft`
+                                : 'Rough English gloss'}
                             </div>
-                          ))}
-                        </div>
+                            <div
+                              className="mt-0.5 text-base font-semibold leading-snug text-zinc-900 dark:text-zinc-50"
+                              style={{fontFamily: 'var(--font-display)'}}
+                            >
+                              {glossTokens
+                                .map((t, i) => {
+                                  const chosen =
+                                    t.candidates.find((c) => c.wordId === translatorChoices[i]) ??
+                                    t.candidates[0];
+                                  return chosen ? chosen.display : `[${t.raw}]`;
+                                })
+                                .join(' ')}
+                            </div>
+                          </div>
+
+                          {/* Token-by-token breakdown with clickable alternatives & full definition tooltip */}
+                          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                            {glossTokens.map((tok, i) => {
+                              const chosen =
+                                tok.candidates.find((c) => c.wordId === translatorChoices[i]) ??
+                                tok.candidates[0];
+                              const matchLabel =
+                                chosen?.matchKind === 'exact'
+                                  ? 'Exact'
+                                  : chosen?.matchKind === 'phrase'
+                                    ? 'Phrase'
+                                    : chosen?.matchKind === 'synonym'
+                                      ? 'Synonym'
+                                      : chosen?.matchKind === 'keyword'
+                                        ? 'Keyword'
+                                        : chosen?.matchKind === 'stem'
+                                          ? 'Related'
+                                          : chosen?.matchKind === 'fuzzy'
+                                            ? 'Close match'
+                                            : null;
+
+                              return (
+                                <div
+                                  key={`${tok.raw}-${i}`}
+                                  className="rounded-xl border border-zinc-900/[0.07] bg-white/60 p-2.5 dark:border-white/[0.08] dark:bg-white/[0.04]"
+                                >
+                                  <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                                    <span className="truncate font-medium">{tok.raw}</span>
+                                    {matchLabel && (
+                                      <span className="shrink-0 text-[10px] opacity-80">
+                                        {matchLabel}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {chosen ? (
+                                    <>
+                                      <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2">
+                                        <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-50">
+                                          {chosen.display}
+                                        </span>
+                                        {chosen.pronunciation && (
+                                          <span className="font-mono text-[10.5px] text-zinc-400">
+                                            /{chosen.pronunciation}/
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p
+                                        className="mt-1 line-clamp-2 text-[11px] leading-snug text-zinc-600 dark:text-zinc-300/80"
+                                        title={chosen.fullMeaning}
+                                      >
+                                        {translatorDir === 'toLang'
+                                          ? chosen.fullMeaning
+                                          : chosen.fullMeaning !== chosen.display
+                                            ? chosen.fullMeaning
+                                            : chosen.literal
+                                              ? `lit. “${chosen.literal}”`
+                                              : PART_OF_SPEECH_META[chosen.pos].label}
+                                      </p>
+                                      {tok.candidates.length > 1 && (
+                                        <div className="mt-2 flex flex-wrap gap-1 border-t border-zinc-900/[0.06] pt-1.5 dark:border-white/[0.08]">
+                                          {tok.candidates.map((cand) => {
+                                            const selected = cand.wordId === chosen.wordId;
+                                            return (
+                                              <button
+                                                key={cand.wordId}
+                                                type="button"
+                                                title={cand.fullMeaning}
+                                                onClick={() =>
+                                                  setTranslatorChoices((prev) => ({
+                                                    ...prev,
+                                                    [i]: cand.wordId,
+                                                  }))
+                                                }
+                                                className={`rounded-md px-1.5 py-0.5 text-[10.5px] transition-colors ${
+                                                  selected
+                                                    ? 'bg-[#0071e3] font-medium text-white'
+                                                    : 'bg-zinc-900/[0.06] text-zinc-700 hover:bg-zinc-900/[0.12] dark:bg-white/[0.08] dark:text-zinc-200 dark:hover:bg-white/[0.15]'
+                                                }`}
+                                              >
+                                                {cand.display}
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <div className="mt-1 flex items-center justify-between gap-2">
+                                      <span className="text-xs italic text-zinc-400 dark:text-zinc-500">
+                                        No match yet
+                                      </span>
+                                      {translatorDir === 'toEnglish' && tok.clean && (
+                                        <button
+                                          type="button"
+                                          onClick={() => openCreateWord(tok.clean)}
+                                          className="text-[10.5px] font-medium text-[#0058B8] hover:underline dark:text-[#5AC8FA]"
+                                        >
+                                          + Add
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </>
                       )}
                     </section>
 

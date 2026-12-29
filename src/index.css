@@ -59,7 +59,7 @@ body {
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: none;
   }
 }
 
@@ -70,7 +70,7 @@ body {
   }
   to {
     opacity: 1;
-    transform: translateX(0) scale(1);
+    transform: none;
   }
 }
 
@@ -81,7 +81,7 @@ body {
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: none;
   }
 }
 
@@ -101,7 +101,7 @@ body {
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: none;
   }
 }
 
@@ -112,32 +112,32 @@ body {
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
 .animate-glass-panel {
-  animation: glass-panel-in 380ms var(--ease-spring) both;
+  animation: glass-panel-in 380ms var(--ease-spring) backwards;
 }
 
 .animate-glass-sidebar {
-  animation: glass-sidebar-in 340ms var(--ease-sheet) both;
+  animation: glass-sidebar-in 340ms var(--ease-sheet) backwards;
 }
 
 .animate-glass-modal {
-  animation: glass-modal-in 280ms var(--ease-spring) both;
+  animation: glass-modal-in 280ms var(--ease-spring) backwards;
 }
 
 .animate-glass-backdrop {
-  animation: glass-backdrop-in 220ms ease both;
+  animation: glass-backdrop-in 220ms ease backwards;
 }
 
 .animate-glass-toast {
-  animation: glass-toast-in 300ms var(--ease-spring) both;
+  animation: glass-toast-in 300ms var(--ease-spring) backwards;
 }
 
 .animate-glass-note {
-  animation: glass-note-in 260ms var(--ease-spring) both;
+  animation: glass-note-in 260ms var(--ease-spring) backwards;
 }
 
 @keyframes lore-card-in-below {
@@ -1745,6 +1745,29 @@ input[type="radio"]:active {
 
 .animate-map-event-card {
   animation: map-event-card-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Mobile & iPad touch polish */
+.overflow-x-auto,
+.overflow-y-auto,
+.overflow-auto {
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 640px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
+  .glass-panel {
+    border-radius: 20px;
+  }
+
+  .glass-panel-pill {
+    border-radius: 9999px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -282,6 +282,7 @@ export default function App() {
   const [seriesModalProjectId, setSeriesModalProjectId] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [focusWorldEntryId, setFocusWorldEntryId] = useState<string | null>(null);
+  const [codexInitialTab, setCodexInitialTab] = useState<'codex' | 'dictionaries' | null>(null);
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
   const [pendingCommentQuote, setPendingCommentQuote] = useState<string | null>(null);
   const [highlightedEventId, setHighlightedEventId] = useState<string | null>(null);
@@ -3563,7 +3564,20 @@ export default function App() {
         label: 'Go to World DB',
         subtitle: 'Switch workspace to Lore, Factions & Items',
         keywords: 'workspace go switch world codex lore wiki factions items',
-        onRun: () => setWorkspaceSection('codex'),
+        onRun: () => {
+          setCodexInitialTab('codex');
+          setWorkspaceSection('codex');
+        },
+      },
+      {
+        id: 'ws-dictionaries',
+        label: 'Go to World Dictionaries',
+        subtitle: 'Languages, vocabulary, grammar rules & phrasebooks',
+        keywords: 'workspace go switch dictionary dictionaries language conlang words rules lexicon translator',
+        onRun: () => {
+          setCodexInitialTab('dictionaries');
+          setWorkspaceSection('codex');
+        },
       },
       {
         id: 'ws-generators',
@@ -5502,6 +5516,9 @@ export default function App() {
                   />
                 ) : (
                   <WorldCodexWorkspace
+                    projectId={activeProject.id}
+                    initialTab={codexInitialTab}
+                    onConsumeInitialTab={() => setCodexInitialTab(null)}
                     entries={activeWorldEntries}
                     notes={allBookNotes}
                     maps={activeMaps}

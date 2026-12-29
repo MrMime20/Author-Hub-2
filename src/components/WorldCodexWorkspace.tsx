@@ -6,6 +6,7 @@ import {
   FlaskConical,
   Gem,
   ImagePlus,
+  Languages,
   Leaf,
   MapPin,
   Pin,
@@ -23,8 +24,12 @@ import {createSampleWorldEntries} from '../utils/generatorsData.ts';
 import {generateId, stripHtml, type FlatNoteRef} from '../utils/storage.ts';
 import {resizeWallpaperToDataUrl} from '../utils/wallpapers.ts';
 import {PresetImagePicker} from './PresetImagePicker.tsx';
+import {WorldDictionariesView} from './WorldDictionariesView.tsx';
 
 interface WorldCodexWorkspaceProps {
+  projectId?: string;
+  initialTab?: 'codex' | 'dictionaries' | null;
+  onConsumeInitialTab?: () => void;
   entries: WorldEntry[];
   notes?: FlatNoteRef[];
   maps?: StoryMap[];
@@ -90,6 +95,9 @@ const RARITIES = ['Common', 'Uncommon', 'Rare', 'Very Rare', 'Legendary'];
 const COLOR_SWATCHES = ['#2e6a50', '#0891b2', '#7c4a9c', '#b8761b', '#c2591e', '#c74b7b', '#0071e3', '#475569'];
 
 export function WorldCodexWorkspace({
+  projectId = 'default',
+  initialTab = null,
+  onConsumeInitialTab,
   entries,
   notes = [],
   maps = [],
@@ -102,6 +110,7 @@ export function WorldCodexWorkspace({
   onChangeEntries,
   onNotice,
 }: WorldCodexWorkspaceProps) {
+  const [workspaceTab, setWorkspaceTab] = useState<'codex' | 'dictionaries'>('codex');
   const [filterKind, setFilterKind] = useState<'all' | WorldEntryKind>('all');
   const [query, setQuery] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -222,6 +231,15 @@ export function WorldCodexWorkspace({
   onConsumeFocusEntryRef.current = onConsumeFocusEntry;
   const lastConsumedFocusRef = useRef<string | null>(null);
 
+  const onConsumeInitialTabRef = useRef(onConsumeInitialTab);
+  onConsumeInitialTabRef.current = onConsumeInitialTab;
+
+  useEffect(() => {
+    if (!initialTab) return;
+    setWorkspaceTab(initialTab);
+    onConsumeInitialTabRef.current?.();
+  }, [initialTab]);
+
   useEffect(() => {
     if (!focusEntryId) {
       lastConsumedFocusRef.current = null;
@@ -231,6 +249,7 @@ export function WorldCodexWorkspace({
     lastConsumedFocusRef.current = focusEntryId;
     const match = entries.find((e) => e.id === focusEntryId);
     if (match) {
+      setWorkspaceTab('codex');
       setFilterKind('all');
       openEdit(match);
     }
@@ -327,10 +346,85 @@ export function WorldCodexWorkspace({
 
   return (
     <div className="animate-glass-note flex h-full min-h-0 flex-col overflow-hidden">
-      {/* Toolbar */}
-      <div className="shrink-0 border-b border-white/35 px-5 py-3 dark:border-white/10">
+      {/* Clean top view switcher: Lore Entries | Dictionaries */}
+      <div className="shrink-0 border-b border-white/35 px-5 py-2.5 dark:border-white/10">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div
+            role="tablist"
+            aria-label="World DB views"
+            className="relative grid grid-cols-2 rounded-xl bg-zinc-900/[0.06] p-1 dark:bg-white/[0.08]"
+          >
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/2)] rounded-lg bg-white shadow-sm transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] dark:bg-white/20"
+              style={{
+                transform:
+                  workspaceTab === 'dictionaries' ? 'translateX(100%)' : 'translateX(0%)',
+              }}
+            />
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceTab === 'codex'}
+              onClick={() => setWorkspaceTab('codex')}
+              className={`relative z-10 flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-1 text-xs font-medium transition-colors duration-150 ${
+                workspaceTab === 'codex'
+                  ? 'text-[#0058B8] dark:text-white'
+                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white'
+              }`}
+            >
+              <FlaskConical className="h-3.5 w-3.5" />
+              Lore Entries
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceTab === 'dictionaries'}
+              onClick={() => setWorkspaceTab('dictionaries')}
+              className={`relative z-10 flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 py-1 text-xs font-medium transition-colors duration-150 ${
+                workspaceTab === 'dictionaries'
+                  ? 'text-[#0058B8] dark:text-white'
+                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white'
+              }`}
+            >
+              <Languages className="h-3.5 w-3.5" />
+              Dictionaries
+            </button>
+          </div>
+
+          {workspaceTab === 'codex' && (
+            <div className="flex items-center gap-2">
+              <div className="relative w-44">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search codex..."
+                  className="glass-input w-full py-1.5 pl-8 pr-6 text-xs outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => openCreate()}
+                className="glass-btn-primary px-3.5 py-1.5 text-xs font-medium whitespace-nowrap"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                New Entry
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {workspaceTab === 'dictionaries' ? (
+        <WorldDictionariesView projectId={projectId} onNotice={onNotice} />
+      ) : (
+        <>
+          {/* Category Filter Bar */}
+          <div className="dict-panel-enter shrink-0 border-b border-white/25 px-5 py-2 dark:border-white/[0.07]">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
                 {id: 'all', label: 'All'},
@@ -356,30 +450,9 @@ export function WorldCodexWorkspace({
                 {tab.label}
               </button>
             ))}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="relative w-44">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search codex..."
-                className="glass-input w-full py-1.5 pl-8 pr-6 text-xs outline-none"
-              />
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => openCreate()}
-              className="glass-btn-primary px-3.5 py-1.5 text-xs font-medium"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              New Entry
-            </button>
           </div>
-        </div>
-      </div>
 
       {/* Card Grid */}
       <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-6">
@@ -817,6 +890,8 @@ export function WorldCodexWorkspace({
         }
         onClose={() => setPresetPickerOpen(false)}
       />
+        </>
+      )}
     </div>
   );
 }

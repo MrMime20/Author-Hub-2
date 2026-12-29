@@ -15,6 +15,7 @@ import type {
   WritingSession,
 } from '../types.ts';
 import {COVER_PRESETS} from './coverPresets.ts';
+import {normalizeImageFrame} from './imageFrame.ts';
 import {sanitizeCoverUrl, sanitizeHtml} from './sanitize.ts';
 
 export const STORAGE_KEY = 'lorecodex_state_v1';
@@ -90,6 +91,7 @@ function sanitizeProject(raw: Partial<Project>, index: number): Project {
         ? raw.status
         : 'Drafting',
     coverUrl: sanitizeCoverUrl(raw.coverUrl),
+    ...(normalizeImageFrame(raw.coverFrame) ? {coverFrame: normalizeImageFrame(raw.coverFrame)} : {}),
     accentColor:
       typeof raw.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.accentColor)
         ? raw.accentColor
@@ -101,6 +103,7 @@ function sanitizeProject(raw: Partial<Project>, index: number): Project {
       ? (raw.characters as CharacterProfile[]).map((c) => ({
           ...c,
           avatarUrl: sanitizeCoverUrl(c.avatarUrl),
+          ...(normalizeImageFrame(c.avatarFrame) ? {avatarFrame: normalizeImageFrame(c.avatarFrame)} : {}),
           links: Array.isArray(c.links) ? c.links : [],
           customFields: c.customFields && typeof c.customFields === 'object' ? c.customFields : {},
           customTags: c.customTags && typeof c.customTags === 'object' ? c.customTags : {},
@@ -181,6 +184,8 @@ export function sanitizeLoadedState(parsed: Partial<CodexState> | null | undefin
           dark: dark ?? '/src/assets/images/author_hub_dark_mesh_1797773204191.jpg',
           customLight: sanitizeCoverUrl(w.customLight),
           customDark: sanitizeCoverUrl(w.customDark),
+          ...(normalizeImageFrame(w.lightFrame) ? {lightFrame: normalizeImageFrame(w.lightFrame)} : {}),
+          ...(normalizeImageFrame(w.darkFrame) ? {darkFrame: normalizeImageFrame(w.darkFrame)} : {}),
           ...(opacityRaw !== undefined ? {panelOpacity: opacityRaw} : {}),
           ...(typeof w.autoContrastText === 'boolean'
             ? {autoContrastText: w.autoContrastText}

@@ -65,14 +65,14 @@ const GROUPS: Array<{title: string; items: ShortcutItem[]}> = [
     ],
   },
   {
-    title: 'Mind Map, Maps & Corkboard',
+    title: 'Mind Map & Maps',
     items: [
-      {keys: ['⌘ / Ctrl', 'Z'], label: 'Undo last edit (Mind Map, Map, or Corkboard)'},
+      {keys: ['⌘ / Ctrl', 'Z'], label: 'Undo last edit (Mind Map or Map)'},
       {keys: ['⌘ / Ctrl', 'Shift', 'Z'], label: 'Redo last undone change'},
       {keys: ['Shift', 'Click'], label: 'Multi-select Mind Map nodes to drag, pin, or delete together'},
       {keys: ['Delete / Backspace'], label: 'Delete selected Mind Map nodes or connection'},
-      {keys: ['Ctrl / ⌘', 'Scroll'], label: 'Smooth zoom on Corkboard, Map, or Mind Map'},
-      {keys: ['Double-Click'], label: 'Rename a Corkboard tab in place or open a Swimlane lane'},
+      {keys: ['Ctrl / ⌘', 'Scroll'], label: 'Smooth zoom on Map or Mind Map'},
+      {keys: ['Double-Click'], label: 'Open a Swimlane lane in Timelines'},
     ],
   },
   {
@@ -89,6 +89,7 @@ const GROUPS: Array<{title: string; items: ShortcutItem[]}> = [
     items: [
       {keys: ['Alt', '1 – 8'], label: 'Jump to Notes, Characters, Timelines, Mind Map, Maps, Generators, World DB, or Stats'},
       {keys: ['Alt', 'D'], label: 'Open World Dictionaries inside World DB'},
+      {keys: ['Alt', 'L'], label: 'Toggle inline Dictionary & Lore Quick Lookup'},
       {keys: ['Alt', 'R'], label: 'Toggle finished-book Reader Mode'},
       {keys: ['Alt', 'Shift', 'B'], label: 'Open Break / Sedentary Timer settings'},
     ],
@@ -105,8 +106,8 @@ const TIPS = [
     body: 'In Generators (Places, Nature/Flora/Fauna/Fungi/Insects, Materials, Spells, Factions, and Relics), click the lock icon on any trait before hitting Roll again—and promote favorites straight into your World DB or a new note with one click.',
   },
   {
-    title: 'Keep drafts safe across multiple Corkboards',
-    body: 'Removing a scene from a corkboard only unpins it from that board—it never deletes the actual chapter. Use standalone Sticky notes for loose beats, drag a Group header to move stickies together, and hit Line up for instant beat rows.',
+    title: 'Keep drafts safe with Snapshots',
+    body: 'Save a quick snapshot before rewriting a scene so you can compare drafts side by side or restore an earlier version anytime.',
   },
   {
     title: 'Pin anchor nodes before running Tidy Loose',
@@ -138,7 +139,6 @@ type CapabilityCategory =
   | 'Timelines'
   | 'World DB'
   | 'Characters'
-  | 'Corkboard'
   | 'Generators'
   | 'Appearance & Sync'
   | 'Creative Hacks';
@@ -155,7 +155,6 @@ type DiagramKind =
   | 'split-ref'
   | 'pin-tidy'
   | 'label-toggle'
-  | 'corkboard-board'
   | 'gen-lock'
   | 'ruler-region'
   | 'snapshot-diff'
@@ -187,7 +186,6 @@ const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
   'Timelines',
   'World DB',
   'Characters',
-  'Corkboard',
   'Generators',
   'Appearance & Sync',
   'Creative Hacks',
@@ -254,7 +252,7 @@ const CAPABILITIES: CapabilityItem[] = [
       'Click "Scene details" on the right side of that strip to smoothly expand the planning drawer.',
       'Choose a POV character, set a chapter word target to unlock the live progress bar, and write a synopsis.',
     ],
-    proTip: 'Scene synopses also appear on your Corkboard cards and inside lore-link hover previews.',
+    proTip: 'Scene synopses also appear inside lore-link hover previews.',
   },
   {
     id: 'lore-links',
@@ -411,21 +409,6 @@ const CAPABILITIES: CapabilityItem[] = [
     ],
     proTip: 'Creative use: pin 3 Act headers in a row and scatter subplot nodes around them—or build a Magic System tree, Royal Family Tree, or Detective Clue Wall.',
     diagram: 'pin-tidy',
-  },
-  {
-    id: 'corkboard-uses',
-    title: 'Corkboard Tabs, Stickies, Groups & Kanban Hacks',
-    category: 'Corkboard',
-    level: 'Creative Hack',
-    summary: 'Organize chapter scenes visually—or repurpose extra corkboard tabs for revision checklists, clue boards, and moodboards.',
-    steps: [
-      'Toggle Corkboard from the top bar of the Notes workspace.',
-      'Double-click a board tab to rename it (e.g. "Act II Beats", "Revision Kanban", or "Suspect Clues").',
-      'Add standalone Sticky notes for loose ideas, drag Group headers to move clusters together, and hit Line up for clean rows.',
-      'Convert any sticky note straight into a real manuscript chapter when it’s ready.',
-    ],
-    proTip: 'Taking a chapter off a corkboard only unpins it—your actual draft is never deleted.',
-    diagram: 'corkboard-board',
   },
   {
     id: 'world-codex',
@@ -704,14 +687,6 @@ function CapabilityDiagram({kind}: {kind: DiagramKind}) {
           </div>
         </div>
       );
-    case 'corkboard-board':
-      return (
-        <div className="flex items-center justify-center gap-2 rounded-xl bg-amber-900/[0.07] p-2.5 text-[10px] dark:bg-amber-400/[0.08]">
-          <span className="rounded-md bg-amber-200 px-2.5 py-1.5 font-medium text-zinc-900 shadow-sm">Beat 1</span>
-          <span className="rounded-md bg-sky-200 px-2.5 py-1.5 font-medium text-zinc-900 shadow-sm">Sticky Idea</span>
-          <span className="rounded-md bg-emerald-200 px-2.5 py-1.5 font-medium text-zinc-900 shadow-sm">Drafted</span>
-        </div>
-      );
     case 'gen-lock':
       return (
         <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl bg-zinc-900/[0.04] px-4 py-3 text-[10px] dark:bg-white/[0.04]">
@@ -827,8 +802,6 @@ function CategoryIcon({category}: {category: Exclude<CapabilityCategory, 'All'>}
       return <FlaskConical className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />;
     case 'Characters':
       return <Users className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />;
-    case 'Corkboard':
-      return <LayoutGrid className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />;
     case 'Generators':
       return <Sparkles className="h-3.5 w-3.5 text-fuchsia-600 dark:text-fuchsia-400" />;
     case 'Appearance & Sync':

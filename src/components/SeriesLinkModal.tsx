@@ -436,6 +436,7 @@ export function SeriesLinkModal({
             <ProjectCover
               title={activeProject.title}
               coverUrl={activeProject.coverUrl}
+              coverFrame={activeProject.coverFrame}
               accentColor={activeProject.accentColor}
               compact
               className="h-10 w-7 shrink-0 rounded-md shadow-sm"
@@ -522,6 +523,7 @@ export function SeriesLinkModal({
                       <ProjectCover
                         title={book.title}
                         coverUrl={book.coverUrl}
+                        coverFrame={book.coverFrame}
                         accentColor={book.accentColor}
                         compact
                         className="h-10 w-7 shrink-0 rounded-md"

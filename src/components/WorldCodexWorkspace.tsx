@@ -1,6 +1,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {
   Compass,
+  Crop,
   Crown,
   FileText,
   FlaskConical,
@@ -19,10 +20,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type {MindMap, StoryMap, WorldEntry, WorldEntryKind} from '../types.ts';
+import type {ImageFrame, MindMap, StoryMap, WorldEntry, WorldEntryKind} from '../types.ts';
 import {createSampleWorldEntries} from '../utils/generatorsData.ts';
+import {getImageFrameStyle} from '../utils/imageFrame.ts';
 import {generateId, stripHtml, type FlatNoteRef} from '../utils/storage.ts';
-import {resizeWallpaperToDataUrl} from '../utils/wallpapers.ts';
+import {ImageCropModal, readFileAsRawDataUrl} from './ImageCropModal.tsx';
 import {PresetImagePicker} from './PresetImagePicker.tsx';
 import {WorldDictionariesView} from './WorldDictionariesView.tsx';
 
@@ -129,6 +131,7 @@ export function WorldCodexWorkspace({
     tagsInput: string;
     color: string;
     imageUrl?: string;
+    imageFrame?: ImageFrame;
   }>({
     kind: 'species',
     name: '',
@@ -143,6 +146,7 @@ export function WorldCodexWorkspace({
     color: KIND_META.species.color,
   });
 
+  const [cropSrc, setCropSrc] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const visibleEntries = useMemo(() => {
@@ -204,6 +208,7 @@ export function WorldCodexWorkspace({
       tagsInput: '',
       color: KIND_META[kind].color,
       imageUrl: undefined,
+      imageFrame: undefined,
     });
     setModalOpen(true);
   };
@@ -223,6 +228,7 @@ export function WorldCodexWorkspace({
       tagsInput: entry.tags.join(', '),
       color: entry.color,
       imageUrl: entry.imageUrl,
+      imageFrame: entry.imageFrame,
     });
     setModalOpen(true);
   };
@@ -291,6 +297,7 @@ export function WorldCodexWorkspace({
                 tags,
                 color: draft.color,
                 imageUrl: draft.imageUrl,
+                imageFrame: draft.imageFrame,
                 updatedAt: now,
               }
             : item
@@ -313,6 +320,7 @@ export function WorldCodexWorkspace({
         color: draft.color,
         pinned: false,
         imageUrl: draft.imageUrl,
+        imageFrame: draft.imageFrame,
         createdAt: now,
         updatedAt: now,
       };
@@ -327,8 +335,8 @@ export function WorldCodexWorkspace({
     e.target.value = '';
     if (!file) return;
     try {
-      const url = await resizeWallpaperToDataUrl(file);
-      setDraft((d) => ({...d, imageUrl: url}));
+      const rawUrl = await readFileAsRawDataUrl(file);
+      setCropSrc(rawUrl);
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not load image.', 'error');
     }
@@ -506,6 +514,7 @@ export function WorldCodexWorkspace({
                   <img
                     src={entry.imageUrl}
                     alt={entry.name}
+                    style={getImageFrameStyle(entry.imageFrame)}
                     className="mb-3 h-32 w-full rounded-xl object-cover"
                   />
                 )}
@@ -654,15 +663,33 @@ export function WorldCodexWorkspace({
 
             {draft.imageUrl && (
               <div className="animate-card-in relative">
-                <img src={draft.imageUrl} alt="" className="h-32 w-full rounded-xl object-cover" />
-                <button
-                  type="button"
-                  onClick={() => setDraft((d) => ({...d, imageUrl: undefined}))}
-                  className="glass-icon-btn absolute right-2 top-2 h-6 w-6 bg-black/50 text-white"
-                  aria-label="Remove image"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                <img
+                  src={draft.imageUrl}
+                  alt=""
+                  style={getImageFrameStyle(draft.imageFrame)}
+                  className="h-32 w-full rounded-xl object-cover"
+                />
+                <div className="absolute right-2 top-2 flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setCropSrc(draft.imageUrl ?? null)}
+                    className="glass-icon-btn h-6 w-6 bg-black/55 text-white"
+                    title="Reposition & frame image"
+                    aria-label="Reposition image"
+                  >
+                    <Crop className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft((d) => ({...d, imageUrl: undefined, imageFrame: undefined}))
+                    }
+                    className="glass-icon-btn h-6 w-6 bg-black/55 text-white"
+                    aria-label="Remove image"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             )}
 
@@ -885,10 +912,24 @@ export function WorldCodexWorkspace({
           setDraft((d) => ({
             ...d,
             imageUrl: preset.url,
+            imageFrame: undefined,
             color: preset.accentColor,
           }))
         }
         onClose={() => setPresetPickerOpen(false)}
+      />
+      <ImageCropModal
+        open={Boolean(cropSrc)}
+        src={cropSrc}
+        title="Reposition Entry Artwork"
+        defaultAspect="free"
+        initialFrame={cropSrc === draft.imageUrl ? draft.imageFrame : undefined}
+        defaultMaxDim={1280}
+        onCancel={() => setCropSrc(null)}
+        onConfirm={(dataUrl, frame) => {
+          setDraft((d) => ({...d, imageUrl: dataUrl, imageFrame: frame}));
+          setCropSrc(null);
+        }}
       />
         </>
       )}

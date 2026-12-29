@@ -2,6 +2,7 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {LiquidGlass} from 'apple-liquid-glass-webgl';
 import {
   ArrowLeft,
+  BookA,
   BookMarked,
   BookOpen,
   BookOpenCheck,
@@ -70,13 +71,13 @@ import {ConfirmDialog} from './components/ConfirmDialog.tsx';
 import {
   CHAPTER_STATUS_OPTIONS,
   CHAPTER_STATUS_STYLE,
-  CorkboardView,
-} from './components/CorkboardView.tsx';
+} from './constants/chapterStatus.ts';
 import {CustomMetadataModal} from './components/CustomMetadataModal.tsx';
 import {Dashboard} from './components/Dashboard.tsx';
 import {DiagnosticsModal} from './components/DiagnosticsModal.tsx';
 import {FileTree} from './components/FileTree.tsx';
 import {GeneratorsWorkspace, type GeneratorTab} from './components/GeneratorsWorkspace.tsx';
+import {InlineLookupPanel} from './components/InlineLookupPanel.tsx';
 import {KeyboardShortcutsModal} from './components/KeyboardShortcutsModal.tsx';
 import {LinkNoteModal} from './components/LinkNoteModal.tsx';
 import {MapLibraryWorkspace} from './components/MapLibraryWorkspace.tsx';
@@ -136,7 +137,6 @@ import type {
   LoreLinkTarget,
   LoreLinkType,
   MarkovList,
-  Corkboard,
   MindMap,
   NoteSnapshot,
   Project,
@@ -202,6 +202,7 @@ import {
   DEFAULT_LIGHT_WALLPAPER,
   measureImageLuminance,
 } from './utils/wallpapers.ts';
+import {getImageFrameStyle} from './utils/imageFrame.ts';
 
 const EDITOR_SIZE_MODE_KEY = 'author_hub_editor_size_mode';
 const WPM_IDLE_PAUSE_MS = 3000;
@@ -217,7 +218,6 @@ const EMPTY_MARKOV_LISTS: MarkovList[] = [];
 const EMPTY_SAVED_IDEAS: string[] = [];
 const EMPTY_WORLD_ENTRIES: WorldEntry[] = [];
 const EMPTY_WRITING_SESSIONS: WritingSession[] = [];
-const EMPTY_CORKBOARDS: Corkboard[] = [];
 
 const GLASS_MATERIAL = {
   refraction: 78,
@@ -282,7 +282,6 @@ export default function App() {
   const [splitRefOpen, setSplitRefOpen] = useState(false);
   const [splitRefKey, setSplitRefKey] = useState<string>('');
   const [editorToolsPos, setEditorToolsPos] = useState<{top: number; right: number} | null>(null);
-  const [notesViewMode, setNotesViewMode] = useState<'editor' | 'corkboard'>('editor');
   const [chapterMetaOpen, setChapterMetaOpen] = useState(false);
   const [seriesModalProjectId, setSeriesModalProjectId] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
@@ -310,6 +309,8 @@ export default function App() {
   const breakWordProjectRef = useRef<string | null>(null);
   const [linkNoteModalOpen, setLinkNoteModalOpen] = useState(false);
   const [selectedLinkText, setSelectedLinkText] = useState('');
+  const [inlineLookupOpen, setInlineLookupOpen] = useState(false);
+  const [inlineLookupSeed, setInlineLookupSeed] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [wpmSession, setWpmSession] = useState<{
     fileId: string;
@@ -390,6 +391,8 @@ export default function App() {
       dark: state.wallpapers?.dark || DEFAULT_DARK_WALLPAPER,
       customLight: state.wallpapers?.customLight,
       customDark: state.wallpapers?.customDark,
+      lightFrame: state.wallpapers?.lightFrame,
+      darkFrame: state.wallpapers?.darkFrame,
       panelOpacity: state.wallpapers?.panelOpacity,
       autoContrastText: Boolean(state.wallpapers?.autoContrastText),
     }),
@@ -414,7 +417,6 @@ export default function App() {
   const activeSavedIdeas = activeProject?.savedIdeas ?? EMPTY_SAVED_IDEAS;
   const activeWorldEntries = activeProject?.worldEntries ?? EMPTY_WORLD_ENTRIES;
   const activeWritingSessions = activeProject?.writingSessions ?? EMPTY_WRITING_SESSIONS;
-  const activeCorkboards = activeProject?.corkboards ?? EMPTY_CORKBOARDS;
 
   const activeTimeline = useMemo(
     () => activeTimelines.find((t) => t.id === activeTimelineId) ?? activeTimelines[0] ?? null,
@@ -1298,7 +1300,7 @@ export default function App() {
   // Flush a queued repeated-word Find & Replace once the target note editor is ready
   useEffect(() => {
     const pending = pendingFindWordRef.current;
-    if (!pending || workspaceSection !== 'notes' || notesViewMode !== 'editor' || !activeFile) {
+    if (!pending || workspaceSection !== 'notes' || !activeFile) {
       return;
     }
     if (pending.noteId && activeFile.id !== pending.noteId) return;
@@ -1308,7 +1310,7 @@ export default function App() {
       editorActionsRef.current?.openSearchReplace(word);
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [workspaceSection, notesViewMode, activeFile?.id]);
+  }, [workspaceSection, activeFile?.id]);
 
   const handleEditorShortcut = (action: 'focus' | 'escape' | 'wpm-toggle' | 'wpm-stop') => {
     if (!activeProject) return;
@@ -1402,6 +1404,15 @@ export default function App() {
           if (activeFile || allBookNotes.length > 0) {
             e.preventDefault();
             setReaderModeOpen((prev) => !prev);
+          }
+          return;
+        }
+        if (e.code === 'KeyL' || key === 'l') {
+          if (activeProject) {
+            e.preventDefault();
+            const sel = editorActionsRef.current?.captureNoteLinkSelection?.() ?? '';
+            if (sel) setInlineLookupSeed(sel);
+            setInlineLookupOpen((prev) => !prev);
           }
           return;
         }
@@ -1572,6 +1583,7 @@ export default function App() {
                 category: draft.category,
                 status: draft.status,
                 coverUrl: draft.coverUrl,
+                coverFrame: draft.coverFrame,
                 accentColor: draft.accentColor,
                 pinned: draft.pinned,
                 updatedAt: now,
@@ -1589,6 +1601,7 @@ export default function App() {
         category: draft.category,
         status: draft.status,
         coverUrl: draft.coverUrl,
+        coverFrame: draft.coverFrame,
         accentColor: draft.accentColor,
         pinned: draft.pinned,
         activeFile: starter.activeFile,
@@ -2405,7 +2418,6 @@ export default function App() {
       nodes: insertChildNode(proj.nodes, null, newNote),
     }));
     setWorkspaceSection('notes');
-    setNotesViewMode('editor');
     setNotice({text: `Created note "${newNote.name}".`, tone: 'info'});
   };
 
@@ -2969,7 +2981,6 @@ export default function App() {
   // --- Note / Folder actions inside the active book ---
   const handleSelectFile = (id: string) => {
     setWorkspaceSection('notes');
-    setNotesViewMode('editor');
     setActiveCommentId(null);
     setPendingCommentQuote(null);
     updateActiveProject((proj) => ({...proj, activeFile: id}));
@@ -3141,34 +3152,6 @@ export default function App() {
       activeFile: newNote.id,
       updatedAt: now,
       nodes: insertChildNode(proj.nodes, parentFolderId, newNote),
-    }));
-  };
-
-  const handleCreateNoteFromSticky = (title: string, synopsis: string): string => {
-    const now = new Date().toISOString();
-    const newNote: FileNode = {
-      id: generateId('note'),
-      name: title.trim() || 'Untitled Scene',
-      type: 'file',
-      content: '',
-      status: 'Outline',
-      ...(synopsis.trim() ? {synopsis: synopsis.trim()} : {}),
-      updatedAt: now,
-    };
-    updateActiveProject((proj) => ({
-      ...proj,
-      updatedAt: now,
-      nodes: insertChildNode(proj.nodes, null, newNote),
-    }));
-    return newNote.id;
-  };
-
-  const handleChangeCorkboards = (next: Corkboard[]) => {
-    const now = new Date().toISOString();
-    updateActiveProject((proj) => ({
-      ...proj,
-      corkboards: next,
-      updatedAt: now,
     }));
   };
 
@@ -3546,7 +3529,6 @@ export default function App() {
         accent: '#10B981',
         onRun: () => {
           setWorkspaceSection('notes');
-          setNotesViewMode('editor');
           handleCreateNote(null);
         },
       },
@@ -3560,7 +3542,6 @@ export default function App() {
         onRun: () => {
           if (activeFile) {
             setWorkspaceSection('notes');
-            setNotesViewMode('editor');
             setFocusMode((prev) => !prev);
           } else {
             setNotice({text: 'Open a note first to enter Focus Mode.', tone: 'info'});
@@ -3660,16 +3641,6 @@ export default function App() {
         onRun: () => setWorkspaceSection('notes'),
       },
       {
-        id: 'ws-corkboard',
-        label: 'Go to Corkboard',
-        subtitle: 'View chapter cards on the pinboard',
-        keywords: 'workspace go switch corkboard cards index',
-        onRun: () => {
-          setWorkspaceSection('notes');
-          setNotesViewMode('corkboard');
-        },
-      },
-      {
         id: 'ws-characters',
         label: 'Go to Characters',
         subtitle: 'Switch workspace to Character Directory',
@@ -3752,6 +3723,7 @@ export default function App() {
         alt=""
         aria-hidden="true"
         referrerPolicy="no-referrer"
+        style={getImageFrameStyle(wallpapers.lightFrame)}
         className={`pointer-events-none absolute inset-0 z-0 h-full w-full select-none object-cover transition-opacity duration-500 ease-[cubic-bezier(0.32,0.72,0,1)] ${
           isDark ? 'opacity-0' : 'opacity-100'
         }`}
@@ -3761,6 +3733,7 @@ export default function App() {
         alt=""
         aria-hidden="true"
         referrerPolicy="no-referrer"
+        style={getImageFrameStyle(wallpapers.darkFrame)}
         className={`pointer-events-none absolute inset-0 z-0 h-full w-full select-none object-cover transition-opacity duration-500 ease-[cubic-bezier(0.32,0.72,0,1)] ${
           isDark ? 'opacity-100' : 'opacity-0'
         }`}
@@ -4678,28 +4651,8 @@ export default function App() {
                         </div>
                       )}
 
-                      {/* Corkboard / Editor primary view toggle */}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setNotesViewMode((m) => (m === 'corkboard' ? 'editor' : 'corkboard'))
-                        }
-                        title={notesViewMode === 'corkboard' ? 'Switch to editor' : 'Open Corkboard scene planner'}
-                        aria-label="Toggle Corkboard view"
-                        className={`glass-btn px-2.5 py-1 text-[11px] font-medium ${
-                          notesViewMode === 'corkboard'
-                            ? '!border-[#007AFF]/60 !text-[#0058B8] dark:!text-[#5AC8FA]'
-                            : ''
-                        }`}
-                      >
-                        <LayoutGrid className="h-3.5 w-3.5" />
-                        <span className="hidden sm:inline">
-                          {notesViewMode === 'corkboard' ? 'Editor' : 'Corkboard'}
-                        </span>
-                      </button>
-
                       {/* Split-screen reference toggle */}
-                      {activeFile && notesViewMode === 'editor' && (
+                      {activeFile && (
                         <button
                           type="button"
                           onClick={() => {
@@ -4976,22 +4929,7 @@ export default function App() {
                 className="glass-panel animate-glass-panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
               >
                 {workspaceSection === 'notes' ? (
-                  notesViewMode === 'corkboard' ? (
-                    <CorkboardView
-                      notes={allBookNotes}
-                      activeFileId={activeFile?.id ?? null}
-                      characters={activeCharacters}
-                      corkboards={activeCorkboards}
-                      onChangeCorkboards={handleChangeCorkboards}
-                      onOpenNote={(id) => {
-                        handleSelectFile(id);
-                        setNotesViewMode('editor');
-                      }}
-                      onUpdateNoteMeta={handleUpdateNoteMeta}
-                      onCreateNoteFromSticky={handleCreateNoteFromSticky}
-                      onNotice={(text) => setNotice({text, tone: 'info'})}
-                    />
-                  ) : activeFile ? (
+                  activeFile ? (
                     <div className="flex min-h-0 flex-1 overflow-hidden">
                       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                         {/* Collapsible Compact Chapter Planning Strip */}
@@ -5053,18 +4991,37 @@ export default function App() {
                                     </span>
                                   )}
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => setChapterMetaOpen((p) => !p)}
-                                  aria-expanded={chapterMetaOpen}
-                                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium text-[#0058B8] transition-all hover:bg-[#007AFF]/10 dark:text-[#5AC8FA] dark:hover:bg-[#5AC8FA]/15"
-                                >
-                                  <span>{chapterMetaOpen ? 'Hide details' : 'Scene details'}</span>
-                                  <ChevronDown
-                                    data-open={chapterMetaOpen ? 'true' : 'false'}
-                                    className="chevron-rotate h-3 w-3"
-                                  />
-                                </button>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const sel = editorActionsRef.current?.captureNoteLinkSelection?.() ?? '';
+                                      if (sel) setInlineLookupSeed(sel);
+                                      setInlineLookupOpen((p) => !p);
+                                    }}
+                                    title="Quick dictionary & lore lookup (Alt+L)"
+                                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-all ${
+                                      inlineLookupOpen
+                                        ? 'bg-[#007AFF]/15 text-[#0058B8] dark:bg-[#5AC8FA]/20 dark:text-[#7DD3FC]'
+                                        : 'text-zinc-600 hover:bg-zinc-900/[0.06] hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.1] dark:hover:text-white'
+                                    }`}
+                                  >
+                                    <BookA className="h-3 w-3" />
+                                    <span>Lookup</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setChapterMetaOpen((p) => !p)}
+                                    aria-expanded={chapterMetaOpen}
+                                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium text-[#0058B8] transition-all hover:bg-[#007AFF]/10 dark:text-[#5AC8FA] dark:hover:bg-[#5AC8FA]/15"
+                                  >
+                                    <span>{chapterMetaOpen ? 'Hide details' : 'Scene details'}</span>
+                                    <ChevronDown
+                                      data-open={chapterMetaOpen ? 'true' : 'false'}
+                                      className="chevron-rotate h-3 w-3"
+                                    />
+                                  </button>
+                                </div>
                               </div>
                               <div className="panel-collapse" data-open={chapterMetaOpen ? 'true' : 'false'}>
                                 <div>
@@ -5769,6 +5726,29 @@ export default function App() {
         />
       )}
 
+      {/* Inline Dictionary & Lore Lookup Popover (Alt+L) */}
+      {activeProject && (
+        <InlineLookupPanel
+          open={inlineLookupOpen}
+          projectId={activeProject.id}
+          initialQuery={inlineLookupSeed}
+          characters={activeCharacters}
+          worldEntries={activeWorldEntries}
+          onClose={() => setInlineLookupOpen(false)}
+          onOpenCharacter={(charId) => {
+            handleOpenLoreLink({type: 'character', id: charId});
+          }}
+          onOpenWorldEntry={(entryId) => {
+            handleOpenLoreLink({type: 'world', id: entryId});
+          }}
+          onOpenDictionaries={() => {
+            setCodexInitialTab('dictionaries');
+            setWorkspaceSection('codex');
+            setSearchQuery('');
+          }}
+        />
+      )}
+
       {/* Book Series Linking & Selective Carry-Over Modal */}
       {seriesModalProjectId && (() => {
         const modalProject = state.projects.find((p) => p.id === seriesModalProjectId);
@@ -5815,7 +5795,6 @@ export default function App() {
           onSpeakingChange={setReaderTtsSpeaking}
           onSelectNote={(noteId) => {
             setWorkspaceSection('notes');
-            setNotesViewMode('editor');
             handleSelectFile(noteId);
           }}
           onClose={() => setReaderModeOpen(false)}
@@ -5846,7 +5825,6 @@ export default function App() {
           onReplaceInNotes={handleBookReplace}
           onOpenNote={(fileId) => {
             setWorkspaceSection('notes');
-            setNotesViewMode('editor');
             handleSelectFile(fileId);
           }}
         />
@@ -6028,7 +6006,6 @@ export default function App() {
           maps={activeMaps}
           onOpenNote={(fileId) => {
             setWorkspaceSection('notes');
-            setNotesViewMode('editor');
             handleSelectFile(fileId);
           }}
           onOpenCharacter={(charId) => {
@@ -6045,7 +6022,6 @@ export default function App() {
           }}
           onFindWordInEditor={(word, targetNoteId) => {
             setWorkspaceSection('notes');
-            setNotesViewMode('editor');
             if (targetNoteId && activeFile?.id !== targetNoteId) {
               pendingFindWordRef.current = {word, noteId: targetNoteId};
               handleSelectFile(targetNoteId);

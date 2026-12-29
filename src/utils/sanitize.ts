@@ -12,6 +12,7 @@ import type {
   ProjectStatus,
   StickyNoteColor,
 } from '../types.ts';
+import {normalizeImageFrame} from './imageFrame.ts';
 
 const ALLOWED_TAGS = new Set([
   'H1',
@@ -568,6 +569,7 @@ function validateCharacter(raw: unknown) {
     customFields: sanitizeStringRecord(c.customFields, 300),
     customTags: sanitizeStringArrayRecord(c.customTags),
     avatarUrl: sanitizeCoverUrl(c.avatarUrl),
+    ...(normalizeImageFrame(c.avatarFrame) ? {avatarFrame: normalizeImageFrame(c.avatarFrame)} : {}),
     accentColor: sanitizeColor(c.accentColor),
     pinned: Boolean(c.pinned),
     links,
@@ -804,6 +806,9 @@ function validateStoryMap(raw: unknown) {
               ? {customEmoji: l.customEmoji.trim().slice(0, 16)}
               : {}),
             ...(customImageUrl ? {customImageUrl} : {}),
+            ...(normalizeImageFrame(l.customImageFrame)
+              ? {customImageFrame: normalizeImageFrame(l.customImageFrame)}
+              : {}),
             notes: typeof l.notes === 'string' ? l.notes.trim().slice(0, 1000) : '',
             x: clampPct(l.x),
             y: clampPct(l.y),
@@ -846,6 +851,9 @@ function validateStoryMap(raw: unknown) {
               ? {customEmoji: ev.customEmoji.trim().slice(0, 16)}
               : {}),
             ...(customImageUrl ? {customImageUrl} : {}),
+            ...(normalizeImageFrame(ev.customImageFrame)
+              ? {customImageFrame: normalizeImageFrame(ev.customImageFrame)}
+              : {}),
             ...(typeof ev.notes === 'string' && ev.notes.trim()
               ? {notes: ev.notes.trim().slice(0, 1000)}
               : {}),
@@ -1068,6 +1076,7 @@ function validateWorldEntry(raw: unknown) {
     color: sanitizeColor(w.color),
     pinned: Boolean(w.pinned),
     imageUrl: sanitizeCoverUrl(w.imageUrl),
+    ...(normalizeImageFrame(w.imageFrame) ? {imageFrame: normalizeImageFrame(w.imageFrame)} : {}),
     createdAt: typeof w.createdAt === 'string' ? w.createdAt : now,
     updatedAt: typeof w.updatedAt === 'string' ? w.updatedAt : now,
   };
@@ -1176,6 +1185,9 @@ function validateProject(raw: unknown): Project | null {
         : 'General',
     status,
     coverUrl: sanitizeCoverUrl(candidate.coverUrl),
+    ...(normalizeImageFrame(candidate.coverFrame)
+      ? {coverFrame: normalizeImageFrame(candidate.coverFrame)}
+      : {}),
     accentColor: sanitizeColor(candidate.accentColor),
     pinned: Boolean(candidate.pinned),
     activeFile: typeof candidate.activeFile === 'string' ? candidate.activeFile : null,
@@ -1372,6 +1384,8 @@ export function parseImportedState(jsonText: string): CodexState | null {
             dark: dark ?? '/src/assets/images/author_hub_dark_mesh_1797773204191.jpg',
             customLight: sanitizeCoverUrl(w.customLight),
             customDark: sanitizeCoverUrl(w.customDark),
+            ...(normalizeImageFrame(w.lightFrame) ? {lightFrame: normalizeImageFrame(w.lightFrame)} : {}),
+            ...(normalizeImageFrame(w.darkFrame) ? {darkFrame: normalizeImageFrame(w.darkFrame)} : {}),
             ...(opacityRaw !== undefined ? {panelOpacity: opacityRaw} : {}),
             ...(typeof w.autoContrastText === 'boolean'
               ? {autoContrastText: w.autoContrastText}

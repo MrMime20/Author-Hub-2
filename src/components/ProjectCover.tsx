@@ -1,9 +1,12 @@
 import {useEffect, useState} from 'react';
 import {BookOpen} from 'lucide-react';
+import type {ImageFrame} from '../types.ts';
+import {getImageFrameStyle} from '../utils/imageFrame.ts';
 
 interface ProjectCoverProps {
   title: string;
   coverUrl?: string;
+  coverFrame?: ImageFrame;
   accentColor: string;
   className?: string;
   /** Compact thumbnail mode (e.g. inside sidebar or list rows) */
@@ -13,6 +16,7 @@ interface ProjectCoverProps {
 export function ProjectCover({
   title,
   coverUrl,
+  coverFrame,
   accentColor,
   className = '',
   compact = false,
@@ -37,9 +41,14 @@ export function ProjectCover({
           alt={`${title} cover`}
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
-          className={`h-full w-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            isStarAtlas ? 'scale-[1.16]' : 'scale-100'
-          }`}
+          style={
+            coverFrame
+              ? getImageFrameStyle(coverFrame)
+              : isStarAtlas
+                ? {transform: 'scale(1.16)'}
+                : undefined
+          }
+          className="h-full w-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"
         />
         <div
           aria-hidden="true"

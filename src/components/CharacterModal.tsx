@@ -1,14 +1,17 @@
 import {useEffect, useRef, useState} from 'react';
-import {Check, ImagePlus, Link2, Pin, Plus, Sparkles, Trash2, X} from 'lucide-react';
+import {Check, Crop, ImagePlus, Link2, Pin, Plus, Sparkles, Trash2, X} from 'lucide-react';
 import type {
   CharacterLinkRef,
   CharacterProfile,
   CharacterRole,
   CustomMetadataCategory,
+  ImageFrame,
 } from '../types.ts';
-import {ACCENT_SWATCHES, resizeImageToDataUrl} from '../utils/coverPresets.ts';
+import {ACCENT_SWATCHES} from '../utils/coverPresets.ts';
+import {DEFAULT_PORTRAIT_FRAME} from '../utils/imageFrame.ts';
 import {generateId} from '../utils/storage.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
+import {ImageCropModal, readFileAsRawDataUrl} from './ImageCropModal.tsx';
 import {PresetImagePicker} from './PresetImagePicker.tsx';
 
 const CHARACTER_ROLES: CharacterRole[] = [
@@ -62,6 +65,7 @@ export interface CharacterDraft {
   customFields: Record<string, string>;
   customTags: Record<string, string[]>;
   avatarUrl?: string;
+  avatarFrame?: ImageFrame;
   accentColor: string;
   pinned: boolean;
   links: CharacterLinkRef[];
@@ -93,6 +97,7 @@ export function CharacterModal({
   onError,
 }: CharacterModalProps) {
   const [tab, setTab] = useState<ModalTab>('basics');
+  const [cropSrc, setCropSrc] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [alias, setAlias] = useState('');
   const [role, setRole] = useState<CharacterRole>('Supporting');
@@ -121,6 +126,7 @@ export function CharacterModal({
   const [newCategoryName, setNewCategoryName] = useState('');
   const [newTagInputs, setNewTagInputs] = useState<Record<string, string>>({});
   const [avatarUrl, setAvatarUrl] = useState<string | undefined>(undefined);
+  const [avatarFrame, setAvatarFrame] = useState<ImageFrame | undefined>(undefined);
   const [accentColor, setAccentColor] = useState(ACCENT_SWATCHES[0]);
   const [pinned, setPinned] = useState(false);
   const [links, setLinks] = useState<CharacterLinkRef[]>([]);
@@ -170,6 +176,7 @@ export function CharacterModal({
       }
       setCustomTags(copiedTags);
       setAvatarUrl(initialCharacter.avatarUrl);
+      setAvatarFrame(initialCharacter.avatarFrame);
       setAccentColor(initialCharacter.accentColor);
       setPinned(Boolean(initialCharacter.pinned));
       setLinks(initialCharacter.links ?? []);
@@ -232,8 +239,8 @@ export function CharacterModal({
     if (!file) return;
     setUploading(true);
     try {
-      const dataUrl = await resizeImageToDataUrl(file);
-      setAvatarUrl(dataUrl);
+      const rawUrl = await readFileAsRawDataUrl(file);
+      setCropSrc(rawUrl);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Could not load portrait image.');
     } finally {
@@ -352,6 +359,7 @@ export function CharacterModal({
       customFields: cleanFields,
       customTags: cleanTags,
       avatarUrl,
+      avatarFrame,
       accentColor,
       pinned,
       links,
@@ -381,6 +389,7 @@ export function CharacterModal({
             <CharacterAvatar
               name={name || 'New'}
               avatarUrl={avatarUrl}
+              avatarFrame={avatarFrame}
               accentColor={accentColor}
               className="h-12 w-12 shrink-0 rounded-full border border-white/50 shadow-sm dark:border-white/15"
               textClassName="text-base"
@@ -462,6 +471,7 @@ export function CharacterModal({
                 <CharacterAvatar
                   name={name || 'New'}
                   avatarUrl={avatarUrl}
+                  avatarFrame={avatarFrame}
                   accentColor={accentColor}
                   className="aspect-square w-full rounded-2xl border border-white/50 shadow-md dark:border-white/15"
                   textClassName="text-4xl"
@@ -486,15 +496,29 @@ export function CharacterModal({
                     <Sparkles className="h-3.5 w-3.5" />
                   </button>
                   {avatarUrl && (
-                    <button
-                      type="button"
-                      onClick={() => setAvatarUrl(undefined)}
-                      title="Remove portrait"
-                      aria-label="Remove portrait"
-                      className="glass-btn h-7 w-7 p-0"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setCropSrc(avatarUrl)}
+                        title="Reposition & frame portrait"
+                        aria-label="Reposition portrait"
+                        className="glass-btn h-7 w-7 p-0"
+                      >
+                        <Crop className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAvatarUrl(undefined);
+                          setAvatarFrame(undefined);
+                        }}
+                        title="Remove portrait"
+                        aria-label="Remove portrait"
+                        className="glass-btn h-7 w-7 p-0"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </>
                   )}
                   <input
                     ref={fileInputRef}
@@ -1207,9 +1231,25 @@ export function CharacterModal({
         title="Choose Character Artwork"
         onSelect={(preset) => {
           setAvatarUrl(preset.url);
+          setAvatarFrame(undefined);
           setAccentColor(preset.accentColor);
         }}
         onClose={() => setPresetPickerOpen(false)}
+      />
+      <ImageCropModal
+        open={Boolean(cropSrc)}
+        src={cropSrc}
+        title="Reposition Portrait"
+        defaultAspect="1:1"
+        initialFrame={cropSrc === avatarUrl ? avatarFrame : undefined}
+        fallbackFrame={DEFAULT_PORTRAIT_FRAME}
+        defaultMaxDim={1024}
+        onCancel={() => setCropSrc(null)}
+        onConfirm={(dataUrl, frame) => {
+          setAvatarUrl(dataUrl);
+          setAvatarFrame(frame);
+          setCropSrc(null);
+        }}
       />
     </div>
   );

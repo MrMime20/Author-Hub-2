@@ -1,13 +1,13 @@
 import {useEffect, useRef, useState} from 'react';
-import {Check, ImagePlus, Pin, Trash2, X} from 'lucide-react';
-import type {Project, ProjectStatus} from '../types.ts';
+import {Check, Crop, ImagePlus, Pin, Trash2, X} from 'lucide-react';
+import type {ImageFrame, Project, ProjectStatus} from '../types.ts';
 import {
   ACCENT_SWATCHES,
   COVER_PRESETS,
   PROJECT_STATUSES,
   SUGGESTED_CATEGORIES,
-  resizeImageToDataUrl,
 } from '../utils/coverPresets.ts';
+import {ImageCropModal, readFileAsRawDataUrl} from './ImageCropModal.tsx';
 import {ProjectCover} from './ProjectCover.tsx';
 
 export interface ProjectDraft {
@@ -16,6 +16,7 @@ export interface ProjectDraft {
   category: string;
   status: ProjectStatus;
   coverUrl?: string;
+  coverFrame?: ImageFrame;
   accentColor: string;
   pinned: boolean;
 }
@@ -44,9 +45,11 @@ export function ProjectModal({
   const [category, setCategory] = useState('Fantasy');
   const [status, setStatus] = useState<ProjectStatus>('Drafting');
   const [coverUrl, setCoverUrl] = useState<string | undefined>(COVER_PRESETS[0].url);
+  const [coverFrame, setCoverFrame] = useState<ImageFrame | undefined>(undefined);
   const [accentColor, setAccentColor] = useState(COVER_PRESETS[0].accentColor);
   const [pinned, setPinned] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [cropSrc, setCropSrc] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -59,6 +62,7 @@ export function ProjectModal({
       setCategory(initialProject.category);
       setStatus(initialProject.status);
       setCoverUrl(initialProject.coverUrl);
+      setCoverFrame(initialProject.coverFrame);
       setAccentColor(initialProject.accentColor);
       setPinned(Boolean(initialProject.pinned));
     } else {
@@ -68,6 +72,7 @@ export function ProjectModal({
       setCategory('Fantasy');
       setStatus('Drafting');
       setCoverUrl(preset.url);
+      setCoverFrame(undefined);
       setAccentColor(preset.accentColor);
       setPinned(false);
     }
@@ -96,8 +101,8 @@ export function ProjectModal({
     if (!file) return;
     setUploading(true);
     try {
-      const dataUrl = await resizeImageToDataUrl(file);
-      setCoverUrl(dataUrl);
+      const rawUrl = await readFileAsRawDataUrl(file);
+      setCropSrc(rawUrl);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Could not load cover image.');
     } finally {
@@ -119,6 +124,7 @@ export function ProjectModal({
       category: category.trim() || 'General',
       status,
       coverUrl,
+      coverFrame,
       accentColor,
       pinned,
     });
@@ -166,6 +172,7 @@ export function ProjectModal({
             <ProjectCover
               title={title || 'Book'}
               coverUrl={coverUrl}
+              coverFrame={coverFrame}
               accentColor={accentColor}
               className="aspect-[3/4] w-full rounded-2xl border border-white/50 shadow-[0_14px_30px_-14px_rgba(15,23,42,0.45)] dark:border-white/15"
             />
@@ -180,15 +187,29 @@ export function ProjectModal({
                 {uploading ? 'Loading...' : 'Upload'}
               </button>
               {coverUrl && (
-                <button
-                  type="button"
-                  onClick={() => setCoverUrl(undefined)}
-                  title="Use monogram cover"
-                  aria-label="Remove cover image"
-                  className="glass-btn h-7 w-7 p-0"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setCropSrc(coverUrl)}
+                    title="Reposition & frame cover"
+                    aria-label="Reposition cover image"
+                    className="glass-btn h-7 w-7 p-0"
+                  >
+                    <Crop className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCoverUrl(undefined);
+                      setCoverFrame(undefined);
+                    }}
+                    title="Use monogram cover"
+                    aria-label="Remove cover image"
+                    className="glass-btn h-7 w-7 p-0"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </>
               )}
               <input
                 ref={fileInputRef}
@@ -390,6 +411,20 @@ export function ProjectModal({
           </button>
         </div>
       </form>
+      <ImageCropModal
+        open={Boolean(cropSrc)}
+        src={cropSrc}
+        title="Reposition Book Cover"
+        defaultAspect="2:3"
+        initialFrame={cropSrc === coverUrl ? coverFrame : undefined}
+        defaultMaxDim={1280}
+        onCancel={() => setCropSrc(null)}
+        onConfirm={(dataUrl, frame) => {
+          setCoverUrl(dataUrl);
+          setCoverFrame(frame);
+          setCropSrc(null);
+        }}
+      />
     </div>
   );
 }

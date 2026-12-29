@@ -1,8 +1,11 @@
 import {useEffect, useState} from 'react';
+import type {ImageFrame} from '../types.ts';
+import {DEFAULT_PORTRAIT_FRAME, getImageFrameStyle} from '../utils/imageFrame.ts';
 
 interface CharacterAvatarProps {
   name: string;
   avatarUrl?: string;
+  avatarFrame?: ImageFrame;
   accentColor: string;
   className?: string;
   textClassName?: string;
@@ -11,6 +14,7 @@ interface CharacterAvatarProps {
 export function CharacterAvatar({
   name,
   avatarUrl,
+  avatarFrame,
   accentColor,
   className = '',
   textClassName = 'text-xl',
@@ -36,7 +40,8 @@ export function CharacterAvatar({
           alt={name}
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
-          className="h-full w-full object-cover object-top"
+          style={getImageFrameStyle(avatarFrame, DEFAULT_PORTRAIT_FRAME)}
+          className="h-full w-full object-cover"
         />
       </div>
     );

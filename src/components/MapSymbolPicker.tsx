@@ -8,6 +8,7 @@ import {
   CloudLightning,
   Coins,
   Compass,
+  Crop,
   Crosshair,
   Crown,
   Droplet,
@@ -43,7 +44,9 @@ import {
   Wheat,
   X,
 } from 'lucide-react';
-import type {MapPinIcon} from '../types.ts';
+import type {ImageFrame, MapPinIcon} from '../types.ts';
+import {getImageFrameStyle} from '../utils/imageFrame.ts';
+import {ImageCropModal, readFileAsRawDataUrl} from './ImageCropModal.tsx';
 
 export interface MapPinIconOption {
   id: MapPinIcon;
@@ -143,10 +146,12 @@ interface MapSymbolPickerProps {
   icon?: MapPinIcon;
   customEmoji?: string;
   customImageUrl?: string;
+  customImageFrame?: ImageFrame;
   onChange: (patch: {
     icon?: MapPinIcon;
     customEmoji?: string;
     customImageUrl?: string;
+    customImageFrame?: ImageFrame;
   }) => void;
   onNotice?: (text: string, tone?: 'info' | 'error') => void;
 }
@@ -155,6 +160,7 @@ export function MapSymbolPicker({
   icon,
   customEmoji,
   customImageUrl,
+  customImageFrame,
   onChange,
   onNotice,
 }: MapSymbolPickerProps) {
@@ -162,6 +168,7 @@ export function MapSymbolPicker({
     customImageUrl ? 'image' : customEmoji ? 'emoji' : 'icons'
   );
   const [query, setQuery] = useState('');
+  const [cropSrc, setCropSrc] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const filteredIcons = useMemo(() => {
@@ -180,8 +187,8 @@ export function MapSymbolPicker({
     e.target.value = '';
     if (!file) return;
     try {
-      const dataUrl = await resizeMapIconToDataUrl(file);
-      onChange({customImageUrl: dataUrl, customEmoji: undefined});
+      const rawUrl = await readFileAsRawDataUrl(file);
+      setCropSrc(rawUrl);
     } catch (err) {
       onNotice?.(err instanceof Error ? err.message : 'Could not load image.', 'error');
     }
@@ -323,6 +330,7 @@ export function MapSymbolPicker({
             <img
               src={customImageUrl}
               alt="Custom symbol"
+              style={getImageFrameStyle(customImageFrame)}
               className="h-9 w-9 shrink-0 rounded-full border border-white/80 object-cover shadow"
             />
           ) : (
@@ -339,18 +347,49 @@ export function MapSymbolPicker({
             {customImageUrl ? 'Replace Image' : 'Upload Image'}
           </button>
           {customImageUrl && (
-            <button
-              type="button"
-              onClick={() => onChange({customImageUrl: undefined})}
-              className="glass-icon-btn h-7 w-7 shrink-0 text-red-500"
-              title="Remove image"
-              aria-label="Remove custom image"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setCropSrc(customImageUrl)}
+                className="glass-icon-btn h-7 w-7 shrink-0"
+                title="Reposition symbol"
+                aria-label="Reposition custom image"
+              >
+                <Crop className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onChange({customImageUrl: undefined, customImageFrame: undefined})
+                }
+                className="glass-icon-btn h-7 w-7 shrink-0 text-red-500"
+                title="Remove image"
+                aria-label="Remove custom image"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </>
           )}
         </div>
       )}
+      <ImageCropModal
+        open={Boolean(cropSrc)}
+        src={cropSrc}
+        title="Reposition Map Pin Symbol"
+        defaultAspect="1:1"
+        initialFrame={cropSrc === customImageUrl ? customImageFrame : undefined}
+        defaultMaxDim={512}
+        outputMime="image/png"
+        onCancel={() => setCropSrc(null)}
+        onConfirm={(dataUrl, frame) => {
+          onChange({
+            customImageUrl: dataUrl,
+            customImageFrame: frame,
+            customEmoji: undefined,
+          });
+          setCropSrc(null);
+        }}
+      />
     </div>
   );
 }

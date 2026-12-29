@@ -1768,6 +1768,66 @@ input[type="radio"]:active {
   .glass-panel-pill {
     border-radius: 9999px;
   }
+
+  /* Single-row touch-scrollable TinyMCE toolbar so mobile writing has maximum room */
+  .authorhub-tinymce-wrap .tox-editor-header {
+    padding: 4px 6px !important;
+  }
+
+  .authorhub-tinymce-wrap .tox-menubar {
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .authorhub-tinymce-wrap .tox-toolbar__primary,
+  .authorhub-tinymce-wrap .tox-toolbar-overlord > .tox-toolbar {
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px !important;
+  }
+
+  .authorhub-tinymce-wrap .tox-toolbar__primary::-webkit-scrollbar,
+  .authorhub-tinymce-wrap .tox-menubar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .authorhub-tinymce-wrap .tox-toolbar__group {
+    flex-shrink: 0 !important;
+    flex-wrap: nowrap !important;
+    margin: 1px 2px !important;
+    padding: 1px 2px !important;
+  }
+
+  .authorhub-tinymce-wrap .tox-tbtn {
+    min-width: 34px !important;
+    height: 34px !important;
+  }
+
+  /* Mobile touch overlay drawers for Comments & Snapshots so editor isn't crushed */
+  .side-drawer-shell {
+    position: fixed;
+    top: 10px;
+    right: 10px;
+    bottom: max(10px, env(safe-area-inset-bottom));
+    z-index: 46;
+    width: 0px;
+    max-width: calc(100vw - 20px);
+    border-radius: 20px;
+    box-shadow: 0 24px 60px -16px rgba(15, 23, 42, 0.55);
+  }
+
+  .side-drawer-shell[data-open="true"] {
+    width: min(22rem, calc(100vw - 20px));
+  }
+
+  .side-drawer-shell > aside {
+    width: 100%;
+    border-radius: 20px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
-import {Check, ImagePlus, Moon, Sun, Trash2, X} from 'lucide-react';
+import {Check, Crop, ImagePlus, Moon, Sun, Trash2, X} from 'lucide-react';
 import type {ThemeMode, WallpaperPreferences} from '../types.ts';
+import {getImageFrameStyle} from '../utils/imageFrame.ts';
 import {
   DARK_WALLPAPER_PRESETS,
   DEFAULT_DARK_PANEL_OPACITY,
@@ -8,8 +9,8 @@ import {
   DEFAULT_LIGHT_PANEL_OPACITY,
   DEFAULT_LIGHT_WALLPAPER,
   LIGHT_WALLPAPER_PRESETS,
-  resizeWallpaperToDataUrl,
 } from '../utils/wallpapers.ts';
+import {ImageCropModal, readFileAsRawDataUrl} from './ImageCropModal.tsx';
 
 interface WallpaperModalProps {
   open: boolean;
@@ -34,6 +35,7 @@ export function WallpaperModal({
 }: WallpaperModalProps) {
   const [editingMode, setEditingMode] = useState<ThemeMode>(theme);
   const [uploading, setUploading] = useState(false);
+  const [cropSrc, setCropSrc] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -54,6 +56,7 @@ export function WallpaperModal({
   const isEditingDark = editingMode === 'dark';
   const presets = isEditingDark ? DARK_WALLPAPER_PRESETS : LIGHT_WALLPAPER_PRESETS;
   const activeUrl = isEditingDark ? wallpapers.dark : wallpapers.light;
+  const activeFrame = isEditingDark ? wallpapers.darkFrame : wallpapers.lightFrame;
   const customUrl = isEditingDark ? wallpapers.customDark : wallpapers.customLight;
   const defaultOpacity = isEditingDark ? DEFAULT_DARK_PANEL_OPACITY : DEFAULT_LIGHT_PANEL_OPACITY;
   const panelOpacity = wallpapers.panelOpacity ?? defaultOpacity;
@@ -65,7 +68,9 @@ export function WallpaperModal({
 
   const handlePickPreset = (url: string) => {
     onChangeWallpapers(
-      isEditingDark ? {...wallpapers, dark: url} : {...wallpapers, light: url}
+      isEditingDark
+        ? {...wallpapers, dark: url, darkFrame: undefined}
+        : {...wallpapers, light: url, lightFrame: undefined}
     );
   };
 
@@ -75,12 +80,8 @@ export function WallpaperModal({
     if (!file) return;
     setUploading(true);
     try {
-      const dataUrl = await resizeWallpaperToDataUrl(file);
-      onChangeWallpapers(
-        isEditingDark
-          ? {...wallpapers, dark: dataUrl, customDark: dataUrl}
-          : {...wallpapers, light: dataUrl, customLight: dataUrl}
-      );
+      const rawUrl = await readFileAsRawDataUrl(file);
+      setCropSrc(rawUrl);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Could not load background image.');
     } finally {
@@ -368,6 +369,7 @@ export function WallpaperModal({
                     src={customUrl}
                     alt="Custom uploaded background"
                     referrerPolicy="no-referrer"
+                    style={activeUrl === customUrl ? getImageFrameStyle(activeFrame) : undefined}
                     className="h-full w-full object-cover"
                   />
                   {activeUrl === customUrl && (
@@ -377,6 +379,14 @@ export function WallpaperModal({
                   )}
                 </button>
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCropSrc(customUrl)}
+                    className="glass-btn px-3 py-1.5 text-xs font-medium"
+                  >
+                    <Crop className="h-3.5 w-3.5" />
+                    Reposition
+                  </button>
                   <button
                     type="button"
                     onClick={handleUseCustomForBoth}
@@ -409,6 +419,23 @@ export function WallpaperModal({
           </button>
         </div>
       </div>
+      <ImageCropModal
+        open={Boolean(cropSrc)}
+        src={cropSrc}
+        title="Reposition Wallpaper"
+        defaultAspect="16:9"
+        initialFrame={cropSrc === customUrl ? activeFrame : undefined}
+        defaultMaxDim={1920}
+        onCancel={() => setCropSrc(null)}
+        onConfirm={(dataUrl, frame) => {
+          onChangeWallpapers(
+            isEditingDark
+              ? {...wallpapers, dark: dataUrl, customDark: dataUrl, darkFrame: frame}
+              : {...wallpapers, light: dataUrl, customLight: dataUrl, lightFrame: frame}
+          );
+          setCropSrc(null);
+        }}
+      />
     </div>
   );
 }

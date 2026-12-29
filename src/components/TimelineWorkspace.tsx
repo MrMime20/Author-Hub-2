@@ -769,7 +769,7 @@ export function TimelineWorkspace({
             )}
 
             {/* View toggle: List | Swimlanes */}
-            <div className="flex items-center gap-0.5 rounded-xl bg-zinc-900/[0.06] p-0.5 dark:bg-white/[0.08]">
+            <div className="flex shrink-0 items-center gap-0.5 rounded-xl bg-zinc-900/[0.06] p-0.5 dark:bg-white/[0.08]">
               <button
                 type="button"
                 onClick={() => setViewMode('list')}
@@ -799,7 +799,7 @@ export function TimelineWorkspace({
             </div>
 
             {/* Zoom controls for Timeline / Era view */}
-            <div className="flex items-center gap-0.5 rounded-xl bg-zinc-900/[0.06] px-1 py-0.5 text-[11px] dark:bg-white/[0.08]">
+            <div className="flex shrink-0 items-center gap-0.5 rounded-xl bg-zinc-900/[0.06] px-1 py-0.5 text-[11px] dark:bg-white/[0.08]">
               <button
                 type="button"
                 onClick={() => setTimelineZoom((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))))}
@@ -1203,6 +1203,7 @@ export function TimelineWorkspace({
                             <CharacterAvatar
                               name={lane.char.name}
                               avatarUrl={lane.char.avatarUrl}
+                              avatarFrame={lane.char.avatarFrame}
                               accentColor={lane.char.accentColor}
                               className="h-7 w-7 shrink-0 rounded-full"
                               textClassName="text-[9.5px]"
@@ -1626,6 +1627,7 @@ export function TimelineWorkspace({
                                 <CharacterAvatar
                                   name={c.name}
                                   avatarUrl={c.avatarUrl}
+                                  avatarFrame={c.avatarFrame}
                                   accentColor={c.accentColor}
                                   className="h-4.5 w-4.5 rounded-full"
                                   textClassName="text-[8px]"

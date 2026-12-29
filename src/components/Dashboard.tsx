@@ -452,6 +452,7 @@ export function Dashboard({
                           <ProjectCover
                             title={project.title}
                             coverUrl={project.coverUrl}
+                            coverFrame={project.coverFrame}
                             accentColor={project.accentColor}
                             className="aspect-[3/4] w-full group-hover:[&>img]:scale-[1.03]"
                           />
@@ -589,6 +590,7 @@ export function Dashboard({
                         <ProjectCover
                           title={project.title}
                           coverUrl={project.coverUrl}
+                          coverFrame={project.coverFrame}
                           accentColor={project.accentColor}
                           compact
                           className="h-14 w-10 shrink-0 rounded-lg shadow-sm"

@@ -1946,6 +1946,7 @@ const MindMapNodeCard = memo(function MindMapNodeCard({
         <CharacterAvatar
           name={linkedChar.name}
           avatarUrl={linkedChar.avatarUrl}
+          avatarFrame={linkedChar.avatarFrame}
           accentColor={linkedChar.accentColor}
           className="h-6 w-6 shrink-0 rounded-full"
           textClassName="text-[9px]"
@@ -3562,6 +3563,7 @@ export function MindMapWorkspace({
                             <CharacterAvatar
                               name={c.name}
                               avatarUrl={c.avatarUrl}
+                              avatarFrame={c.avatarFrame}
                               accentColor={c.accentColor}
                               className="h-6 w-6 shrink-0 rounded-full"
                               textClassName="text-[9px]"

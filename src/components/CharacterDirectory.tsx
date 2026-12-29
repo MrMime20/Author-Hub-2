@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   Link2,
   List,
+  Network,
   Pencil,
   Pin,
   Plus,
@@ -28,9 +29,10 @@ import type {
 } from '../types.ts';
 import {stripHtml, type FlatNoteRef} from '../utils/storage.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
+import {CharacterRelationshipWeb} from './CharacterRelationshipWeb.tsx';
 
 type SortOption = 'updated' | 'name' | 'role';
-type ViewMode = 'grid' | 'list';
+type ViewMode = 'grid' | 'list' | 'web';
 
 interface CharacterDirectoryProps {
   projectTitle: string;
@@ -424,6 +426,7 @@ export function CharacterDirectory({
               <CharacterAvatar
                 name={selectedCharacter.name}
                 avatarUrl={selectedCharacter.avatarUrl}
+                avatarFrame={selectedCharacter.avatarFrame}
                 accentColor={selectedCharacter.accentColor}
                 className="h-36 w-36 shrink-0 rounded-3xl border border-white/55 shadow-[0_18px_36px_-18px_rgba(15,23,42,0.48)] dark:border-white/15"
                 textClassName="text-4xl"
@@ -595,6 +598,7 @@ export function CharacterDirectory({
                       <CharacterAvatar
                         name={conn.character.name}
                         avatarUrl={conn.character.avatarUrl}
+                        avatarFrame={conn.character.avatarFrame}
                         accentColor={conn.character.accentColor}
                         className="h-9 w-9 shrink-0 rounded-full"
                         textClassName="text-xs"
@@ -901,6 +905,19 @@ export function CharacterDirectory({
               >
                 <List className="h-3.5 w-3.5" />
               </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('web')}
+                title="Relationship web & shared scenes"
+                aria-label="Character relationship web view"
+                className={`flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
+                  viewMode === 'web'
+                    ? 'bg-white text-zinc-900 shadow-sm dark:bg-white/18 dark:text-white'
+                    : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-300/75 dark:hover:text-white'
+                }`}
+              >
+                <Network className="h-3.5 w-3.5" />
+              </button>
             </div>
 
             <button
@@ -967,8 +984,21 @@ export function CharacterDirectory({
         )}
       </div>
 
-      {/* Scrollable roster */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
+      {/* Relationship Web OR Scrollable roster */}
+      {viewMode === 'web' ? (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <CharacterRelationshipWeb
+            characters={characters}
+            notes={notes}
+            timelines={timelines}
+            onOpenCharacter={(id) => onSelectCharacter(id)}
+            onEditCharacter={onEditCharacter}
+            onOpenNote={onOpenNote}
+            onOpenTimelineEvent={onOpenTimelineEvent}
+          />
+        </div>
+      ) : (
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6">
         {visibleCharacters.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <span className="glass-btn flex h-14 w-14 items-center justify-center rounded-3xl text-zinc-600 dark:text-zinc-200">
@@ -1042,6 +1072,7 @@ export function CharacterDirectory({
                   <CharacterAvatar
                     name={c.name}
                     avatarUrl={c.avatarUrl}
+                    avatarFrame={c.avatarFrame}
                     accentColor={c.accentColor}
                     className="h-16 w-16 shrink-0 rounded-2xl shadow-sm"
                     textClassName="text-xl"
@@ -1153,6 +1184,7 @@ export function CharacterDirectory({
                   <CharacterAvatar
                     name={c.name}
                     avatarUrl={c.avatarUrl}
+                    avatarFrame={c.avatarFrame}
                     accentColor={c.accentColor}
                     className="h-10 w-10 shrink-0 rounded-full"
                     textClassName="text-sm"
@@ -1211,6 +1243,7 @@ export function CharacterDirectory({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

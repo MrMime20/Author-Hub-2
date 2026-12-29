@@ -285,6 +285,7 @@ export function TimelineEventModal({
                       <CharacterAvatar
                         name={c.name}
                         avatarUrl={c.avatarUrl}
+                        avatarFrame={c.avatarFrame}
                         accentColor={c.accentColor}
                         className="h-5 w-5 rounded-full"
                         textClassName="text-[9px]"

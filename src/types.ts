@@ -95,6 +95,8 @@ export interface CharacterProfile {
   /** Custom selected tags keyed by CustomMetadataCategory.id */
   customTags?: Record<string, string[]>;
   avatarUrl?: string;
+  /** Optional non-destructive focal point & zoom for rendering the portrait */
+  avatarFrame?: ImageFrame;
   accentColor: string;
   pinned?: boolean;
   links?: CharacterLinkRef[];
@@ -255,6 +257,7 @@ export interface MapLocationPin {
   icon?: MapPinIcon;
   customEmoji?: string;
   customImageUrl?: string;
+  customImageFrame?: ImageFrame;
   notes?: string;
   x: number; // percentage 0..100
   y: number; // percentage 0..100
@@ -279,6 +282,7 @@ export interface MapEvent {
   icon?: MapPinIcon;
   customEmoji?: string;
   customImageUrl?: string;
+  customImageFrame?: ImageFrame;
   notes?: string;
   /** Whether playback should briefly pause on this event when pause-on-events is enabled */
   pauseOnEvent?: boolean;
@@ -405,6 +409,7 @@ export interface WorldEntry {
   color: string;
   pinned?: boolean;
   imageUrl?: string;
+  imageFrame?: ImageFrame;
   createdAt: string;
   updatedAt: string;
 }
@@ -499,6 +504,7 @@ export interface Project {
   category: string;
   status: ProjectStatus;
   coverUrl?: string;
+  coverFrame?: ImageFrame;
   accentColor: string;
   pinned?: boolean;
   activeFile: string | null;
@@ -527,10 +533,21 @@ export interface WallpaperPreferences {
   dark: string;
   customLight?: string;
   customDark?: string;
+  lightFrame?: ImageFrame;
+  darkFrame?: ImageFrame;
   /** Panel opacity percentage (20..95) so busy custom backgrounds stay readable */
   panelOpacity?: number;
   /** Optional auto-contrast text mode that flips readable text colors from background brightness */
   autoContrastText?: boolean;
+}
+
+export interface ImageFrame {
+  /** Horizontal focal point in percent (0 = left, 50 = center, 100 = right) */
+  x: number;
+  /** Vertical focal point in percent (0 = top, 50 = center, 100 = bottom) */
+  y: number;
+  /** Zoom multiplier (>= 1) centered on the focal point */
+  zoom: number;
 }
 
 export interface CodexState {

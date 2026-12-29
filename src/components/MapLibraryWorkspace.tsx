@@ -47,10 +47,11 @@ import type {
   WorldEntry,
 } from '../types.ts';
 import {MAP_PRESETS, type MapPreset} from '../utils/imagePresets.ts';
+import {getImageFrameStyle} from '../utils/imageFrame.ts';
 import {parseYearFromDateLabel} from '../utils/mapTimelineSync.ts';
 import {generateId} from '../utils/storage.ts';
-import {resizeWallpaperToDataUrl} from '../utils/wallpapers.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
+import {ImageCropModal, readFileAsRawDataUrl} from './ImageCropModal.tsx';
 import {getPinIconComponent, MapSymbolPicker} from './MapSymbolPicker.tsx';
 
 interface MapLibraryWorkspaceProps {
@@ -1024,6 +1025,7 @@ export function MapLibraryWorkspace({
   const [selectedWaypointIdx, setSelectedWaypointIdx] = useState<number | null>(null);
   const [moveWholePath, setMoveWholePath] = useState(false);
   const [presetMapsOpen, setPresetMapsOpen] = useState(false);
+  const [pendingMapCrop, setPendingMapCrop] = useState<{src: string; name: string} | null>(null);
 
   const [pendingTokenCharId, setPendingTokenCharId] = useState<string>('');
   const [pendingLocColor, setPendingLocColor] = useState(COLOR_SWATCHES[0]);
@@ -1558,25 +1560,9 @@ export function MapLibraryWorkspace({
     e.target.value = '';
     if (!file) return;
     try {
-      const dataUrl = await resizeWallpaperToDataUrl(file);
-      const now = new Date().toISOString();
+      const rawUrl = await readFileAsRawDataUrl(file);
       const baseName = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'New Map';
-      const newMap: StoryMap = {
-        id: generateId('map'),
-        name: baseName,
-        description: '',
-        imageUrl: dataUrl,
-        eraBeforeLabel: '',
-        eraAfterLabel: '',
-        locations: [],
-        tokens: [],
-        paths: [],
-        createdAt: now,
-        updatedAt: now,
-      };
-      onChangeMaps([newMap, ...maps]);
-      onSelectMap(newMap.id);
-      onNotice(`Uploaded "${baseName}".`);
+      setPendingMapCrop({src: rawUrl, name: baseName});
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not upload map.', 'error');
     }
@@ -2265,7 +2251,7 @@ export function MapLibraryWorkspace({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 rounded-xl bg-zinc-900/[0.06] p-1 dark:bg-white/[0.08]">
+          <div className="flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-xl bg-zinc-900/[0.06] p-1 sm:flex-wrap sm:overflow-visible dark:bg-white/[0.08]">
             {(
               [
                 {id: 'select', label: 'Select', Icon: MousePointer2},
@@ -2992,6 +2978,7 @@ export function MapLibraryWorkspace({
                       <CharacterAvatar
                         name={c.name}
                         avatarUrl={c.avatarUrl}
+                        avatarFrame={c.avatarFrame}
                         accentColor={c.accentColor}
                         className="h-4.5 w-4.5 rounded-full"
                         textClassName="text-[7.5px]"
@@ -3585,6 +3572,7 @@ export function MapLibraryWorkspace({
                   <img
                     src={loc.customImageUrl}
                     alt={loc.name}
+                    style={getImageFrameStyle(loc.customImageFrame)}
                     className={`h-7 w-7 rounded-full border-2 border-white object-cover shadow-[0_2px_10px_rgba(0,0,0,0.5)] transition-transform ${
                       isSel ? 'scale-125 ring-2 ring-white/80' : 'group-hover:scale-110'
                     }`}
@@ -3699,6 +3687,7 @@ export function MapLibraryWorkspace({
                     <img
                       src={ev.customImageUrl}
                       alt={ev.title}
+                      style={getImageFrameStyle(ev.customImageFrame)}
                       className={`rounded-lg border-2 border-white object-cover shadow-[0_3px_14px_rgba(0,0,0,0.5)] transition-transform ${
                         showCard ? 'h-9 w-9 scale-110' : isSel ? 'h-8 w-8 scale-115 ring-2 ring-white/85' : 'h-7 w-7 group-hover:scale-110'
                       }`}
@@ -3809,6 +3798,7 @@ export function MapLibraryWorkspace({
                   <CharacterAvatar
                     name={char.name}
                     avatarUrl={char.avatarUrl}
+                    avatarFrame={char.avatarFrame}
                     accentColor={char.accentColor}
                     className="h-8 w-8 rounded-full"
                     textClassName="text-[10px]"
@@ -3840,6 +3830,7 @@ export function MapLibraryWorkspace({
                       <CharacterAvatar
                         name={c.name}
                         avatarUrl={c.avatarUrl}
+                        avatarFrame={c.avatarFrame}
                         accentColor={c.accentColor}
                         className="h-6.5 w-6.5 rounded-full"
                         textClassName="text-[8.5px]"
@@ -4221,6 +4212,7 @@ export function MapLibraryWorkspace({
                 icon={selectedLoc.icon}
                 customEmoji={selectedLoc.customEmoji}
                 customImageUrl={selectedLoc.customImageUrl}
+                customImageFrame={selectedLoc.customImageFrame}
                 onNotice={onNotice}
                 onChange={(patch) =>
                   updateMap((m) => ({
@@ -4506,6 +4498,7 @@ export function MapLibraryWorkspace({
                 icon={selectedEvent.icon ?? 'swords'}
                 customEmoji={selectedEvent.customEmoji}
                 customImageUrl={selectedEvent.customImageUrl}
+                customImageFrame={selectedEvent.customImageFrame}
                 onNotice={onNotice}
                 onChange={(patch) =>
                   updateMap((m) => ({
@@ -4909,6 +4902,7 @@ export function MapLibraryWorkspace({
                 <CharacterAvatar
                   name={selectedTokenChar.name}
                   avatarUrl={selectedTokenChar.avatarUrl}
+                  avatarFrame={selectedTokenChar.avatarFrame}
                   accentColor={selectedTokenChar.accentColor}
                   className="h-7 w-7 shrink-0 rounded-full"
                   textClassName="text-[10px]"
@@ -5286,6 +5280,7 @@ export function MapLibraryWorkspace({
                           <CharacterAvatar
                             name={c.name}
                             avatarUrl={c.avatarUrl}
+                            avatarFrame={c.avatarFrame}
                             accentColor={c.accentColor}
                             className="h-4.5 w-4.5 rounded-full"
                             textClassName="text-[7.5px]"
@@ -5644,6 +5639,35 @@ export function MapLibraryWorkspace({
           </form>
         </div>
       )}
+      <ImageCropModal
+        open={Boolean(pendingMapCrop)}
+        src={pendingMapCrop?.src ?? null}
+        title="Prepare Map Image"
+        preserveFullCanvas
+        defaultMaxDim={1920}
+        onCancel={() => setPendingMapCrop(null)}
+        onConfirm={(dataUrl) => {
+          if (!pendingMapCrop) return;
+          const now = new Date().toISOString();
+          const newMap: StoryMap = {
+            id: generateId('map'),
+            name: pendingMapCrop.name,
+            description: '',
+            imageUrl: dataUrl,
+            eraBeforeLabel: '',
+            eraAfterLabel: '',
+            locations: [],
+            tokens: [],
+            paths: [],
+            createdAt: now,
+            updatedAt: now,
+          };
+          onChangeMaps([newMap, ...maps]);
+          onSelectMap(newMap.id);
+          onNotice(`Uploaded "${pendingMapCrop.name}".`);
+          setPendingMapCrop(null);
+        }}
+      />
     </div>
   );
 }

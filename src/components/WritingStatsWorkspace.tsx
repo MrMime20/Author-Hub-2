@@ -1,10 +1,12 @@
-import {useMemo, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {
   ArrowUpRight,
   Award,
   BookOpen,
   Calendar,
   Check,
+  ChevronRight,
   Clock,
   FileText,
   Flame,
@@ -114,6 +116,63 @@ const TIER_STYLES: Record<
   },
 };
 
+type BadgeRarity = 'Common' | 'Uncommon' | 'Rare' | 'Epic' | 'Legendary' | 'Mythic';
+
+const TIER_RARITY: readonly BadgeRarity[] = [
+  'Common',
+  'Uncommon',
+  'Rare',
+  'Epic',
+  'Mythic',
+];
+
+const RARITY_STYLES: Record<BadgeRarity, {text: string; chip: string; dot: string}> = {
+  Common: {
+    text: 'text-zinc-600 dark:text-zinc-300',
+    chip: 'border-zinc-500/20 bg-zinc-500/10 text-zinc-700 dark:border-zinc-400/20 dark:bg-zinc-400/10 dark:text-zinc-300',
+    dot: 'bg-zinc-400',
+  },
+  Uncommon: {
+    text: 'text-emerald-700 dark:text-emerald-300',
+    chip: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-400/12 dark:text-emerald-300',
+    dot: 'bg-emerald-500',
+  },
+  Rare: {
+    text: 'text-sky-700 dark:text-sky-300',
+    chip: 'border-sky-500/25 bg-sky-500/10 text-sky-700 dark:border-sky-400/25 dark:bg-sky-400/12 dark:text-sky-300',
+    dot: 'bg-sky-500',
+  },
+  Epic: {
+    text: 'text-violet-700 dark:text-violet-300',
+    chip: 'border-violet-500/25 bg-violet-500/10 text-violet-700 dark:border-violet-400/25 dark:bg-violet-400/12 dark:text-violet-300',
+    dot: 'bg-violet-500',
+  },
+  Legendary: {
+    text: 'text-amber-700 dark:text-amber-300',
+    chip: 'border-amber-500/30 bg-amber-500/12 text-amber-800 dark:border-amber-400/30 dark:bg-amber-400/14 dark:text-amber-300',
+    dot: 'bg-amber-500',
+  },
+  Mythic: {
+    text: 'text-fuchsia-700 dark:text-fuchsia-300',
+    chip: 'border-fuchsia-500/30 bg-fuchsia-500/12 text-fuchsia-700 dark:border-fuchsia-400/30 dark:bg-fuchsia-400/15 dark:text-fuchsia-200',
+    dot: 'bg-fuchsia-500',
+  },
+};
+
+function formatBadgeDate(dt: Date): string {
+  return dt.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+function formatDayKeyDate(dayKey: string): string {
+  const [yy, mm, dd] = dayKey.split('-').map(Number);
+  if (!yy || !mm || !dd) return dayKey;
+  return formatBadgeDate(new Date(yy, mm - 1, dd));
+}
+
 function isPalindromeCount(n: number): boolean {
   if (n < 100) return false;
   const s = String(Math.round(n));
@@ -163,6 +222,18 @@ export function WritingStatsWorkspace({
   const [dailyGoalDraft, setDailyGoalDraft] = useState('');
 
   const [hoveredDay, setHoveredDay] = useState<{dateLabel: string; words: number} | null>(null);
+  const [selectedBadge, setSelectedBadge] = useState<
+    {kind: 'tiered'; id: string} | {kind: 'mystery'; id: string} | null
+  >(null);
+
+  useEffect(() => {
+    if (!selectedBadge) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedBadge(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedBadge]);
 
   const {
     todayWords,
@@ -324,50 +395,157 @@ export function WritingStatsWorkspace({
 
     const toLocalKey = (d: Date) =>
       `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const sortedSessions = [...sessions]
+      .map((s) => ({s, dt: new Date(s.endedAt)}))
+      .filter((entry) => !Number.isNaN(entry.dt.getTime()))
+      .sort((a, b) => a.dt.getTime() - b.dt.getTime());
+
     const dayTotals = new Map<string, number>();
-    let hasNightOwl = false;
-    let hasEarlyBird = false;
-    let hasSat = false;
-    let hasSun = false;
-    let hasPalindrome = false;
-    let hasCenturySprint = false;
-    const activeDayTimestamps: number[] = [];
+    let nightOwlDate: string | null = null;
+    let earlyBirdDate: string | null = null;
+    let firstSatDate: Date | null = null;
+    let firstSunDate: Date | null = null;
+    let palindromeDate: string | null = null;
+    let centurySprintDate: string | null = null;
 
-    for (const s of sessions) {
-      const dt = new Date(s.endedAt);
-      if (Number.isNaN(dt.getTime())) continue;
+    // Track first-earned dates for each tiered badge threshold
+    const makeDates = () => [null, null, null, null, null] as Array<string | null>;
+    const recordThresholds = (
+      arr: Array<string | null>,
+      thresholds: readonly number[],
+      value: number,
+      dateLabel: string
+    ) => {
+      for (let i = 0; i < thresholds.length; i += 1) {
+        if (arr[i] === null && value >= thresholds[i]) {
+          arr[i] = dateLabel;
+        }
+      }
+    };
+
+    const SESSION_THRESHOLDS: [number, number, number, number, number] = [1, 5, 20, 50, 150];
+    const FLAME_THRESHOLDS: [number, number, number, number, number] = [3, 7, 14, 30, 100];
+    const MOMENTUM_THRESHOLDS: [number, number, number, number, number] = [2, 5, 10, 21, 50];
+    const SPEED_THRESHOLDS: [number, number, number, number, number] = [25, 40, 55, 70, 90];
+    const ENDURANCE_THRESHOLDS: [number, number, number, number, number] = [0.5, 2, 10, 25, 60];
+    const MARATHON_THRESHOLDS: [number, number, number, number, number] = [10, 25, 45, 60, 120];
+    const BEST_DAY_THRESHOLDS: [number, number, number, number, number] = [250, 500, 1_000, 2_000, 5_000];
+    const SPRINTER_THRESHOLDS: [number, number, number, number, number] = [100, 300, 600, 1_000, 2_000];
+    const CONSISTENCY_THRESHOLDS: [number, number, number, number, number] = [3, 10, 25, 50, 90];
+    const GOAL_THRESHOLDS: [number, number, number, number, number] = [1, 3, 7, 14, 30];
+
+    const sessionDates = makeDates();
+    const speedDates = makeDates();
+    const enduranceDates = makeDates();
+    const marathonDates = makeDates();
+    const bestDayDates = makeDates();
+    const sprinterDates = makeDates();
+    const goalDates = makeDates();
+
+    const goalThreshold = dailyWordGoal && dailyWordGoal > 0 ? dailyWordGoal : 500;
+    const goalDaysMet = new Set<string>();
+    let runningCount = 0;
+    let runningSec = 0;
+
+    for (const {s, dt} of sortedSessions) {
       const w = Math.max(0, s.wordsWritten);
+      const sec = Math.max(0, s.durationSec);
       const key = toLocalKey(dt);
-      dayTotals.set(key, (dayTotals.get(key) ?? 0) + w);
+      const dateLabel = formatBadgeDate(dt);
+      const newDayTotal = (dayTotals.get(key) ?? 0) + w;
+      dayTotals.set(key, newDayTotal);
+
+      runningCount += 1;
+      runningSec += sec;
+
+      recordThresholds(sessionDates, SESSION_THRESHOLDS, runningCount, dateLabel);
+      recordThresholds(speedDates, SPEED_THRESHOLDS, Math.round(s.wpm), dateLabel);
+      recordThresholds(enduranceDates, ENDURANCE_THRESHOLDS, runningSec / 3600, dateLabel);
+      recordThresholds(marathonDates, MARATHON_THRESHOLDS, Math.floor(sec / 60), dateLabel);
+      recordThresholds(bestDayDates, BEST_DAY_THRESHOLDS, newDayTotal, dateLabel);
+      recordThresholds(sprinterDates, SPRINTER_THRESHOLDS, w, dateLabel);
+
+      if (newDayTotal >= goalThreshold && !goalDaysMet.has(key)) {
+        goalDaysMet.add(key);
+        recordThresholds(goalDates, GOAL_THRESHOLDS, goalDaysMet.size, dateLabel);
+      }
+
       const hr = dt.getHours();
-      if (w > 0 && (hr >= 22 || hr < 4)) hasNightOwl = true;
-      if (w > 0 && hr >= 4 && hr < 7) hasEarlyBird = true;
-      if (w > 0 && dt.getDay() === 6) hasSat = true;
-      if (w > 0 && dt.getDay() === 0) hasSun = true;
-      if (isPalindromeCount(w)) hasPalindrome = true;
-      if (w >= 100 && s.durationSec > 0 && s.durationSec <= 180) hasCenturySprint = true;
+      if (!nightOwlDate && w > 0 && (hr >= 22 || hr < 4)) nightOwlDate = dateLabel;
+      if (!earlyBirdDate && w > 0 && hr >= 4 && hr < 7) earlyBirdDate = dateLabel;
+      if (!firstSatDate && w > 0 && dt.getDay() === 6) firstSatDate = dt;
+      if (!firstSunDate && w > 0 && dt.getDay() === 0) firstSunDate = dt;
+      if (!palindromeDate && isPalindromeCount(w)) palindromeDate = dateLabel;
+      if (!centurySprintDate && w >= 100 && sec > 0 && sec <= 180) centurySprintDate = dateLabel;
     }
 
-    for (const [k, w] of dayTotals.entries()) {
-      if (w <= 0) continue;
+    const weekendWarriorDate =
+      firstSatDate && firstSunDate
+        ? formatBadgeDate(firstSatDate > firstSunDate ? firstSatDate : firstSunDate)
+        : null;
+
+    // Walk chronologically through active days to compute flame, comeback, and consistency dates
+    const activeDayKeys = Array.from(dayTotals.entries())
+      .filter(([, w]) => w > 0)
+      .map(([k]) => k)
+      .sort((a, b) => a.localeCompare(b));
+
+    const flameDates = makeDates();
+    let comebackDate: string | null = null;
+    let streakRun = 0;
+    let prevDayUtc = -1;
+    for (const k of activeDayKeys) {
       const [yy, mm, dd] = k.split('-').map(Number);
-      activeDayTimestamps.push(Date.UTC(yy, (mm || 1) - 1, dd || 1));
+      const dayUtc = Date.UTC(yy, (mm || 1) - 1, dd || 1);
+      if (prevDayUtc >= 0) {
+        const diffDays = Math.round((dayUtc - prevDayUtc) / 86_400_000);
+        if (diffDays === 1) streakRun += 1;
+        else streakRun = 1;
+        if (!comebackDate && diffDays >= 5) {
+          comebackDate = formatDayKeyDate(k);
+        }
+      } else {
+        streakRun = 1;
+      }
+      prevDayUtc = dayUtc;
+      recordThresholds(flameDates, FLAME_THRESHOLDS, streakRun, formatDayKeyDate(k));
     }
-    activeDayTimestamps.sort((a, b) => a - b);
-    let hasComeback = false;
-    for (let i = 1; i < activeDayTimestamps.length; i += 1) {
-      const diffDays = Math.round((activeDayTimestamps[i] - activeDayTimestamps[i - 1]) / 86_400_000);
-      if (diffDays >= 5) {
-        hasComeback = true;
-        break;
+
+    // Momentum dates correspond to milestones along the current active streak
+    const momentumDates = makeDates();
+    if (streakDays > 0) {
+      const now = new Date();
+      const endCursor = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      if ((dayTotals.get(toLocalKey(endCursor)) ?? 0) <= 0) {
+        endCursor.setDate(endCursor.getDate() - 1);
+      }
+      const startCursor = new Date(endCursor);
+      startCursor.setDate(startCursor.getDate() - (streakDays - 1));
+      for (let i = 0; i < MOMENTUM_THRESHOLDS.length; i += 1) {
+        const target = MOMENTUM_THRESHOLDS[i];
+        if (streakDays >= target) {
+          const d = new Date(startCursor);
+          d.setDate(d.getDate() + (target - 1));
+          momentumDates[i] = formatBadgeDate(d);
+        }
       }
     }
 
-    const goalThreshold = dailyWordGoal && dailyWordGoal > 0 ? dailyWordGoal : 500;
-    let goalDaysHit = 0;
-    for (const w of dayTotals.values()) {
-      if (w >= goalThreshold) goalDaysHit += 1;
+    // Consistency dates match active days in the 16-week heatmap window
+    const consistencyDates = makeDates();
+    const now = new Date();
+    const windowStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    windowStart.setDate(windowStart.getDate() - 111);
+    const windowStartKey = toLocalKey(windowStart);
+    const windowActiveKeys = activeDayKeys.filter((k) => k >= windowStartKey);
+    for (let i = 0; i < CONSISTENCY_THRESHOLDS.length; i += 1) {
+      const target = CONSISTENCY_THRESHOLDS[i];
+      if (windowActiveKeys.length >= target) {
+        consistencyDates[i] = formatDayKeyDate(windowActiveKeys[target - 1]);
+      }
     }
+
+    const goalDaysHit = goalDaysMet.size;
 
     const defs: Array<{
       id: string;
@@ -376,6 +554,8 @@ export function WritingStatsWorkspace({
       detail: string;
       current: number;
       thresholds: [number, number, number, number, number];
+      tierDates: Array<string | null>;
+      manuscriptOnly?: boolean;
       Icon: typeof Award;
       formatVal?: (v: number) => string;
     }> = [
@@ -386,6 +566,8 @@ export function WritingStatsWorkspace({
         detail: 'Total words in this book',
         current: bookWords,
         thresholds: [1_000, 10_000, 25_000, 50_000, 100_000],
+        tierDates: makeDates(),
+        manuscriptOnly: true,
         Icon: BookOpen,
       },
       {
@@ -394,7 +576,8 @@ export function WritingStatsWorkspace({
         unit: 'sessions',
         detail: 'Tracked writing sessions',
         current: overall.count,
-        thresholds: [1, 5, 20, 50, 150],
+        thresholds: SESSION_THRESHOLDS,
+        tierDates: sessionDates,
         Icon: PenLine,
       },
       {
@@ -403,7 +586,8 @@ export function WritingStatsWorkspace({
         unit: 'days',
         detail: 'Longest writing streak',
         current: longestStreak,
-        thresholds: [3, 7, 14, 30, 100],
+        thresholds: FLAME_THRESHOLDS,
+        tierDates: flameDates,
         Icon: Flame,
       },
       {
@@ -412,7 +596,8 @@ export function WritingStatsWorkspace({
         unit: 'days',
         detail: 'Current active streak',
         current: streakDays,
-        thresholds: [2, 5, 10, 21, 50],
+        thresholds: MOMENTUM_THRESHOLDS,
+        tierDates: momentumDates,
         Icon: TrendingUp,
       },
       {
@@ -421,7 +606,8 @@ export function WritingStatsWorkspace({
         unit: 'WPM',
         detail: 'Peak session pace',
         current: Math.round(overall.bestWpm),
-        thresholds: [25, 40, 55, 70, 90],
+        thresholds: SPEED_THRESHOLDS,
+        tierDates: speedDates,
         Icon: Gauge,
       },
       {
@@ -430,7 +616,8 @@ export function WritingStatsWorkspace({
         unit: 'hrs',
         detail: 'Total tracked writing time',
         current: totalHours,
-        thresholds: [0.5, 2, 10, 25, 60],
+        thresholds: ENDURANCE_THRESHOLDS,
+        tierDates: enduranceDates,
         Icon: Clock,
         formatVal: (v) => (v % 1 === 0 ? String(v) : v.toFixed(1)),
       },
@@ -440,7 +627,8 @@ export function WritingStatsWorkspace({
         unit: 'min',
         detail: 'Longest single session',
         current: longestSessionMins,
-        thresholds: [10, 25, 45, 60, 120],
+        thresholds: MARATHON_THRESHOLDS,
+        tierDates: marathonDates,
         Icon: Timer,
       },
       {
@@ -449,7 +637,8 @@ export function WritingStatsWorkspace({
         unit: 'words',
         detail: 'Highest single-day output',
         current: bestDay?.words ?? 0,
-        thresholds: [250, 500, 1_000, 2_000, 5_000],
+        thresholds: BEST_DAY_THRESHOLDS,
+        tierDates: bestDayDates,
         Icon: Trophy,
       },
       {
@@ -458,7 +647,8 @@ export function WritingStatsWorkspace({
         unit: 'words',
         detail: 'Most words in one session',
         current: bestSessionWords,
-        thresholds: [100, 300, 600, 1_000, 2_000],
+        thresholds: SPRINTER_THRESHOLDS,
+        tierDates: sprinterDates,
         Icon: Zap,
       },
       {
@@ -468,6 +658,8 @@ export function WritingStatsWorkspace({
         detail: 'Chapters with 100+ words',
         current: substantialChapters,
         thresholds: [1, 5, 10, 20, 40],
+        tierDates: makeDates(),
+        manuscriptOnly: true,
         Icon: FileText,
       },
       {
@@ -476,7 +668,8 @@ export function WritingStatsWorkspace({
         unit: 'days',
         detail: 'Active days (last 16 weeks)',
         current: activeDaysCount,
-        thresholds: [3, 10, 25, 50, 90],
+        thresholds: CONSISTENCY_THRESHOLDS,
+        tierDates: consistencyDates,
         Icon: Calendar,
       },
       {
@@ -485,7 +678,8 @@ export function WritingStatsWorkspace({
         unit: 'days',
         detail: `Days hitting ${goalThreshold.toLocaleString()}w`,
         current: goalDaysHit,
-        thresholds: [1, 3, 7, 14, 30],
+        thresholds: GOAL_THRESHOLDS,
+        tierDates: goalDates,
         Icon: Target,
       },
     ];
@@ -504,16 +698,21 @@ export function WritingStatsWorkspace({
         ? 100
         : Math.max(0, Math.min(100, Math.round(((def.current - prevThreshold) / span) * 100)));
       const tierName = TIER_NAMES[tierIdx] ?? 'Locked';
+      const rarity: BadgeRarity = tierIdx > 0 ? TIER_RARITY[tierIdx - 1] : 'Common';
+      const latestEarnedDate = tierIdx > 0 ? def.tierDates[tierIdx - 1] : null;
       const fmt = def.formatVal ?? ((v: number) => Math.round(v).toLocaleString());
       return {
         ...def,
         tierIdx,
         tierName,
+        rarity,
+        latestEarnedDate,
         maxed,
         nextTarget,
         pct,
         currentLabel: fmt(def.current),
         nextLabel: fmt(nextTarget),
+        formatValue: fmt,
         earned: tierIdx > 0,
       };
     });
@@ -523,7 +722,9 @@ export function WritingStatsWorkspace({
       title: string;
       clue: string;
       reveal: string;
+      rarity: BadgeRarity;
       earned: boolean;
+      earnedDate: string | null;
       Icon: typeof Award;
     }> = [
       {
@@ -531,7 +732,9 @@ export function WritingStatsWorkspace({
         title: 'Night Owl',
         clue: 'Write when the world goes quiet...',
         reveal: 'Finished a session between 10 PM and 4 AM',
-        earned: hasNightOwl,
+        rarity: 'Rare',
+        earned: Boolean(nightOwlDate),
+        earnedDate: nightOwlDate,
         Icon: Moon,
       },
       {
@@ -539,7 +742,9 @@ export function WritingStatsWorkspace({
         title: 'Early Bird',
         clue: 'Beat the sunrise to the page...',
         reveal: 'Finished a session between 4 AM and 7 AM',
-        earned: hasEarlyBird,
+        rarity: 'Epic',
+        earned: Boolean(earlyBirdDate),
+        earnedDate: earlyBirdDate,
         Icon: Sunrise,
       },
       {
@@ -547,7 +752,9 @@ export function WritingStatsWorkspace({
         title: 'Weekend Warrior',
         clue: 'No days off when the story calls...',
         reveal: 'Wrote on both Saturday and Sunday',
-        earned: hasSat && hasSun,
+        rarity: 'Rare',
+        earned: Boolean(weekendWarriorDate),
+        earnedDate: weekendWarriorDate,
         Icon: Sparkles,
       },
       {
@@ -555,7 +762,9 @@ export function WritingStatsWorkspace({
         title: 'Mirror Draft',
         clue: 'A balanced number leaves a hidden mark...',
         reveal: 'Logged a 100+ word palindrome session (e.g. 121)',
-        earned: hasPalindrome,
+        rarity: 'Legendary',
+        earned: Boolean(palindromeDate),
+        earnedDate: palindromeDate,
         Icon: Award,
       },
       {
@@ -563,7 +772,9 @@ export function WritingStatsWorkspace({
         title: 'Century Sprint',
         clue: 'Fast enough to catch lightning...',
         reveal: 'Wrote 100+ words in 3 minutes or less',
-        earned: hasCenturySprint,
+        rarity: 'Epic',
+        earned: Boolean(centurySprintDate),
+        earnedDate: centurySprintDate,
         Icon: Zap,
       },
       {
@@ -571,7 +782,9 @@ export function WritingStatsWorkspace({
         title: 'Comeback Kid',
         clue: 'Every great return begins after silence...',
         reveal: 'Returned to write after a 5+ day break',
-        earned: hasComeback,
+        rarity: 'Rare',
+        earned: Boolean(comebackDate),
+        earnedDate: comebackDate,
         Icon: RotateCcw,
       },
     ];
@@ -931,15 +1144,18 @@ export function WritingStatsWorkspace({
             {visibleTieredBadges.map((b) => {
               const Icon = b.Icon;
               const style = TIER_STYLES[b.tierName];
+              const rarityStyle = RARITY_STYLES[b.rarity];
               return (
-                <div
+                <button
                   key={b.id}
-                  className={`rounded-xl border px-3 py-2.5 transition-all duration-200 hover:-translate-y-0.5 ${style.card}`}
+                  type="button"
+                  onClick={() => setSelectedBadge({kind: 'tiered', id: b.id})}
+                  className={`group w-full cursor-pointer rounded-xl border px-3 py-2.5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#007AFF]/50 active:scale-[0.985] ${style.card}`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
                       <span
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${style.icon}`}
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-transform duration-200 group-hover:scale-105 ${style.icon}`}
                       >
                         <Icon className="h-3.5 w-3.5" />
                       </span>
@@ -947,8 +1163,15 @@ export function WritingStatsWorkspace({
                         <div className="truncate text-[12px] font-semibold text-zinc-900 dark:text-zinc-50">
                           {b.title}
                         </div>
-                        <div className={`text-[10px] font-medium ${style.label}`}>
-                          {b.maxed ? 'Mythic Max' : b.tierName}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={`text-[10px] font-medium ${style.label}`}>
+                            {b.maxed ? 'Mythic Max' : b.tierName}
+                          </span>
+                          <span className="text-[9.5px] text-zinc-400">·</span>
+                          <span className={`inline-flex items-center gap-1 text-[9.5px] font-semibold ${rarityStyle.text}`}>
+                            <span className={`h-1.5 w-1.5 rounded-full ${rarityStyle.dot}`} />
+                            {b.rarity}
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -977,7 +1200,17 @@ export function WritingStatsWorkspace({
                       style={{width: `${b.pct}%`}}
                     />
                   </div>
-                </div>
+                  <div className="mt-1.5 flex items-center justify-between text-[9.5px] text-zinc-500 dark:text-zinc-400">
+                    <span className="truncate">
+                      {b.earned
+                        ? b.latestEarnedDate
+                          ? `Earned ${b.latestEarnedDate}`
+                          : 'Unlocked in manuscript'
+                        : 'Click for tier history'}
+                    </span>
+                    <ChevronRight className="h-3 w-3 shrink-0 opacity-50 transition-transform group-hover:translate-x-0.5 group-hover:opacity-100" />
+                  </div>
+                </button>
               );
             })}
           </div>
@@ -992,10 +1225,13 @@ export function WritingStatsWorkspace({
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {visibleMysteryBadges.map((m) => {
                 const Icon = m.Icon;
+                const rarityStyle = RARITY_STYLES[m.rarity];
                 return (
-                  <div
+                  <button
                     key={m.id}
-                    className={`rounded-xl border px-3 py-2.5 transition-all duration-200 ${
+                    type="button"
+                    onClick={() => setSelectedBadge({kind: 'mystery', id: m.id})}
+                    className={`group w-full cursor-pointer rounded-xl border px-3 py-2.5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-500/50 active:scale-[0.985] ${
                       m.earned
                         ? 'border-fuchsia-500/35 bg-gradient-to-br from-fuchsia-500/[0.08] to-indigo-500/[0.07] dark:border-fuchsia-400/30 dark:from-fuchsia-400/[0.12] dark:to-indigo-400/[0.1]'
                         : 'border-dashed border-zinc-900/15 bg-zinc-900/[0.02] dark:border-white/15 dark:bg-white/[0.025]'
@@ -1003,7 +1239,7 @@ export function WritingStatsWorkspace({
                   >
                     <div className="flex items-start gap-2.5">
                       <span
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-transform duration-200 group-hover:scale-105 ${
                           m.earned
                             ? 'bg-fuchsia-500/18 text-fuchsia-700 dark:bg-fuchsia-400/22 dark:text-fuchsia-200'
                             : 'bg-zinc-900/[0.06] text-zinc-400 dark:bg-white/[0.08] dark:text-zinc-500'
@@ -1029,9 +1265,18 @@ export function WritingStatsWorkspace({
                         <div className="mt-0.5 text-[10.5px] leading-snug text-zinc-500 dark:text-zinc-400">
                           {m.earned ? m.reveal : m.clue}
                         </div>
+                        <div className="mt-1.5 flex items-center justify-between gap-2 text-[9.5px]">
+                          <span className={`inline-flex items-center gap-1 font-semibold ${rarityStyle.text}`}>
+                            <span className={`h-1.5 w-1.5 rounded-full ${rarityStyle.dot}`} />
+                            {m.rarity}
+                          </span>
+                          <span className="truncate text-zinc-500 dark:text-zinc-400">
+                            {m.earned && m.earnedDate ? `Earned ${m.earnedDate}` : 'View clue'}
+                          </span>
+                        </div>
                       </div>
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -1047,10 +1292,246 @@ export function WritingStatsWorkspace({
     </div>
   );
 
+  const badgeDetailModal = (() => {
+    if (!selectedBadge || typeof document === 'undefined') return null;
+
+    if (selectedBadge.kind === 'tiered') {
+      const badge = tieredBadges.find((b) => b.id === selectedBadge.id);
+      if (!badge) return null;
+      const Icon = badge.Icon;
+      const tierStyle = TIER_STYLES[badge.tierName];
+      const rarityStyle = RARITY_STYLES[badge.rarity];
+
+      return createPortal(
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${badge.title} badge details`}
+          onClick={() => setSelectedBadge(null)}
+        >
+          <div
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-zinc-900/12 bg-white/95 shadow-2xl backdrop-blur-md dark:border-white/15 dark:bg-zinc-900/95"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-zinc-900/8 px-5 py-4 dark:border-white/10">
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl shadow-sm ${tierStyle.icon}`}
+                >
+                  <Icon className="h-6 w-6" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="truncate text-base font-bold text-zinc-900 dark:text-zinc-50">
+                      {badge.title}
+                    </h3>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${rarityStyle.chip}`}
+                    >
+                      <span className={`h-1.5 w-1.5 rounded-full ${rarityStyle.dot}`} />
+                      {badge.rarity}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs text-zinc-600 dark:text-zinc-400">
+                    {badge.detail}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedBadge(null)}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-900/8 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+                aria-label="Close badge details"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 px-5 py-4">
+              <div className="rounded-xl border border-zinc-900/8 bg-zinc-900/[0.025] p-3.5 dark:border-white/10 dark:bg-white/[0.04]">
+                <div className="flex items-baseline justify-between gap-2 text-xs">
+                  <span className={`font-semibold ${tierStyle.label}`}>
+                    {badge.maxed ? 'Mythic Max Tier Reached' : `${badge.tierName} Tier (${badge.tierIdx}/5)`}
+                  </span>
+                  <span className="tabular-nums font-medium text-zinc-800 dark:text-zinc-200">
+                    {badge.currentLabel} / {badge.nextLabel} {badge.unit}
+                  </span>
+                </div>
+                <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-zinc-900/[0.08] dark:bg-white/[0.12]">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${tierStyle.bar}`}
+                    style={{width: `${badge.pct}%`}}
+                  />
+                </div>
+                <div className="mt-1.5 flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <span>{badge.pct}% toward {badge.maxed ? 'mastery' : TIER_NAMES[badge.tierIdx + 1]}</span>
+                  {badge.earned && (
+                    <span>
+                      Latest: {badge.latestEarnedDate ?? 'Unlocked in manuscript'}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <h4 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                  Tier History
+                </h4>
+                <div className="space-y-1.5">
+                  {badge.thresholds.map((threshold, idx) => {
+                    const tierLabel = TIER_NAMES[idx + 1];
+                    const tStyle = TIER_STYLES[tierLabel];
+                    const tRarity = TIER_RARITY[idx];
+                    const tRarityStyle = RARITY_STYLES[tRarity];
+                    const unlocked = idx < badge.tierIdx;
+                    const earnedDate = badge.tierDates[idx];
+
+                    return (
+                      <div
+                        key={tierLabel}
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs transition-colors ${
+                          unlocked
+                            ? `${tStyle.card}`
+                            : 'border-zinc-900/6 bg-zinc-900/[0.015] opacity-70 dark:border-white/8 dark:bg-white/[0.02]'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span
+                            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${
+                              unlocked
+                                ? tStyle.icon
+                                : 'bg-zinc-900/6 text-zinc-400 dark:bg-white/8 dark:text-zinc-500'
+                            }`}
+                          >
+                            {unlocked ? (
+                              <Check className="h-3.5 w-3.5" />
+                            ) : (
+                              <Lock className="h-3 w-3" />
+                            )}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                                {tierLabel}
+                              </span>
+                              <span className={`text-[10px] font-medium ${tRarityStyle.text}`}>
+                                {tRarity}
+                              </span>
+                            </div>
+                            <div className="text-[10.5px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                              Reach {badge.formatValue(threshold)} {badge.unit}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="shrink-0 text-right text-[10.5px] font-medium text-zinc-600 dark:text-zinc-300">
+                          {unlocked
+                            ? earnedDate
+                              ? earnedDate
+                              : badge.manuscriptOnly
+                                ? 'In manuscript'
+                                : 'Earned'
+                            : 'Locked'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body
+      );
+    }
+
+    const mystery = mysteryBadges.find((m) => m.id === selectedBadge.id);
+    if (!mystery) return null;
+    const Icon = mystery.Icon;
+    const rarityStyle = RARITY_STYLES[mystery.rarity];
+
+    return createPortal(
+      <div
+        className="fixed inset-0 z-[120] flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+        role="dialog"
+        aria-modal="true"
+        aria-label={mystery.earned ? `${mystery.title} mystery badge details` : 'Locked mystery badge'}
+        onClick={() => setSelectedBadge(null)}
+      >
+        <div
+          className="w-full max-w-sm overflow-hidden rounded-2xl border border-zinc-900/12 bg-white/95 shadow-2xl backdrop-blur-md dark:border-white/15 dark:bg-zinc-900/95"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-start justify-between gap-3 border-b border-zinc-900/8 px-5 py-4 dark:border-white/10">
+            <div className="flex items-center gap-3 min-w-0">
+              <div
+                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${
+                  mystery.earned
+                    ? 'bg-fuchsia-500/18 text-fuchsia-700 dark:bg-fuchsia-400/22 dark:text-fuchsia-200'
+                    : 'bg-zinc-900/6 text-zinc-400 dark:bg-white/8 dark:text-zinc-500'
+                }`}
+              >
+                {mystery.earned ? <Icon className="h-6 w-6" /> : <HelpCircle className="h-6 w-6" />}
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="truncate text-base font-bold text-zinc-900 dark:text-zinc-50">
+                    {mystery.earned ? mystery.title : 'Hidden Mystery Badge'}
+                  </h3>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${rarityStyle.chip}`}
+                  >
+                    <span className={`h-1.5 w-1.5 rounded-full ${rarityStyle.dot}`} />
+                    {mystery.rarity}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                  {mystery.earned ? 'Secret unlocked' : 'Keep writing to reveal'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedBadge(null)}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-900/8 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+              aria-label="Close badge details"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="space-y-3 px-5 py-4">
+            <div
+              className={`rounded-xl border p-3.5 text-sm leading-relaxed ${
+                mystery.earned
+                  ? 'border-fuchsia-500/25 bg-fuchsia-500/[0.06] text-zinc-800 dark:border-fuchsia-400/25 dark:bg-fuchsia-400/[0.09] dark:text-zinc-100'
+                  : 'border-dashed border-zinc-900/15 bg-zinc-900/[0.025] italic text-zinc-600 dark:border-white/15 dark:bg-white/[0.03] dark:text-zinc-300'
+              }`}
+            >
+              {mystery.earned ? mystery.reveal : `“${mystery.clue}”`}
+            </div>
+            <div className="flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
+              <span>Status</span>
+              <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                {mystery.earned
+                  ? mystery.earnedDate
+                    ? `Earned on ${mystery.earnedDate}`
+                    : 'Unlocked'
+                  : 'Locked'}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>,
+      document.body
+    );
+  })();
+
   if (sessions.length === 0 && !activeSessionSummary) {
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-5 sm:p-6">
         {goalsSection}
+        {badgeDetailModal}
         <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
           <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-[#007AFF]/12 text-[#0058B8] dark:bg-[#0A84FF]/20 dark:text-[#5AC8FA]">
             <Gauge className="h-7 w-7" />
@@ -1647,6 +2128,7 @@ export function WritingStatsWorkspace({
             </div>
           );
         })()}
+      {badgeDetailModal}
     </div>
   );
 }

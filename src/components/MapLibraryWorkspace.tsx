@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowLeft,
+  CalendarDays,
   CalendarPlus,
   Check,
   Crosshair,
@@ -55,10 +56,15 @@ import {generateId, type FlatNoteRef} from '../utils/storage.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
 import {ImageCropModal, readFileAsRawDataUrl} from './ImageCropModal.tsx';
 import {
+  createCalendarDateRef,
   findCalendarOrDefault,
   formatCalendarDate,
+  formatEraRangeLabel,
   formatWorldTimeWithCalendar,
+  getDateFromWorldTime,
   getYearOffsetFromDate,
+  sortEras,
+  worldYearToEraYear,
 } from '../utils/calendar.ts';
 import {CalendarDatePicker} from './CalendarDatePicker.tsx';
 import {
@@ -1059,6 +1065,9 @@ export function MapLibraryWorkspace({
   const [pendingEventYear, setPendingEventYear] = useState<string>('0');
   const [pendingEventMode, setPendingEventMode] = useState<'new' | 'timeline'>('new');
   const [pendingEventSourceKey, setPendingEventSourceKey] = useState<string>('');
+  const [pendingEventCalendarDate, setPendingEventCalendarDate] = useState<CalendarDateRef | undefined>(
+    undefined
+  );
   const [draftPoints, setDraftPoints] = useState<MapJourneyPoint[]>([]);
   const [draftBranchMeta, setDraftBranchMeta] = useState<{
     parentPathId: string;
@@ -1145,6 +1154,16 @@ export function MapLibraryWorkspace({
   const activeMap = useMemo(
     () => (activeMapId ? maps.find((m) => m.id === activeMapId) ?? null : null),
     [maps, activeMapId]
+  );
+
+  const activeCalendar = useMemo(
+    () => findCalendarOrDefault(calendars, activeMap?.calendarId),
+    [calendars, activeMap?.calendarId]
+  );
+
+  const activeCalendarEras = useMemo(
+    () => (activeCalendar ? sortEras(activeCalendar.eras) : []),
+    [activeCalendar]
   );
 
   const characterMap = useMemo(
@@ -1678,14 +1697,19 @@ export function MapLibraryWorkspace({
           onNotice('Add an event on a Timeline first, or switch to New Event.', 'error');
           return;
         }
+        const linkedCalDate = picked.te.calendarDate;
         const parsedFromLabel = parseYearFromDateLabel(picked.te.dateLabel);
         const parsedInput = Number(pendingEventYear);
-        const yr =
-          parsedFromLabel !== null && pendingEventYear === String(parsedFromLabel)
+        const yr = linkedCalDate
+          ? linkedCalDate.worldYear
+          : parsedFromLabel !== null && pendingEventYear === String(parsedFromLabel)
             ? parsedFromLabel
             : Number.isFinite(parsedInput)
               ? Math.round(parsedInput)
               : (parsedFromLabel ?? Math.round(simValue));
+        const yrOffset = linkedCalDate
+          ? getYearOffsetFromDate(calendars, linkedCalDate)
+          : undefined;
         const lowerTitle = `${picked.te.title} ${picked.te.summary ?? ''}`.toLowerCase();
         const inferredMeta =
           /battle|war|siege|raid|ambush|clash/.test(lowerTitle)
@@ -1706,6 +1730,8 @@ export function MapLibraryWorkspace({
           title: picked.te.title,
           kind: inferredMeta.label,
           year: yr,
+          ...(yrOffset && yrOffset > 0 ? {yearOffset: yrOffset} : {}),
+          ...(linkedCalDate ? {calendarDate: linkedCalDate} : {}),
           x: pt.x,
           y: pt.y,
           color: picked.te.color || inferredMeta.color,
@@ -1730,12 +1756,21 @@ export function MapLibraryWorkspace({
 
       const meta = EVENT_KINDS.find((k) => k.label === pendingEventKind) ?? EVENT_KINDS[0];
       const parsedYear = Number(pendingEventYear);
-      const yr = Number.isFinite(parsedYear) ? Math.round(parsedYear) : Math.round(simValue);
+      const yr = pendingEventCalendarDate
+        ? pendingEventCalendarDate.worldYear
+        : Number.isFinite(parsedYear)
+          ? Math.round(parsedYear)
+          : Math.round(simValue);
+      const yrOffset = pendingEventCalendarDate
+        ? getYearOffsetFromDate(calendars, pendingEventCalendarDate)
+        : undefined;
       const ev: MapEvent = {
         id: generateId('mapev'),
         title: `New ${pendingEventKind === 'Custom' ? 'Event' : pendingEventKind}`,
         kind: pendingEventKind,
         year: yr,
+        ...(yrOffset && yrOffset > 0 ? {yearOffset: yrOffset} : {}),
+        ...(pendingEventCalendarDate ? {calendarDate: pendingEventCalendarDate} : {}),
         x: pt.x,
         y: pt.y,
         color: pendingEventColor,
@@ -1752,7 +1787,12 @@ export function MapLibraryWorkspace({
       setSelectedPathId(null);
       setSelectedWaypointIdx(null);
       setTool('select');
-      onNotice(`Added "${ev.title}" in year ${yr}. Customize its year, icon, or notes on the right.`);
+      const addedLabel = pendingEventCalendarDate
+        ? formatCalendarDate(calendars, pendingEventCalendarDate)
+        : activeCalendar
+          ? formatWorldTimeWithCalendar(activeCalendar, yr, false)
+          : `year ${yr}`;
+      onNotice(`Added "${ev.title}" (${addedLabel}). Customize its date, icon, or notes on the right.`);
       return;
     }
 
@@ -2672,7 +2712,8 @@ export function MapLibraryWorkspace({
                     if (allTlEvents[0] && !pendingEventSourceKey) {
                       const first = allTlEvents[0];
                       setPendingEventSourceKey(first.key);
-                      const parsed = parseYearFromDateLabel(first.te.dateLabel);
+                      const calYr = first.te.calendarDate?.worldYear;
+                      const parsed = calYr ?? parseYearFromDateLabel(first.te.dateLabel);
                       if (parsed !== null) setPendingEventYear(String(parsed));
                     }
                   }}
@@ -2705,15 +2746,28 @@ export function MapLibraryWorkspace({
                       </option>
                     ))}
                   </select>
-                  <label className="flex items-center gap-1">
-                    <span className="text-[11px] text-zinc-500">Year</span>
-                    <input
-                      type="number"
-                      value={pendingEventYear}
-                      onChange={(e) => setPendingEventYear(e.target.value)}
-                      className="glass-input w-20 px-2 py-1 text-xs tabular-nums outline-none"
+                  {activeCalendar ? (
+                    <CalendarDatePicker
+                      calendars={calendars}
+                      value={pendingEventCalendarDate}
+                      compact
+                      label={`Date (${formatWorldTimeWithCalendar(activeCalendar, Number(pendingEventYear) || Math.round(simValue), false)})`}
+                      onChange={(ref) => {
+                        setPendingEventCalendarDate(ref);
+                        if (ref) setPendingEventYear(String(ref.worldYear));
+                      }}
                     />
-                  </label>
+                  ) : (
+                    <label className="flex items-center gap-1">
+                      <span className="text-[11px] text-zinc-500">Year</span>
+                      <input
+                        type="number"
+                        value={pendingEventYear}
+                        onChange={(e) => setPendingEventYear(e.target.value)}
+                        className="glass-input w-20 px-2 py-1 text-xs tabular-nums outline-none"
+                      />
+                    </label>
+                  )}
                   <div className="flex items-center gap-1">
                     {COLOR_SWATCHES.map((swatch) => (
                       <button
@@ -2736,7 +2790,9 @@ export function MapLibraryWorkspace({
                       const key = e.target.value;
                       setPendingEventSourceKey(key);
                       const found = allTlEvents.find((x) => x.key === key);
-                      const parsed = parseYearFromDateLabel(found?.te.dateLabel);
+                      const parsed =
+                        found?.te.calendarDate?.worldYear ??
+                        parseYearFromDateLabel(found?.te.dateLabel);
                       if (parsed !== null) setPendingEventYear(String(parsed));
                     }}
                     className="glass-input max-w-[260px] cursor-pointer px-2.5 py-1 text-xs outline-none"
@@ -3395,17 +3451,23 @@ export function MapLibraryWorkspace({
                         {pt.label ? `${pt.label}` : ''}
                         {pt.label && hasYear ? ' · ' : ''}
                         {hasYear
-                          ? formatWorldYear(
-                              getPointTime(pt)!,
-                              activeMap.eraBeforeLabel,
-                              activeMap.eraAfterLabel,
-                              timeRange.showSubYear || (pt.yearOffset ?? 0) > 0,
-                              {
-                                mode: activeMap.subYearFormat ?? 'percent',
-                                divisions: activeMap.subYearDivisions,
-                                labels: activeMap.subYearLabels,
-                              }
-                            )
+                          ? activeCalendar
+                            ? formatWorldTimeWithCalendar(
+                                activeCalendar,
+                                getPointTime(pt)!,
+                                timeRange.showSubYear || (pt.yearOffset ?? 0) > 0
+                              )
+                            : formatWorldYear(
+                                getPointTime(pt)!,
+                                activeMap.eraBeforeLabel,
+                                activeMap.eraAfterLabel,
+                                timeRange.showSubYear || (pt.yearOffset ?? 0) > 0,
+                                {
+                                  mode: activeMap.subYearFormat ?? 'percent',
+                                  divisions: activeMap.subYearDivisions,
+                                  labels: activeMap.subYearLabels,
+                                }
+                              )
                           : ''}
                       </span>
                     )}
@@ -3654,17 +3716,25 @@ export function MapLibraryWorkspace({
             const showCard = isSpotlight || (isNearScrub && !simPlaying);
             const EvGlyph = getPinIconComponent(ev.icon ?? 'swords');
             const canSelect = tool === 'select' && !pickingReconnectForPathId;
-            const yearLabel = formatWorldYear(
-              evTime,
-              activeMap.eraBeforeLabel,
-              activeMap.eraAfterLabel,
-              timeRange.showSubYear || (ev.yearOffset ?? 0) > 0,
-              {
-                mode: activeMap.subYearFormat ?? 'percent',
-                divisions: activeMap.subYearDivisions,
-                labels: activeMap.subYearLabels,
-              }
-            );
+            const yearLabel = ev.calendarDate
+              ? formatCalendarDate(calendars, ev.calendarDate, {shortMonth: true})
+              : activeCalendar
+                ? formatWorldTimeWithCalendar(
+                    activeCalendar,
+                    evTime,
+                    timeRange.showSubYear || (ev.yearOffset ?? 0) > 0
+                  )
+                : formatWorldYear(
+                    evTime,
+                    activeMap.eraBeforeLabel,
+                    activeMap.eraAfterLabel,
+                    timeRange.showSubYear || (ev.yearOffset ?? 0) > 0,
+                    {
+                      mode: activeMap.subYearFormat ?? 'percent',
+                      divisions: activeMap.subYearDivisions,
+                      labels: activeMap.subYearLabels,
+                    }
+                  );
 
             return (
               <div
@@ -3896,14 +3966,15 @@ export function MapLibraryWorkspace({
         {(activeMap.paths.length > 0 || (activeMap.events ?? []).length > 0) && (
           <div
             data-map-interactive
-            className="absolute bottom-3 left-1/2 z-30 flex w-[min(94%,680px)] -translate-x-1/2 flex-col gap-2"
+            className="absolute bottom-3 left-1/2 z-30 flex w-[min(96%,760px)] -translate-x-1/2 flex-col gap-2"
           >
-            {/* Compact Era Label Editor Popover */}
+            {/* Compact Calendar & Era Settings Popover */}
             {eraPopoverOpen && (
-              <div className="ml-auto w-72 rounded-2xl border border-white/60 bg-white/95 p-3 shadow-2xl backdrop-blur-md dark:border-white/15 dark:bg-zinc-900/95">
+              <div className="ml-auto w-80 rounded-2xl border border-white/60 bg-white/95 p-3 shadow-2xl backdrop-blur-md dark:border-white/15 dark:bg-zinc-900/95">
                 <div className="mb-2 flex items-center justify-between">
-                  <span className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
-                    Era Labels
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
+                    <CalendarDays className="h-3.5 w-3.5 text-[#007AFF] dark:text-[#5AC8FA]" />
+                    {activeCalendar ? 'Calendar & Eras' : 'Era Labels'}
                   </span>
                   <button
                     type="button"
@@ -3937,6 +4008,66 @@ export function MapLibraryWorkspace({
                       ))}
                     </select>
                   </label>
+                )}
+                {activeCalendar && activeCalendarEras.length > 0 && (
+                  <div className="mb-2.5 space-y-1.5 rounded-xl border border-zinc-900/10 bg-zinc-900/[0.03] p-2 dark:border-white/10 dark:bg-white/[0.04]">
+                    <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                      <span>Eras (click to jump)</span>
+                      <span>{activeCalendarEras.length} total</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {activeCalendarEras.map((era) => {
+                        const target =
+                          era.endYear !== undefined && era.startYear < timeRange.min
+                            ? Math.min(era.endYear, Math.max(era.startYear, timeRange.min))
+                            : Math.max(era.startYear, Math.min(timeRange.max, era.endYear ?? era.startYear));
+                        const inRange =
+                          timeRange.useYears &&
+                          era.startYear <= timeRange.max &&
+                          (era.endYear === undefined || era.endYear >= timeRange.min);
+                        return (
+                          <button
+                            key={era.id}
+                            type="button"
+                            disabled={!inRange}
+                            onClick={() => {
+                              setSimPlaying(false);
+                              setSimValue(target);
+                              simValueRef.current = target;
+                            }}
+                            title={`${era.name}: ${formatEraRangeLabel(era)} · ${era.months.length} months/yr`}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10.5px] font-medium text-white transition ${
+                              inRange ? 'hover:opacity-90' : 'opacity-45 cursor-not-allowed'
+                            }`}
+                            style={{backgroundColor: era.color}}
+                          >
+                            <span>{era.abbrev || era.name}</span>
+                            <span className="text-[9.5px] opacity-85">{era.months.length}m</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {activeCalendar.currentDate && (() => {
+                      const pT =
+                        activeCalendar.currentDate.worldYear +
+                        getYearOffsetFromDate(calendars, activeCalendar.currentDate);
+                      const inRange = timeRange.useYears && pT >= timeRange.min && pT <= timeRange.max;
+                      return (
+                        <button
+                          type="button"
+                          disabled={!inRange}
+                          onClick={() => {
+                            setSimPlaying(false);
+                            setSimValue(pT);
+                            simValueRef.current = pT;
+                          }}
+                          className="glass-btn mt-1 w-full py-1 text-[10.5px] font-medium disabled:opacity-45"
+                        >
+                          Jump to Story Present ({formatCalendarDate(calendars, activeCalendar.currentDate)})
+                        </button>
+                      );
+                    })()}
+                  </div>
                 )}
                 <div className="grid grid-cols-2 gap-2">
                   <label className="text-[10.5px] text-zinc-500">
@@ -4105,28 +4236,90 @@ export function MapLibraryWorkspace({
                 <Square className="h-2.5 w-2.5" />
               </button>
 
-              <span className="min-w-[88px] whitespace-nowrap text-center text-[11.5px] font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
-                {(() => {
-                  if (!timeRange.useYears) return `${Math.round(simValue)}%`;
-                  const linkedCal = findCalendarOrDefault(calendars, activeMap.calendarId);
-                  if (linkedCal) {
-                    return formatWorldTimeWithCalendar(linkedCal, simValue, timeRange.showSubYear);
-                  }
-                  return formatWorldYear(
-                    simValue,
-                    activeMap.eraBeforeLabel,
-                    activeMap.eraAfterLabel,
-                    timeRange.showSubYear,
-                    {
-                      mode: activeMap.subYearFormat ?? 'percent',
-                      divisions: activeMap.subYearDivisions,
-                      labels: activeMap.subYearLabels,
-                    }
-                  );
-                })()}
-              </span>
+              {(() => {
+                const liveInfo =
+                  timeRange.useYears && activeCalendar
+                    ? getDateFromWorldTime(activeCalendar, simValue)
+                    : null;
+                return (
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {liveInfo && (
+                      <span
+                        className="hidden items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold text-white sm:inline-flex"
+                        style={{backgroundColor: liveInfo.era.color}}
+                        title={`${liveInfo.era.name} · ${liveInfo.era.months.length} months/yr`}
+                      >
+                        {liveInfo.era.abbrev || liveInfo.era.name}
+                      </span>
+                    )}
+                    <span className="min-w-[88px] whitespace-nowrap text-center text-[11.5px] font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                      {!timeRange.useYears
+                        ? `${Math.round(simValue)}%`
+                        : activeCalendar
+                          ? formatWorldTimeWithCalendar(activeCalendar, simValue, timeRange.showSubYear)
+                          : formatWorldYear(
+                              simValue,
+                              activeMap.eraBeforeLabel,
+                              activeMap.eraAfterLabel,
+                              timeRange.showSubYear,
+                              {
+                                mode: activeMap.subYearFormat ?? 'percent',
+                                divisions: activeMap.subYearDivisions,
+                                labels: activeMap.subYearLabels,
+                              }
+                            )}
+                    </span>
+                    {liveInfo?.season && (
+                      <span
+                        className="hidden items-center gap-1 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium md:inline-flex"
+                        style={{
+                          backgroundColor: `${liveInfo.season.color}22`,
+                          color: liveInfo.season.color,
+                        }}
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{backgroundColor: liveInfo.season.color}}
+                        />
+                        {liveInfo.season.name}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="relative flex min-w-0 flex-1 items-center">
+                {/* Multi-era color track when map crosses multiple eras */}
+                {activeCalendar &&
+                  timeRange.useYears &&
+                  timeRange.max > timeRange.min &&
+                  activeCalendarEras.length > 1 && (
+                    <div className="pointer-events-none absolute inset-x-0 -bottom-1.5 flex h-1 overflow-hidden rounded-full opacity-80">
+                      {activeCalendarEras.map((era) => {
+                        const segStart = Math.max(timeRange.min, era.startYear);
+                        const segEnd = Math.min(
+                          timeRange.max,
+                          era.endYear !== undefined ? era.endYear + 1 : timeRange.max
+                        );
+                        if (segEnd <= segStart) return null;
+                        const left = ((segStart - timeRange.min) / (timeRange.max - timeRange.min)) * 100;
+                        const width = ((segEnd - segStart) / (timeRange.max - timeRange.min)) * 100;
+                        return (
+                          <span
+                            key={`era-band-${era.id}`}
+                            style={{
+                              position: 'absolute',
+                              left: `${left}%`,
+                              width: `${width}%`,
+                              height: '100%',
+                              backgroundColor: era.color,
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+
                 <input
                   type="range"
                   min={timeRange.min}
@@ -4153,6 +4346,31 @@ export function MapLibraryWorkspace({
                   aria-label="Journey timeline scrubber"
                   className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-zinc-900/15 accent-[#007AFF] dark:bg-white/18 dark:accent-[#5AC8FA]"
                 />
+
+                {/* Story Present marker on scrubber */}
+                {activeCalendar?.currentDate && timeRange.useYears && timeRange.max > timeRange.min && (() => {
+                  const pT =
+                    activeCalendar.currentDate.worldYear +
+                    getYearOffsetFromDate(calendars, activeCalendar.currentDate);
+                  if (pT < timeRange.min || pT > timeRange.max) return null;
+                  const pct = ((pT - timeRange.min) / (timeRange.max - timeRange.min)) * 100;
+                  return (
+                    <button
+                      type="button"
+                      title={`Story Present: ${formatCalendarDate(calendars, activeCalendar.currentDate)}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSimPlaying(false);
+                        setSimValue(pT);
+                        simValueRef.current = pT;
+                      }}
+                      style={{left: `${pct}%`}}
+                      className="pointer-events-auto absolute top-1/2 h-3 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-emerald-500 ring-1 ring-white transition hover:scale-y-125"
+                      aria-label="Jump to Story Present"
+                    />
+                  );
+                })()}
+
                 {(activeMap.events ?? []).length > 0 && timeRange.max > timeRange.min && (
                   <div className="pointer-events-none absolute inset-x-1.5 top-1/2 -translate-y-1/2">
                     {(activeMap.events ?? []).map((ev) => {
@@ -4161,11 +4379,16 @@ export function MapLibraryWorkspace({
                         0,
                         Math.min(100, ((evT - timeRange.min) / (timeRange.max - timeRange.min)) * 100)
                       );
+                      const evDateStr = ev.calendarDate
+                        ? formatCalendarDate(calendars, ev.calendarDate, {shortMonth: true})
+                        : activeCalendar
+                          ? formatWorldTimeWithCalendar(activeCalendar, evT, timeRange.showSubYear)
+                          : formatWorldYear(evT, activeMap.eraBeforeLabel, activeMap.eraAfterLabel, timeRange.showSubYear);
                       return (
                         <button
                           key={`tick-${ev.id}`}
                           type="button"
-                          title={`${ev.title} (${formatWorldYear(evT, activeMap.eraBeforeLabel, activeMap.eraAfterLabel, timeRange.showSubYear)})`}
+                          title={`${ev.title} (${evDateStr})`}
                           onClick={(e) => {
                             e.stopPropagation();
                             setSimPlaying(false);
@@ -4219,11 +4442,17 @@ export function MapLibraryWorkspace({
               <button
                 type="button"
                 onClick={() => setEraPopoverOpen((o) => !o)}
-                title="Customize era labels"
-                aria-label="Era label settings"
-                className="glass-icon-btn h-6 w-6 shrink-0"
+                title={activeCalendar ? `Calendar: ${activeCalendar.name}` : 'Customize era labels'}
+                aria-label="Calendar and era settings"
+                className={`glass-icon-btn h-6 w-6 shrink-0 ${
+                  activeCalendar ? 'text-[#007AFF] dark:text-[#5AC8FA]' : ''
+                }`}
               >
-                <Settings2 className="h-3 w-3" />
+                {activeCalendar ? (
+                  <CalendarDays className="h-3.5 w-3.5" />
+                ) : (
+                  <Settings2 className="h-3 w-3" />
+                )}
               </button>
             </div>
           </div>
@@ -5827,16 +6056,84 @@ export function MapLibraryWorkspace({
                     />
                     Show stop label on map
                   </label>
+                  {activeCalendar && (
+                    <CalendarDatePicker
+                      calendars={calendars}
+                      compact
+                      label={
+                        typeof selectedWaypoint.year === 'number'
+                          ? formatWorldTimeWithCalendar(
+                              activeCalendar,
+                              selectedWaypoint.year + (selectedWaypoint.yearOffset ?? 0),
+                              (selectedWaypoint.yearOffset ?? 0) > 0
+                            )
+                          : 'Pick calendar date'
+                      }
+                      value={
+                        typeof selectedWaypoint.year === 'number'
+                          ? (() => {
+                              const info = getDateFromWorldTime(
+                                activeCalendar,
+                                selectedWaypoint.year + (selectedWaypoint.yearOffset ?? 0)
+                              );
+                              return info
+                                ? createCalendarDateRef(
+                                    activeCalendar,
+                                    info.era.id,
+                                    info.eraYear,
+                                    info.monthIndex,
+                                    info.day
+                                  ) ?? undefined
+                                : undefined;
+                            })()
+                          : undefined
+                      }
+                      onChange={(ref) => {
+                        updateMap((m) => {
+                          const root = resolveJunctionRoot(
+                            m.paths,
+                            selectedPath.id,
+                            selectedWaypointIdx
+                          );
+                          const nextOffset = ref ? getYearOffsetFromDate(calendars, ref) : undefined;
+                          const updated = m.paths.map((p) =>
+                            p.id === root.pathId
+                              ? {
+                                  ...p,
+                                  points: p.points.map((wp, i) =>
+                                    i === root.pointIndex
+                                      ? {
+                                          ...wp,
+                                          year: ref ? ref.worldYear : undefined,
+                                          yearOffset:
+                                            nextOffset && nextOffset > 0 ? nextOffset : undefined,
+                                        }
+                                      : wp
+                                  ),
+                                }
+                              : p
+                          );
+                          return {...m, paths: syncConnectedEndpoints(updated)};
+                        });
+                      }}
+                    />
+                  )}
                   {typeof selectedWaypoint.year === 'number' && Number.isFinite(selectedWaypoint.year) && (
                     <div className="space-y-1.5 pt-0.5">
                       <div className="flex items-center justify-between gap-2 text-[10.5px] text-zinc-500 dark:text-zinc-400">
                         <span>Part of year</span>
                         <span className="font-semibold tabular-nums text-zinc-700 dark:text-zinc-200">
-                          {formatSubYear(selectedWaypoint.yearOffset ?? 0, {
-                            mode: activeMap.subYearFormat ?? 'percent',
-                            divisions: activeMap.subYearDivisions,
-                            labels: activeMap.subYearLabels,
-                          })}
+                          {activeCalendar
+                            ? formatWorldTimeWithCalendar(
+                                activeCalendar,
+                                selectedWaypoint.year + (selectedWaypoint.yearOffset ?? 0),
+                                true
+                              )
+                            : formatSubYear(selectedWaypoint.yearOffset ?? 0, {
+                                mode: activeMap.subYearFormat ?? 'percent',
+                                divisions: activeMap.subYearDivisions,
+                                labels: activeMap.subYearLabels,
+                              })}
                         </span>
                       </div>
                       <input
@@ -5944,20 +6241,42 @@ export function MapLibraryWorkspace({
                   onClick={() =>
                     onAddEventToTimeline({
                       title: selectedPath.name,
-                      dateLabel:
-                        typeof selectedPath.points[0]?.year === 'number'
-                          ? formatWorldYear(
-                              getPointTime(selectedPath.points[0])!,
-                              activeMap.eraBeforeLabel,
-                              activeMap.eraAfterLabel,
-                              (selectedPath.points[0].yearOffset ?? 0) > 0 || timeRange.showSubYear,
-                              {
-                                mode: activeMap.subYearFormat ?? 'percent',
-                                divisions: activeMap.subYearDivisions,
-                                labels: activeMap.subYearLabels,
-                              }
-                            )
-                          : undefined,
+                      ...(() => {
+                        const firstPt = selectedPath.points[0];
+                        if (typeof firstPt?.year !== 'number') return {dateLabel: undefined};
+                        const t = getPointTime(firstPt)!;
+                        if (activeCalendar) {
+                          const info = getDateFromWorldTime(activeCalendar, t);
+                          const ref = info
+                            ? createCalendarDateRef(
+                                activeCalendar,
+                                info.era.id,
+                                info.eraYear,
+                                info.monthIndex,
+                                info.day
+                              )
+                            : null;
+                          return {
+                            dateLabel: ref
+                              ? formatCalendarDate(calendars, ref)
+                              : formatWorldTimeWithCalendar(activeCalendar, t, (firstPt.yearOffset ?? 0) > 0),
+                            ...(ref ? {calendarDate: ref} : {}),
+                          };
+                        }
+                        return {
+                          dateLabel: formatWorldYear(
+                            t,
+                            activeMap.eraBeforeLabel,
+                            activeMap.eraAfterLabel,
+                            (firstPt.yearOffset ?? 0) > 0 || timeRange.showSubYear,
+                            {
+                              mode: activeMap.subYearFormat ?? 'percent',
+                              divisions: activeMap.subYearDivisions,
+                              labels: activeMap.subYearLabels,
+                            }
+                          ),
+                        };
+                      })(),
                       summary: `Journey path on "${activeMap.name}" (${selectedPath.points.length} stops).`,
                       color: selectedPath.color,
                       characterIds: getPathTravelers(selectedPath),

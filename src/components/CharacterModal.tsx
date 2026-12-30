@@ -1,15 +1,19 @@
 import {useEffect, useRef, useState} from 'react';
 import {Check, Crop, ImagePlus, Link2, Pin, Plus, Sparkles, Trash2, X} from 'lucide-react';
 import type {
+  CalendarDateRef,
   CharacterLinkRef,
   CharacterProfile,
   CharacterRole,
   CustomMetadataCategory,
   ImageFrame,
+  WorldCalendar,
 } from '../types.ts';
+import {calculateAgeBetweenDates, findCalendarOrDefault} from '../utils/calendar.ts';
 import {ACCENT_SWATCHES} from '../utils/coverPresets.ts';
 import {DEFAULT_PORTRAIT_FRAME} from '../utils/imageFrame.ts';
 import {generateId} from '../utils/storage.ts';
+import {CalendarDatePicker} from './CalendarDatePicker.tsx';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
 import {ImageCropModal, readFileAsRawDataUrl} from './ImageCropModal.tsx';
 import {PresetImagePicker} from './PresetImagePicker.tsx';
@@ -45,6 +49,8 @@ export interface CharacterDraft {
   age: string;
   birthDate: string;
   deathDate: string;
+  birthCalendarDate?: CalendarDateRef;
+  deathCalendarDate?: CalendarDateRef;
   pronouns: string;
   species: string;
   occupation: string;
@@ -77,6 +83,7 @@ interface CharacterModalProps {
   initialCharacter?: CharacterProfile | null;
   allCharacters: CharacterProfile[];
   customCategories: CustomMetadataCategory[];
+  calendars?: WorldCalendar[];
   onChangeCustomCategories: (next: CustomMetadataCategory[]) => void;
   onSave: (draft: CharacterDraft) => void;
   onCancel: () => void;
@@ -91,6 +98,7 @@ export function CharacterModal({
   initialCharacter,
   allCharacters,
   customCategories,
+  calendars = [],
   onChangeCustomCategories,
   onSave,
   onCancel,
@@ -104,6 +112,8 @@ export function CharacterModal({
   const [age, setAge] = useState('');
   const [birthDate, setBirthDate] = useState('');
   const [deathDate, setDeathDate] = useState('');
+  const [birthCalendarDate, setBirthCalendarDate] = useState<CalendarDateRef | undefined>(undefined);
+  const [deathCalendarDate, setDeathCalendarDate] = useState<CalendarDateRef | undefined>(undefined);
   const [pronouns, setPronouns] = useState('');
   const [species, setSpecies] = useState('');
   const [occupation, setOccupation] = useState('');
@@ -152,6 +162,8 @@ export function CharacterModal({
       setAge(initialCharacter.age ?? '');
       setBirthDate(initialCharacter.birthDate ?? '');
       setDeathDate(initialCharacter.deathDate ?? '');
+      setBirthCalendarDate(initialCharacter.birthCalendarDate);
+      setDeathCalendarDate(initialCharacter.deathCalendarDate);
       setPronouns(initialCharacter.pronouns ?? '');
       setSpecies(initialCharacter.species ?? '');
       setOccupation(initialCharacter.occupation ?? '');
@@ -187,6 +199,8 @@ export function CharacterModal({
       setAge('');
       setBirthDate('');
       setDeathDate('');
+      setBirthCalendarDate(undefined);
+      setDeathCalendarDate(undefined);
       setPronouns('');
       setSpecies('');
       setOccupation('');
@@ -339,6 +353,8 @@ export function CharacterModal({
       age: age.trim(),
       birthDate: birthDate.trim(),
       deathDate: deathDate.trim(),
+      birthCalendarDate,
+      deathCalendarDate,
       pronouns: pronouns.trim(),
       species: species.trim(),
       occupation: occupation.trim(),
@@ -645,6 +661,20 @@ export function CharacterModal({
                     maxLength={80}
                     className={fieldCls}
                   />
+                  {calendars.length > 0 && (
+                    <div className="mt-1.5">
+                      <CalendarDatePicker
+                        calendars={calendars}
+                        value={birthCalendarDate}
+                        compact
+                        label="Pick birthday"
+                        onChange={(ref, formatted) => {
+                          setBirthCalendarDate(ref);
+                          if (formatted) setBirthDate(formatted);
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -660,7 +690,39 @@ export function CharacterModal({
                     maxLength={80}
                     className={fieldCls}
                   />
+                  {calendars.length > 0 && (
+                    <div className="mt-1.5">
+                      <CalendarDatePicker
+                        calendars={calendars}
+                        value={deathCalendarDate}
+                        compact
+                        label="Pick deathday"
+                        onChange={(ref, formatted) => {
+                          setDeathCalendarDate(ref);
+                          if (formatted) setDeathDate(formatted);
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
+
+                {calendars.length > 0 && birthCalendarDate && (() => {
+                  const refCal = findCalendarOrDefault(calendars, birthCalendarDate.calendarId);
+                  const compareTo = deathCalendarDate ?? refCal?.currentDate;
+                  const computed = compareTo
+                    ? calculateAgeBetweenDates(calendars, birthCalendarDate, compareTo)
+                    : null;
+                  if (computed === null) return null;
+                  return (
+                    <div className="sm:col-span-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-800 dark:text-emerald-200">
+                      Calculated age from calendar:{' '}
+                      <strong>
+                        {computed} {computed === 1 ? 'year' : 'years'}
+                      </strong>{' '}
+                      {deathCalendarDate ? '(at death)' : '(as of story present)'}
+                    </div>
+                  );
+                })()}
 
                 <div>
                   <label htmlFor="char-age" className={labelCls}>

@@ -34,6 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CalendarDateRef,
   CharacterProfile,
   MapCharacterToken,
   MapEvent,
@@ -44,6 +45,7 @@ import type {
   MapRegion,
   StoryMap,
   Timeline,
+  WorldCalendar,
   WorldEntry,
 } from '../types.ts';
 import {MAP_PRESETS, type MapPreset} from '../utils/imagePresets.ts';
@@ -52,6 +54,13 @@ import {parseYearFromDateLabel} from '../utils/mapTimelineSync.ts';
 import {generateId, type FlatNoteRef} from '../utils/storage.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
 import {ImageCropModal, readFileAsRawDataUrl} from './ImageCropModal.tsx';
+import {
+  findCalendarOrDefault,
+  formatCalendarDate,
+  formatWorldTimeWithCalendar,
+  getYearOffsetFromDate,
+} from '../utils/calendar.ts';
+import {CalendarDatePicker} from './CalendarDatePicker.tsx';
 import {
   findChaptersForMapPin,
   FloatingMapPinPreviewCard,
@@ -66,6 +75,7 @@ interface MapLibraryWorkspaceProps {
   timelines?: Timeline[];
   worldEntries?: WorldEntry[];
   notes?: FlatNoteRef[];
+  calendars?: WorldCalendar[];
   onSelectMap: (id: string | null) => void;
   onChangeMaps: (next: StoryMap[]) => void;
   onDeleteMap: (map: StoryMap) => void;
@@ -78,6 +88,7 @@ interface MapLibraryWorkspaceProps {
   onAddEventToTimeline: (event: {
     title: string;
     dateLabel?: string;
+    calendarDate?: CalendarDateRef;
     summary?: string;
     color: string;
     characterIds: string[];
@@ -1014,6 +1025,7 @@ export function MapLibraryWorkspace({
   timelines = [],
   worldEntries = [],
   notes = [],
+  calendars = [],
   onSelectMap,
   onChangeMaps,
   onDeleteMap,
@@ -3902,6 +3914,30 @@ export function MapLibraryWorkspace({
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
+                {calendars.length > 0 && (
+                  <label className="mb-2.5 block text-[10.5px] text-zinc-500">
+                    Linked Custom Calendar
+                    <select
+                      value={activeMap.calendarId ?? ''}
+                      onChange={(e) =>
+                        updateMap((m) => ({
+                          ...m,
+                          calendarId: e.target.value || undefined,
+                        }))
+                      }
+                      className="glass-input mt-0.5 w-full px-2 py-1 text-xs text-zinc-900 outline-none dark:text-zinc-100"
+                    >
+                      <option value="" className="bg-white dark:bg-zinc-900">
+                        Use book default calendar
+                      </option>
+                      {calendars.map((c) => (
+                        <option key={c.id} value={c.id} className="bg-white dark:bg-zinc-900">
+                          {c.name} ({c.eras.length} {c.eras.length === 1 ? 'era' : 'eras'})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <div className="grid grid-cols-2 gap-2">
                   <label className="text-[10.5px] text-zinc-500">
                     Before 0 (negative)
@@ -4070,19 +4106,24 @@ export function MapLibraryWorkspace({
               </button>
 
               <span className="min-w-[88px] whitespace-nowrap text-center text-[11.5px] font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
-                {timeRange.useYears
-                  ? formatWorldYear(
-                      simValue,
-                      activeMap.eraBeforeLabel,
-                      activeMap.eraAfterLabel,
-                      timeRange.showSubYear,
-                      {
-                        mode: activeMap.subYearFormat ?? 'percent',
-                        divisions: activeMap.subYearDivisions,
-                        labels: activeMap.subYearLabels,
-                      }
-                    )
-                  : `${Math.round(simValue)}%`}
+                {(() => {
+                  if (!timeRange.useYears) return `${Math.round(simValue)}%`;
+                  const linkedCal = findCalendarOrDefault(calendars, activeMap.calendarId);
+                  if (linkedCal) {
+                    return formatWorldTimeWithCalendar(linkedCal, simValue, timeRange.showSubYear);
+                  }
+                  return formatWorldYear(
+                    simValue,
+                    activeMap.eraBeforeLabel,
+                    activeMap.eraAfterLabel,
+                    timeRange.showSubYear,
+                    {
+                      mode: activeMap.subYearFormat ?? 'percent',
+                      divisions: activeMap.subYearDivisions,
+                      labels: activeMap.subYearLabels,
+                    }
+                  );
+                })()}
               </span>
 
               <div className="relative flex min-w-0 flex-1 items-center">
@@ -4689,6 +4730,39 @@ export function MapLibraryWorkspace({
                 }}
                 className="w-full accent-[#007AFF]"
               />
+              {calendars.length > 0 && (
+                <CalendarDatePicker
+                  calendars={calendars}
+                  value={selectedEvent.calendarDate}
+                  compact
+                  label="Link calendar date"
+                  onChange={(ref) => {
+                    if (!ref) {
+                      updateMap((m) => ({
+                        ...m,
+                        events: (m.events ?? []).map((ev) =>
+                          ev.id === selectedEvent.id ? {...ev, calendarDate: undefined} : ev
+                        ),
+                      }));
+                      return;
+                    }
+                    const offset = getYearOffsetFromDate(calendars, ref);
+                    updateMap((m) => ({
+                      ...m,
+                      events: (m.events ?? []).map((ev) =>
+                        ev.id === selectedEvent.id
+                          ? {
+                              ...ev,
+                              calendarDate: ref,
+                              year: ref.worldYear,
+                              yearOffset: offset > 0 ? offset : undefined,
+                            }
+                          : ev
+                      ),
+                    }));
+                  }}
+                />
+              )}
               <MapSymbolPicker
                 icon={selectedEvent.icon ?? 'swords'}
                 customEmoji={selectedEvent.customEmoji}
@@ -5003,15 +5077,27 @@ export function MapLibraryWorkspace({
                     <button
                       type="button"
                       onClick={() => {
-                        const yrLabel = formatWorldYear(
-                          selectedEvent.year + (selectedEvent.yearOffset ?? 0),
-                          activeMap.eraBeforeLabel,
-                          activeMap.eraAfterLabel,
-                          Boolean(selectedEvent.yearOffset)
-                        );
+                        const linkedCal = findCalendarOrDefault(calendars, activeMap.calendarId);
+                        const yrLabel = selectedEvent.calendarDate
+                          ? formatCalendarDate(calendars, selectedEvent.calendarDate)
+                          : linkedCal
+                            ? formatWorldTimeWithCalendar(
+                                linkedCal,
+                                selectedEvent.year + (selectedEvent.yearOffset ?? 0),
+                                Boolean(selectedEvent.yearOffset)
+                              )
+                            : formatWorldYear(
+                                selectedEvent.year + (selectedEvent.yearOffset ?? 0),
+                                activeMap.eraBeforeLabel,
+                                activeMap.eraAfterLabel,
+                                Boolean(selectedEvent.yearOffset)
+                              );
                         onAddEventToTimeline({
                           title: selectedEvent.title,
                           dateLabel: yrLabel,
+                          ...(selectedEvent.calendarDate
+                            ? {calendarDate: selectedEvent.calendarDate}
+                            : {}),
                           summary:
                             selectedEvent.notes ||
                             `${selectedEvent.kind ? selectedEvent.kind + ' · ' : ''}From map "${activeMap.name}"`,

@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
+  CalendarDays,
   Columns3,
   Copy,
   Download,
@@ -18,7 +19,8 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type {CharacterProfile, StoryMap, Timeline, TimelineEvent} from '../types.ts';
+import type {CharacterProfile, StoryMap, Timeline, TimelineEvent, WorldCalendar} from '../types.ts';
+import {compareCalendarDates, resolveCalendarDate} from '../utils/calendar.ts';
 import {generateId, type FlatNoteRef} from '../utils/storage.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
 import {
@@ -34,6 +36,7 @@ interface TimelineWorkspaceProps {
   characters: CharacterProfile[];
   bookNotes?: FlatNoteRef[];
   maps?: StoryMap[];
+  calendars?: WorldCalendar[];
   highlightedEventId: string | null;
   onClearHighlightedEvent: () => void;
   onSelectTimeline: (id: string) => void;
@@ -75,6 +78,7 @@ export function TimelineWorkspace({
   characters,
   bookNotes = [],
   maps = [],
+  calendars = [],
   highlightedEventId,
   onClearHighlightedEvent,
   onSelectTimeline,
@@ -557,6 +561,7 @@ export function TimelineWorkspace({
         id: generateId('ev'),
         title: draft.title,
         dateLabel: draft.dateLabel,
+        ...(draft.calendarDate ? {calendarDate: draft.calendarDate} : {}),
         summary: draft.summary,
         notes: draft.notes,
         color: draft.color,
@@ -930,6 +935,33 @@ export function TimelineWorkspace({
               <Download className="h-3.5 w-3.5" />
               <span className="hidden xl:inline">PNG</span>
             </button>
+
+            {calendars.length > 0 &&
+              activeTimeline.events.filter((e) => e.calendarDate).length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateTimeline((tl) => {
+                      const next = [...tl.events];
+                      next.sort((a, b) => {
+                        if (a.calendarDate && b.calendarDate) {
+                          return compareCalendarDates(calendars, a.calendarDate, b.calendarDate);
+                        }
+                        if (a.calendarDate) return -1;
+                        if (b.calendarDate) return 1;
+                        return 0;
+                      });
+                      return {...tl, events: next};
+                    });
+                    onNotice('Sorted timeline chronologically by calendar dates.');
+                  }}
+                  title="Sort events chronologically by their linked custom calendar dates"
+                  className="glass-btn px-2.5 py-1.5 text-xs font-medium"
+                >
+                  <CalendarDays className="h-3.5 w-3.5" />
+                  <span className="hidden xl:inline">Sort by Date</span>
+                </button>
+              )}
 
             <button
               type="button"
@@ -1532,6 +1564,25 @@ export function TimelineWorkspace({
                             Undated
                           </span>
                         )}
+                        {ev.calendarDate && calendars.length > 0 && (() => {
+                          const resolved = resolveCalendarDate(calendars, ev.calendarDate);
+                          if (!resolved?.season) return null;
+                          return (
+                            <span
+                              className="mt-1 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9.5px] font-medium"
+                              style={{
+                                backgroundColor: `${resolved.season.color}20`,
+                                color: resolved.season.color,
+                              }}
+                            >
+                              <span
+                                className="h-1.5 w-1.5 rounded-full"
+                                style={{backgroundColor: resolved.season.color}}
+                              />
+                              {resolved.season.name}
+                            </span>
+                          );
+                        })()}
                       </div>
 
                       {/* Center milestone node directly on spine */}
@@ -1775,6 +1826,7 @@ export function TimelineWorkspace({
         characters={characters}
         bookNotes={bookNotes}
         maps={maps}
+        calendars={calendars}
         onSave={handleSaveEvent}
         onDelete={handleDeleteEvent}
         onCancel={() =>

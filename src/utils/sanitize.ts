@@ -1,4 +1,9 @@
 import type {
+  CalendarDateRef,
+  CalendarEra,
+  CalendarHoliday,
+  CalendarMonth,
+  CalendarSeason,
   ChapterStatus,
   CodexNode,
   CodexState,
@@ -11,6 +16,7 @@ import type {
   Project,
   ProjectStatus,
   StickyNoteColor,
+  WorldCalendar,
 } from '../types.ts';
 import {normalizeImageFrame} from './imageFrame.ts';
 
@@ -525,6 +531,186 @@ function sanitizeStringArrayRecord(raw: unknown): Record<string, string[]> {
   return out;
 }
 
+function validateCalendarDateRef(raw: unknown): CalendarDateRef | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.calendarId !== 'string' || !r.calendarId.trim()) return null;
+  if (typeof r.eraId !== 'string' || !r.eraId.trim()) return null;
+  const eraYear =
+    typeof r.eraYear === 'number' && Number.isFinite(r.eraYear) ? Math.round(r.eraYear) : 1;
+  const monthIndex =
+    typeof r.monthIndex === 'number' && Number.isFinite(r.monthIndex)
+      ? Math.max(1, Math.min(200, Math.round(r.monthIndex)))
+      : 1;
+  const day =
+    typeof r.day === 'number' && Number.isFinite(r.day)
+      ? Math.max(1, Math.min(500, Math.round(r.day)))
+      : 1;
+  const worldYear =
+    typeof r.worldYear === 'number' && Number.isFinite(r.worldYear) ? Math.round(r.worldYear) : 0;
+  return {
+    calendarId: r.calendarId.trim(),
+    eraId: r.eraId.trim(),
+    eraYear,
+    monthIndex,
+    day,
+    worldYear,
+  };
+}
+
+function validateCalendarEra(raw: unknown): CalendarEra | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const e = raw as Record<string, unknown>;
+  if (typeof e.id !== 'string' || !e.id.trim()) return null;
+  const name =
+    typeof e.name === 'string' && e.name.trim() ? e.name.trim().slice(0, 80) : 'Untitled Era';
+  const abbrev = typeof e.abbrev === 'string' ? e.abbrev.trim().slice(0, 16) : '';
+  const startYear =
+    typeof e.startYear === 'number' && Number.isFinite(e.startYear) ? Math.round(e.startYear) : 1;
+  const endYear =
+    typeof e.endYear === 'number' && Number.isFinite(e.endYear) ? Math.round(e.endYear) : undefined;
+  const displayMode =
+    e.displayMode === 'ascending' || e.displayMode === 'descending' || e.displayMode === 'world'
+      ? e.displayMode
+      : 'ascending';
+  const displayStartNumber =
+    typeof e.displayStartNumber === 'number' && Number.isFinite(e.displayStartNumber)
+      ? Math.round(e.displayStartNumber)
+      : undefined;
+  const seasons: CalendarSeason[] = Array.isArray(e.seasons)
+    ? e.seasons
+        .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+        .filter((s) => typeof s.id === 'string' && s.id.trim())
+        .slice(0, 24)
+        .map((s) => ({
+          id: (s.id as string).trim(),
+          name:
+            typeof s.name === 'string' && s.name.trim() ? s.name.trim().slice(0, 40) : 'Season',
+          color: sanitizeColor(s.color),
+          ...(typeof s.notes === 'string' && s.notes.trim()
+            ? {notes: s.notes.trim().slice(0, 240)}
+            : {}),
+        }))
+    : [];
+  const validSeasonIds = new Set(seasons.map((s) => s.id));
+  const months: CalendarMonth[] = Array.isArray(e.months)
+    ? e.months
+        .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+        .filter((m) => typeof m.id === 'string' && m.id.trim())
+        .slice(0, 60)
+        .map((m) => ({
+          id: (m.id as string).trim(),
+          name:
+            typeof m.name === 'string' && m.name.trim() ? m.name.trim().slice(0, 48) : 'Month',
+          ...(typeof m.shortName === 'string' && m.shortName.trim()
+            ? {shortName: m.shortName.trim().slice(0, 10)}
+            : {}),
+          days:
+            typeof m.days === 'number' && Number.isFinite(m.days)
+              ? Math.max(1, Math.min(200, Math.round(m.days)))
+              : 30,
+          ...(typeof m.seasonId === 'string' && validSeasonIds.has(m.seasonId)
+            ? {seasonId: m.seasonId}
+            : {}),
+        }))
+    : [];
+  const validMonthIds = new Set(months.map((m) => m.id));
+  const weekdays = Array.isArray(e.weekdays)
+    ? e.weekdays
+        .filter((w): w is string => typeof w === 'string')
+        .map((w) => w.trim().slice(0, 20))
+        .filter(Boolean)
+        .slice(0, 20)
+    : [];
+  let leapRule: CalendarEra['leapRule'] = undefined;
+  if (e.leapRule && typeof e.leapRule === 'object') {
+    const lr = e.leapRule as Record<string, unknown>;
+    if (typeof lr.monthId === 'string' && validMonthIds.has(lr.monthId)) {
+      leapRule = {
+        enabled: Boolean(lr.enabled),
+        everyYears:
+          typeof lr.everyYears === 'number' && Number.isFinite(lr.everyYears)
+            ? Math.max(1, Math.min(10000, Math.round(lr.everyYears)))
+            : 4,
+        monthId: lr.monthId,
+        extraDays:
+          typeof lr.extraDays === 'number' && Number.isFinite(lr.extraDays)
+            ? Math.max(1, Math.min(60, Math.round(lr.extraDays)))
+            : 1,
+      };
+    }
+  }
+  const holidays: CalendarHoliday[] = Array.isArray(e.holidays)
+    ? e.holidays
+        .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === 'object'))
+        .filter(
+          (h) =>
+            typeof h.id === 'string' &&
+            h.id.trim() &&
+            typeof h.monthId === 'string' &&
+            validMonthIds.has(h.monthId)
+        )
+        .slice(0, 100)
+        .map((h) => ({
+          id: (h.id as string).trim(),
+          name:
+            typeof h.name === 'string' && h.name.trim() ? h.name.trim().slice(0, 60) : 'Holiday',
+          monthId: h.monthId as string,
+          day:
+            typeof h.day === 'number' && Number.isFinite(h.day)
+              ? Math.max(1, Math.min(200, Math.round(h.day)))
+              : 1,
+          color: sanitizeColor(h.color),
+          ...(typeof h.description === 'string' && h.description.trim()
+            ? {description: h.description.trim().slice(0, 240)}
+            : {}),
+        }))
+    : [];
+  return {
+    id: e.id.trim(),
+    name,
+    abbrev,
+    startYear,
+    ...(endYear !== undefined ? {endYear} : {}),
+    displayMode,
+    ...(displayStartNumber !== undefined ? {displayStartNumber} : {}),
+    color: sanitizeColor(e.color),
+    ...(typeof e.description === 'string' && e.description.trim()
+      ? {description: e.description.trim().slice(0, 400)}
+      : {}),
+    months,
+    seasons,
+    weekdays,
+    ...(leapRule ? {leapRule} : {}),
+    ...(holidays.length > 0 ? {holidays} : {}),
+  };
+}
+
+function validateWorldCalendar(raw: unknown): WorldCalendar | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = raw as Record<string, unknown>;
+  if (typeof c.id !== 'string' || !c.id.trim()) return null;
+  const now = new Date().toISOString();
+  const eras = Array.isArray(c.eras)
+    ? c.eras.map(validateCalendarEra).filter((era): era is CalendarEra => era !== null)
+    : [];
+  if (eras.length === 0) return null;
+  const currentDate = validateCalendarDateRef(c.currentDate);
+  return {
+    id: c.id.trim(),
+    name:
+      typeof c.name === 'string' && c.name.trim() ? c.name.trim().slice(0, 100) : 'Custom Calendar',
+    ...(typeof c.description === 'string' && c.description.trim()
+      ? {description: c.description.trim().slice(0, 400)}
+      : {}),
+    eras,
+    ...(c.isDefault ? {isDefault: true} : {}),
+    ...(currentDate ? {currentDate} : {}),
+    createdAt: typeof c.createdAt === 'string' ? c.createdAt : now,
+    updatedAt: typeof c.updatedAt === 'string' ? c.updatedAt : now,
+  };
+}
+
 function validateCharacter(raw: unknown) {
   if (!raw || typeof raw !== 'object') return null;
   const c = raw as Record<string, unknown>;
@@ -549,6 +735,12 @@ function validateCharacter(raw: unknown) {
     age: str(c.age, 60),
     birthDate: str(c.birthDate, 80),
     deathDate: str(c.deathDate, 80),
+    ...(validateCalendarDateRef(c.birthCalendarDate)
+      ? {birthCalendarDate: validateCalendarDateRef(c.birthCalendarDate)!}
+      : {}),
+    ...(validateCalendarDateRef(c.deathCalendarDate)
+      ? {deathCalendarDate: validateCalendarDateRef(c.deathCalendarDate)!}
+      : {}),
     pronouns: str(c.pronouns, 60),
     species: str(c.species, 80),
     occupation: str(c.occupation, 120),
@@ -611,6 +803,9 @@ function validateTimelineEvent(raw: unknown) {
     id: ev.id,
     title: ev.title.trim().slice(0, 140) || 'Untitled Event',
     dateLabel: typeof ev.dateLabel === 'string' ? ev.dateLabel.trim().slice(0, 80) : '',
+    ...(validateCalendarDateRef(ev.calendarDate)
+      ? {calendarDate: validateCalendarDateRef(ev.calendarDate)!}
+      : {}),
     summary: typeof ev.summary === 'string' ? ev.summary.trim().slice(0, 500) : '',
     notes: typeof ev.notes === 'string' ? ev.notes.trim().slice(0, 6000) : '',
     periodId: typeof ev.periodId === 'string' ? ev.periodId : '',
@@ -848,6 +1043,9 @@ function validateStoryMap(raw: unknown) {
               : {}),
             year,
             ...(yearOffset !== undefined && yearOffset > 0 ? {yearOffset} : {}),
+            ...(validateCalendarDateRef(ev.calendarDate)
+              ? {calendarDate: validateCalendarDateRef(ev.calendarDate)!}
+              : {}),
             x: clampPct(ev.x),
             y: clampPct(ev.y),
             color: sanitizeColor(ev.color),
@@ -1013,6 +1211,9 @@ function validateStoryMap(raw: unknown) {
     ...(subYearFormat ? {subYearFormat} : {}),
     ...(subYearDivisions ? {subYearDivisions} : {}),
     ...(subYearLabels && subYearLabels.length > 0 ? {subYearLabels} : {}),
+    ...(typeof m.calendarId === 'string' && m.calendarId.trim()
+      ? {calendarId: m.calendarId.trim()}
+      : {}),
     ...(typeof m.scaleWidth === 'number' && Number.isFinite(m.scaleWidth) && m.scaleWidth > 0
       ? {scaleWidth: m.scaleWidth}
       : {}),
@@ -1148,6 +1349,11 @@ function validateProject(raw: unknown): Project | null {
         .map(validateTimeline)
         .filter((tl): tl is NonNullable<ReturnType<typeof validateTimeline>> => tl !== null)
     : [];
+  const calendars = Array.isArray(candidate.calendars)
+    ? candidate.calendars
+        .map(validateWorldCalendar)
+        .filter((cal): cal is WorldCalendar => cal !== null)
+    : undefined;
   const mindMaps = Array.isArray(candidate.mindMaps)
     ? candidate.mindMaps
         .map(validateMindMap)
@@ -1209,6 +1415,7 @@ function validateProject(raw: unknown): Project | null {
     characters,
     customMetadataCategories,
     timelines,
+    ...(calendars && calendars.length > 0 ? {calendars} : {}),
     mindMaps,
     maps,
     ...(Array.isArray(candidate.corkboards)

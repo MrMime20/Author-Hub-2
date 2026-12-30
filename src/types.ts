@@ -8,6 +8,7 @@ export type WorkspaceSection =
   | 'notes'
   | 'characters'
   | 'timelines'
+  | 'calendar'
   | 'mindmaps'
   | 'maps'
   | 'generators'
@@ -73,6 +74,10 @@ export interface CharacterProfile {
   age?: string;
   birthDate?: string;
   deathDate?: string;
+  /** Optional structured custom calendar link for birthday */
+  birthCalendarDate?: CalendarDateRef;
+  /** Optional structured custom calendar link for deathday */
+  deathCalendarDate?: CalendarDateRef;
   pronouns?: string;
   species?: string;
   occupation?: string;
@@ -116,6 +121,8 @@ export interface TimelineEvent {
   id: string;
   title: string;
   dateLabel?: string;
+  /** Optional structured custom calendar date linked to this event */
+  calendarDate?: CalendarDateRef;
   summary?: string;
   notes?: string;
   periodId: string;
@@ -278,6 +285,8 @@ export interface MapEvent {
   year: number;
   /** Optional intra-year offset [0..0.999] */
   yearOffset?: number;
+  /** Optional structured custom calendar date synced with year/yearOffset */
+  calendarDate?: CalendarDateRef;
   x: number; // percentage 0..100
   y: number; // percentage 0..100
   color: string;
@@ -351,6 +360,8 @@ export interface StoryMap {
   subYearDivisions?: number;
   /** Optional custom names for each part/month of the year */
   subYearLabels?: string[];
+  /** Optional linked custom WorldCalendar ID for eras, months, days, and seasons */
+  calendarId?: string;
   /** Optional physical width represented by the full map image (for travel ruler) */
   scaleWidth?: number;
   scaleUnit?: 'mi' | 'km';
@@ -516,6 +527,7 @@ export interface Project {
   characters?: CharacterProfile[];
   customMetadataCategories?: CustomMetadataCategory[];
   timelines?: Timeline[];
+  calendars?: WorldCalendar[];
   mindMaps?: MindMap[];
   maps?: StoryMap[];
   corkboards?: Corkboard[];
@@ -552,6 +564,88 @@ export interface ImageFrame {
   y: number;
   /** Zoom multiplier (>= 1) centered on the focal point */
   zoom: number;
+}
+
+/** A single month definition inside a calendar era/ruleset */
+export interface CalendarMonth {
+  id: string;
+  name: string;
+  shortName?: string;
+  days: number;
+  seasonId?: string;
+}
+
+/** A season definition inside a calendar era/ruleset */
+export interface CalendarSeason {
+  id: string;
+  name: string;
+  color: string;
+  notes?: string;
+}
+
+/** Optional leap-year rule for an era */
+export interface CalendarLeapRule {
+  enabled: boolean;
+  everyYears: number;
+  monthId: string;
+  extraDays: number;
+}
+
+/** Optional recurring holiday or notable festival on a calendar date */
+export interface CalendarHoliday {
+  id: string;
+  name: string;
+  monthId: string;
+  day: number;
+  color: string;
+  description?: string;
+}
+
+/**
+ * An era spans a continuous range of signed world years (e.g. -6000000..0 for 6000000 BC - 0 BC,
+ * or 1..2026 for 1 AD - 2026 AD). Each era can define its OWN months, day counts, seasons, weekdays,
+ * leap rule, holidays, and year-counting direction.
+ */
+export interface CalendarEra {
+  id: string;
+  name: string;
+  abbrev: string;
+  startYear: number;
+  endYear?: number;
+  displayMode: 'ascending' | 'descending' | 'world';
+  displayStartNumber?: number;
+  color: string;
+  description?: string;
+  months: CalendarMonth[];
+  seasons: CalendarSeason[];
+  weekdays: string[];
+  leapRule?: CalendarLeapRule;
+  holidays?: CalendarHoliday[];
+}
+
+/** Structured reference to a specific custom calendar date */
+export interface CalendarDateRef {
+  calendarId: string;
+  eraId: string;
+  eraYear: number;
+  /** 1-based month index inside era.months */
+  monthIndex: number;
+  /** 1-based day inside that month */
+  day: number;
+  /** Cached canonical signed world year for sorting, map scrubber sync, and age math */
+  worldYear: number;
+}
+
+/** A customizable world calendar system attached to a project */
+export interface WorldCalendar {
+  id: string;
+  name: string;
+  description?: string;
+  eras: CalendarEra[];
+  isDefault?: boolean;
+  currentDate?: CalendarDateRef;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface CodexState {

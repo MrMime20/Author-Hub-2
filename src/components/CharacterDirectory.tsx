@@ -26,7 +26,13 @@ import type {
   MindMap,
   StoryMap,
   Timeline,
+  WorldCalendar,
 } from '../types.ts';
+import {
+  calculateAgeBetweenDates,
+  findCalendarOrDefault,
+  formatCalendarDate,
+} from '../utils/calendar.ts';
 import {stripHtml, type FlatNoteRef} from '../utils/storage.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
 import {CharacterRelationshipWeb} from './CharacterRelationshipWeb.tsx';
@@ -39,6 +45,7 @@ interface CharacterDirectoryProps {
   characters: CharacterProfile[];
   customCategories: CustomMetadataCategory[];
   timelines: Timeline[];
+  calendars?: WorldCalendar[];
   notes?: FlatNoteRef[];
   maps?: StoryMap[];
   mindMaps?: MindMap[];
@@ -71,6 +78,7 @@ export function CharacterDirectory({
   characters,
   customCategories,
   timelines,
+  calendars = [],
   notes = [],
   maps = [],
   mindMaps = [],
@@ -318,18 +326,44 @@ export function CharacterDirectory({
 
   // --- Selected Character Profile View ---
   if (selectedCharacter) {
+    const birthCal = selectedCharacter.birthCalendarDate
+      ? findCalendarOrDefault(calendars, selectedCharacter.birthCalendarDate.calendarId)
+      : undefined;
+    const computedAge =
+      selectedCharacter.birthCalendarDate && calendars.length > 0
+        ? calculateAgeBetweenDates(
+            calendars,
+            selectedCharacter.birthCalendarDate,
+            selectedCharacter.deathCalendarDate ?? birthCal?.currentDate
+          )
+        : null;
     const metaFacts = [
       selectedCharacter.role,
-      selectedCharacter.age ? `Age ${selectedCharacter.age}` : '',
+      selectedCharacter.age
+        ? `Age ${selectedCharacter.age}`
+        : computedAge !== null
+          ? selectedCharacter.deathCalendarDate
+            ? `Lived ${computedAge} yrs`
+            : `Age ${computedAge} (calendar)`
+          : '',
       selectedCharacter.pronouns,
       selectedCharacter.species,
       selectedCharacter.alignment,
       selectedCharacter.status,
     ].filter(Boolean);
 
+    const birthDisplay = selectedCharacter.birthCalendarDate
+      ? formatCalendarDate(calendars, selectedCharacter.birthCalendarDate, {includeSeason: true}) ||
+        selectedCharacter.birthDate
+      : selectedCharacter.birthDate;
+    const deathDisplay = selectedCharacter.deathCalendarDate
+      ? formatCalendarDate(calendars, selectedCharacter.deathCalendarDate, {includeSeason: true}) ||
+        selectedCharacter.deathDate
+      : selectedCharacter.deathDate;
+
     const vitalFacts = [
-      {label: 'Birthdate', value: selectedCharacter.birthDate},
-      {label: 'Deathdate', value: selectedCharacter.deathDate},
+      {label: 'Birthdate', value: birthDisplay},
+      {label: 'Deathdate', value: deathDisplay},
       {label: 'Occupation', value: selectedCharacter.occupation},
       {label: 'Faction', value: selectedCharacter.faction},
       {label: 'Origin', value: selectedCharacter.origin},

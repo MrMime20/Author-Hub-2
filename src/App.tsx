@@ -16,6 +16,7 @@ import {
   FolderPlus,
   Footprints,
   Gauge,
+  CalendarDays,
   GitBranch,
   HelpCircle,
   History,
@@ -67,6 +68,7 @@ import {CharacterDirectory} from './components/CharacterDirectory.tsx';
 import {CharacterModal, type CharacterDraft} from './components/CharacterModal.tsx';
 import {CommentsPanel} from './components/CommentsPanel.tsx';
 import {CompileManuscriptModal} from './components/CompileManuscriptModal.tsx';
+import {CalendarWorkspace} from './components/CalendarWorkspace.tsx';
 import {ConfirmDialog} from './components/ConfirmDialog.tsx';
 import {
   CHAPTER_STATUS_OPTIONS,
@@ -125,6 +127,7 @@ import {
   formatDurationCompact,
 } from './components/WritingStatsWorkspace.tsx';
 import type {
+  CalendarDateRef,
   ChapterStatus,
   CharacterProfile,
   CodexNode,
@@ -146,6 +149,7 @@ import type {
   Timeline,
   TimelineEvent,
   WallpaperPreferences,
+  WorldCalendar,
   WorldEntry,
   WorkspaceSection,
   WritingSession,
@@ -214,6 +218,7 @@ const WPM_MIN_SAVE_ACTIVE_MS = 1000;
 const EMPTY_CHARACTERS: CharacterProfile[] = [];
 const EMPTY_CUSTOM_CATEGORIES: CustomMetadataCategory[] = [];
 const EMPTY_TIMELINES: Timeline[] = [];
+const EMPTY_CALENDARS: WorldCalendar[] = [];
 const EMPTY_MIND_MAPS: MindMap[] = [];
 const EMPTY_MAPS: StoryMap[] = [];
 const EMPTY_MARKOV_LISTS: MarkovList[] = [];
@@ -269,6 +274,7 @@ export default function App() {
   const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('notes');
   const [selectedCharacterId, setSelectedCharacterId] = useState<string | null>(null);
   const [activeTimelineId, setActiveTimelineId] = useState<string | null>(null);
+  const [activeCalendarId, setActiveCalendarId] = useState<string | null>(null);
   const [activeMindMapId, setActiveMindMapId] = useState<string | null>(null);
   const [activeMapId, setActiveMapId] = useState<string | null>(null);
   const [generatorTab, setGeneratorTab] = useState<GeneratorTab>('markov');
@@ -423,6 +429,7 @@ export default function App() {
   const activeCharacters = activeProject?.characters ?? EMPTY_CHARACTERS;
   const activeCustomCategories = activeProject?.customMetadataCategories ?? EMPTY_CUSTOM_CATEGORIES;
   const activeTimelines = activeProject?.timelines ?? EMPTY_TIMELINES;
+  const activeCalendars = activeProject?.calendars ?? EMPTY_CALENDARS;
   const activeMindMaps = activeProject?.mindMaps ?? EMPTY_MIND_MAPS;
   const activeMaps = activeProject?.maps ?? EMPTY_MAPS;
   const activeMarkovLists = activeProject?.markovLists ?? EMPTY_MARKOV_LISTS;
@@ -2060,9 +2067,66 @@ export default function App() {
     });
   };
 
+  const handleChangeCalendars = (next: WorldCalendar[]) => {
+    const now = new Date().toISOString();
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      calendars: next,
+    }));
+  };
+
+  const handleLogTimelineEventFromCalendar = (payload: {
+    timelineId?: string;
+    title: string;
+    summary: string;
+    color: string;
+    calendarDate: CalendarDateRef;
+    dateLabel: string;
+  }) => {
+    const now = new Date().toISOString();
+    const targetTimeline =
+      (payload.timelineId ? activeTimelines.find((t) => t.id === payload.timelineId) : undefined) ??
+      activeTimeline ??
+      activeTimelines[0] ??
+      createDefaultTimeline('Main Story');
+    const newEvent: TimelineEvent = {
+      id: generateId('ev'),
+      title: payload.title,
+      dateLabel: payload.dateLabel,
+      calendarDate: payload.calendarDate,
+      summary: payload.summary,
+      notes: '',
+      color: payload.color,
+      characterIds: [],
+      periodId: targetTimeline.periods[0]?.id ?? 'default',
+      labels: [],
+      connectedEventIds: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    updateActiveProject((proj) => {
+      const existing = proj.timelines ?? [];
+      const nextTimelines =
+        existing.length === 0
+          ? [{...targetTimeline, events: [newEvent], updatedAt: now}]
+          : existing.map((tl) =>
+              tl.id === targetTimeline.id
+                ? {...tl, events: [...tl.events, newEvent], updatedAt: now}
+                : tl
+            );
+      return {...proj, updatedAt: now, timelines: nextTimelines};
+    });
+    setNotice({
+      text: `Logged "${payload.title}" on ${payload.dateLabel} in "${targetTimeline.name}".`,
+      tone: 'info',
+    });
+  };
+
   const handleAddEventFromMap = (draft: {
     title: string;
     dateLabel?: string;
+    calendarDate?: CalendarDateRef;
     summary?: string;
     color: string;
     characterIds: string[];
@@ -2075,6 +2139,7 @@ export default function App() {
       id: generateId('ev'),
       title: draft.title,
       dateLabel: draft.dateLabel ?? '',
+      ...(draft.calendarDate ? {calendarDate: draft.calendarDate} : {}),
       summary: draft.summary ?? '',
       notes: '',
       color: draft.color,
@@ -3859,6 +3924,7 @@ export default function App() {
                         {id: 'notes', label: 'Notes', Icon: BookOpen},
                         {id: 'characters', label: 'Characters', Icon: Users},
                         {id: 'timelines', label: 'Timelines', Icon: GitBranch},
+                        {id: 'calendar', label: 'Calendar', Icon: CalendarDays},
                         {id: 'mindmaps', label: 'Mind Map', Icon: Share2},
                         {id: 'maps', label: 'Maps', Icon: MapIcon},
                         {id: 'generators', label: 'Generators', Icon: Dices},
@@ -3908,7 +3974,9 @@ export default function App() {
                               ? 'Search characters...'
                               : workspaceSection === 'timelines'
                                 ? 'Search timelines...'
-                                : workspaceSection === 'mindmaps'
+                                : workspaceSection === 'calendar'
+                                  ? 'Search calendars...'
+                                  : workspaceSection === 'mindmaps'
                                   ? 'Search mind maps...'
                                   : workspaceSection === 'maps'
                                     ? 'Search maps...'
@@ -4103,6 +4171,61 @@ export default function App() {
                               </li>
                             );
                           })}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+                ) : workspaceSection === 'calendar' ? (
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-2.5 py-3">
+                    <div className="mb-1.5 flex items-center justify-between px-2">
+                      <span className="text-xs font-medium text-zinc-600 dark:text-zinc-300/80">
+                        Calendars
+                        <span className="ml-1.5 tabular-nums text-zinc-500 dark:text-zinc-400">
+                          · {activeCalendars.length}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="min-h-0 flex-1 overflow-y-auto px-0.5">
+                      {activeCalendars.length === 0 ? (
+                        <div className="px-3 py-8 text-center text-xs leading-relaxed text-zinc-600/85 dark:text-zinc-300/75">
+                          Pick a template in the main panel to create your first custom calendar.
+                        </div>
+                      ) : (
+                        <ul className="space-y-0.5">
+                          {activeCalendars
+                            .filter((c) =>
+                              searchQuery.trim()
+                                ? c.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
+                                : true
+                            )
+                            .map((cal) => {
+                              const active =
+                                (activeCalendarId ??
+                                  activeCalendars.find((x) => x.isDefault)?.id ??
+                                  activeCalendars[0]?.id) === cal.id;
+                              return (
+                                <li key={cal.id}>
+                                  <button
+                                    type="button"
+                                    data-active={active ? 'true' : 'false'}
+                                    onClick={() => setActiveCalendarId(cal.id)}
+                                    className={`tree-row flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left text-[13px] ${
+                                      active
+                                        ? 'font-medium text-[#0058B8] dark:text-white'
+                                        : 'text-zinc-800/90 dark:text-zinc-200/90'
+                                    }`}
+                                  >
+                                    <span className="flex min-w-0 items-center gap-2">
+                                      <CalendarDays className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                                      <span className="truncate">{cal.name}</span>
+                                    </span>
+                                    <span className="shrink-0 text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                                      {cal.eras.length}e
+                                    </span>
+                                  </button>
+                                </li>
+                              );
+                            })}
                         </ul>
                       )}
                     </div>
@@ -4761,6 +4884,18 @@ export default function App() {
                       style={{fontFamily: 'var(--font-display)'}}
                     >
                       {activeTimeline ? activeTimeline.name : 'Timelines'}
+                    </h2>
+                    <span className="ml-3 hidden whitespace-nowrap text-xs text-zinc-600/90 sm:inline dark:text-zinc-300/80">
+                      {saveLabel}
+                    </span>
+                  </>
+                ) : workspaceSection === 'calendar' ? (
+                  <>
+                    <h2
+                      className="min-w-0 flex-1 truncate text-xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50"
+                      style={{fontFamily: 'var(--font-display)'}}
+                    >
+                      {(activeCalendars.find((c) => c.id === activeCalendarId) ?? activeCalendars.find((c) => c.isDefault) ?? activeCalendars[0])?.name ?? 'Calendars'}
                     </h2>
                     <span className="ml-3 hidden whitespace-nowrap text-xs text-zinc-600/90 sm:inline dark:text-zinc-300/80">
                       {saveLabel}
@@ -5500,6 +5635,7 @@ export default function App() {
                     characters={activeCharacters}
                     customCategories={activeCustomCategories}
                     timelines={activeTimelines}
+                    calendars={activeCalendars}
                     notes={allBookNotes}
                     maps={activeMaps}
                     mindMaps={activeMindMaps}
@@ -5534,6 +5670,7 @@ export default function App() {
                     characters={activeCharacters}
                     bookNotes={allBookNotes}
                     maps={activeMaps}
+                    calendars={activeCalendars}
                     highlightedEventId={highlightedEventId}
                     onClearHighlightedEvent={() => setHighlightedEventId(null)}
                     onSelectTimeline={setActiveTimelineId}
@@ -5549,6 +5686,26 @@ export default function App() {
                       closeSidebarOnMobile();
                     }}
                     onOpenMapEvent={handleOpenMapEvent}
+                    onNotice={(text, tone = 'info') => setNotice({text, tone})}
+                  />
+                ) : workspaceSection === 'calendar' ? (
+                  <CalendarWorkspace
+                    projectTitle={activeProject.title}
+                    calendars={activeCalendars}
+                    activeCalendarId={activeCalendarId}
+                    timelines={activeTimelines}
+                    maps={activeMaps}
+                    characters={activeCharacters}
+                    onSelectCalendar={(id) => setActiveCalendarId(id || null)}
+                    onChangeCalendars={handleChangeCalendars}
+                    onLogTimelineEvent={handleLogTimelineEventFromCalendar}
+                    onOpenTimelineEvent={handleOpenTimelineEvent}
+                    onOpenMap={(mapId) => {
+                      setActiveMapId(mapId);
+                      setWorkspaceSection('maps');
+                      closeSidebarOnMobile();
+                    }}
+                    onOpenCharacter={handleOpenCharacterFromTimeline}
                     onNotice={(text, tone = 'info') => setNotice({text, tone})}
                   />
                 ) : workspaceSection === 'mindmaps' ? (
@@ -5575,6 +5732,7 @@ export default function App() {
                     timelines={activeTimelines}
                     worldEntries={activeWorldEntries}
                     notes={allBookNotes}
+                    calendars={activeCalendars}
                     onSelectMap={setActiveMapId}
                     onChangeMaps={handleChangeMaps}
                     onDeleteMap={handleRequestDeleteMap}
@@ -5666,6 +5824,7 @@ export default function App() {
         initialCharacter={characterModal.target}
         allCharacters={activeCharacters}
         customCategories={activeCustomCategories}
+        calendars={activeCalendars}
         onChangeCustomCategories={handleChangeCustomCategories}
         onSave={handleSaveCharacterModal}
         onCancel={() => setCharacterModal({open: false, mode: 'create', target: null})}

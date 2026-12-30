@@ -1,13 +1,15 @@
 import {useEffect, useRef, useState} from 'react';
 import {Check, FileText, MapPin, Trash2, Users, X} from 'lucide-react';
-import type {CharacterProfile, StoryMap, TimelineEvent} from '../types.ts';
+import type {CalendarDateRef, CharacterProfile, StoryMap, TimelineEvent, WorldCalendar} from '../types.ts';
 import type {FlatNoteRef} from '../utils/storage.ts';
 import {ACCENT_SWATCHES} from '../utils/coverPresets.ts';
+import {CalendarDatePicker} from './CalendarDatePicker.tsx';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
 
 export interface SimpleEventDraft {
   title: string;
   dateLabel: string;
+  calendarDate?: CalendarDateRef;
   summary: string;
   notes: string;
   color: string;
@@ -24,6 +26,7 @@ interface TimelineEventModalProps {
   characters: CharacterProfile[];
   bookNotes?: FlatNoteRef[];
   maps?: StoryMap[];
+  calendars?: WorldCalendar[];
   onSave: (draft: SimpleEventDraft) => void;
   onDelete?: (eventId: string) => void;
   onCancel: () => void;
@@ -37,6 +40,7 @@ export function TimelineEventModal({
   characters,
   bookNotes = [],
   maps = [],
+  calendars = [],
   onSave,
   onDelete,
   onCancel,
@@ -44,6 +48,7 @@ export function TimelineEventModal({
 }: TimelineEventModalProps) {
   const [title, setTitle] = useState('');
   const [dateLabel, setDateLabel] = useState('');
+  const [calendarDate, setCalendarDate] = useState<CalendarDateRef | undefined>(undefined);
   const [summary, setSummary] = useState('');
   const [notes, setNotes] = useState('');
   const [color, setColor] = useState(ACCENT_SWATCHES[0]);
@@ -61,6 +66,7 @@ export function TimelineEventModal({
     if (mode === 'edit' && initialEvent) {
       setTitle(initialEvent.title);
       setDateLabel(initialEvent.dateLabel ?? '');
+      setCalendarDate(initialEvent.calendarDate);
       setSummary(initialEvent.summary ?? '');
       setNotes(initialEvent.notes ?? '');
       setColor(initialEvent.color);
@@ -71,6 +77,7 @@ export function TimelineEventModal({
     } else {
       setTitle('');
       setDateLabel('');
+      setCalendarDate(undefined);
       setSummary('');
       setNotes('');
       setColor(ACCENT_SWATCHES[0]);
@@ -111,6 +118,7 @@ export function TimelineEventModal({
     onSave({
       title: trimmed,
       dateLabel: dateLabel.trim(),
+      calendarDate,
       summary: summary.trim(),
       notes: notes.trim(),
       color,
@@ -223,6 +231,19 @@ export function TimelineEventModal({
               </div>
             </div>
           </div>
+
+          {calendars.length > 0 && (
+            <CalendarDatePicker
+              calendars={calendars}
+              value={calendarDate}
+              onChange={(nextRef, formatted) => {
+                setCalendarDate(nextRef);
+                if (formatted) setDateLabel(formatted);
+              }}
+              label="Link to custom calendar date"
+              defaultOpen={Boolean(calendarDate)}
+            />
+          )}
 
           <div>
             <label htmlFor="ev-summary" className={labelCls}>

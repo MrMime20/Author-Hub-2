@@ -75,6 +75,7 @@ import {
 import {CustomMetadataModal} from './components/CustomMetadataModal.tsx';
 import {Dashboard} from './components/Dashboard.tsx';
 import {DiagnosticsModal} from './components/DiagnosticsModal.tsx';
+import {DriveSyncConflictModal} from './components/DriveSyncConflictModal.tsx';
 import {FileTree} from './components/FileTree.tsx';
 import {GeneratorsWorkspace, type GeneratorTab} from './components/GeneratorsWorkspace.tsx';
 import {InlineLookupPanel} from './components/InlineLookupPanel.tsx';
@@ -159,6 +160,7 @@ import {
   pushStateToDrive,
   recordDriveSyncTime,
   trySilentDriveReconnect,
+  type DriveBackupPayload,
 } from './utils/driveSync.ts';
 import {
   getLatestProjectTimestamp,
@@ -338,6 +340,16 @@ export default function App() {
   const [saveLabel, setSaveLabel] = useState('Saved locally');
   const [editorSizeMode, setEditorSizeMode] = useState<EditorSizeMode>(() => loadEditorSizeMode());
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+  const [driveConflict, setDriveConflict] = useState<{
+    localState: CodexState;
+    localDictionaries: unknown[];
+    remoteBackup: DriveBackupPayload;
+    localMs: number;
+    remoteMs: number;
+    remoteModifiedMs: number;
+    remoteIsNewer: boolean;
+    announceUpToDate?: boolean;
+  } | null>(null);
   const [notice, setNotice] = useState<{text: string; tone: 'info' | 'error'} | null>(null);
   const [projectModal, setProjectModal] = useState<ProjectModalState>({
     open: false,
@@ -838,68 +850,55 @@ export default function App() {
       (remoteModifiedMs > 0 && lastSyncMs > 0 && remoteModifiedMs > lastSyncMs + 5000 && localMs <= lastSyncMs + 5000);
     const localIsNewer = localMs > remoteMs + 2000 && !remoteIsNewer;
 
-    const formatWhen = (ms: number) =>
-      ms > 0
-        ? new Date(ms).toLocaleString([], {
-            month: 'short',
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit',
-          })
-        : 'Unknown time';
+    const localDicts = loadDictionaryStore().dictionaries;
+    const localIds = new Set(localSnapshot.projects.map((p) => p.id));
+    const remoteIds = new Set(remoteBackup.state.projects.map((p) => p.id));
+    const localOnlyBook = [...localIds].some((id) => !remoteIds.has(id));
+    const remoteOnlyBook = [...remoteIds].some((id) => !localIds.has(id));
+    const bothDiverged =
+      (localOnlyBook && remoteOnlyBook) ||
+      (remoteModifiedMs > 0 && lastSyncMs > 0 && remoteModifiedMs > lastSyncMs + 5000 && localMs > lastSyncMs + 5000);
 
-    const applyRemote = () => {
-      skipNextDrivePushRef.current = true;
-      driveReadyRef.current = true;
-      recordDriveSyncTime();
-      setState(remoteBackup.state);
-      if (remoteBackup.worldDictionaries) {
-        replaceDictionaryStoreFromBackup(remoteBackup.worldDictionaries);
-      }
-      const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-      setDriveStatus(`Synced from Drive (${time})`);
-      setSaveLabel('Saved to Drive');
-      setPendingConfirm(null);
-      setNotice({text: 'Loaded latest library from Google Drive.', tone: 'info'});
-    };
-
-    const pushLocal = async () => {
-      setPendingConfirm(null);
-      driveReadyRef.current = true;
-      try {
-        await pushStateToDrive(latestStateRef.current, loadDictionaryStore().dictionaries);
-        const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-        setDriveStatus(`Synced to Drive (${time})`);
-        setSaveLabel('Saved to Drive');
-        if (opts?.announceUpToDate) {
-          setNotice({text: 'Synced library to Google Drive.', tone: 'info'});
-        }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Drive sync failed.';
-        setDriveStatus('Drive sync error');
-        setNotice({text: message, tone: 'error'});
-      }
-    };
-
-    if (remoteIsNewer || opts?.alwaysPromptIfRemoteExists) {
-      setDriveStatus('Newer save found in Drive');
-      setPendingConfirm({
-        title: remoteIsNewer ? 'Newer save found in Google Drive' : 'Sync from Google Drive?',
-        description: `Drive save (${remoteBackup.state.projects.length} books · ${formatWhen(
-          Math.max(remoteMs, remoteModifiedMs)
-        )}) vs. this device (${localSnapshot.projects.length} books · ${formatWhen(localMs)}). Load Drive's version so you don't overwrite newer edits from another device.`,
-        confirmLabel: 'Load from Drive',
-        cancelLabel: 'Keep local & overwrite',
-        onConfirm: applyRemote,
-        onCancel: () => {
-          void pushLocal();
-        },
+    if (remoteIsNewer || bothDiverged || opts?.alwaysPromptIfRemoteExists) {
+      setDriveStatus(
+        bothDiverged
+          ? 'Sync conflict · Review changes'
+          : remoteIsNewer
+            ? 'Newer save found in Drive'
+            : 'Review Drive save'
+      );
+      setDriveConflict({
+        localState: localSnapshot,
+        localDictionaries: localDicts,
+        remoteBackup,
+        localMs,
+        remoteMs,
+        remoteModifiedMs,
+        remoteIsNewer,
+        announceUpToDate: opts?.announceUpToDate,
       });
       return;
     }
 
     if (localIsNewer) {
-      await pushLocal();
+      driveReadyRef.current = true;
+      try {
+        await pushStateToDrive(latestStateRef.current, localDicts);
+        recordDriveSyncTime();
+        const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+        setDriveStatus(`Synced to Drive (${time})`);
+        setSaveLabel('Saved to Drive');
+        if (opts?.announceUpToDate) {
+          setNotice({text: 'Uploaded newer local changes to Google Drive.', tone: 'info'});
+        }
+      } catch (err) {
+        driveReadyRef.current = false;
+        setDriveStatus('Drive sync failed');
+        setNotice({
+          text: err instanceof Error ? err.message : 'Failed to upload local changes to Google Drive.',
+          tone: 'error',
+        });
+      }
       return;
     }
 
@@ -5575,11 +5574,13 @@ export default function App() {
                     characters={activeCharacters}
                     timelines={activeTimelines}
                     worldEntries={activeWorldEntries}
+                    notes={allBookNotes}
                     onSelectMap={setActiveMapId}
                     onChangeMaps={handleChangeMaps}
                     onDeleteMap={handleRequestDeleteMap}
                     onOpenCharacter={handleOpenCharacterFromTimeline}
                     onOpenWorldEntry={handleOpenWorldEntry}
+                    onOpenNote={handleSelectFile}
                     onOpenTimelineEvent={handleOpenTimelineEvent}
                     focusedEventId={focusedMapEventId}
                     onClearFocusedEvent={() => setFocusedMapEventId(null)}
@@ -5700,6 +5701,65 @@ export default function App() {
         onClose={() => setWallpaperModalOpen(false)}
         onError={(text) => setNotice({text, tone: 'error'})}
       />
+
+      {/* Live Google Drive Sync Conflict Preview Modal */}
+      {driveConflict && (
+        <DriveSyncConflictModal
+          open={Boolean(driveConflict)}
+          localState={driveConflict.localState}
+          localDictionaries={driveConflict.localDictionaries}
+          remoteState={driveConflict.remoteBackup.state}
+          remoteDictionaries={driveConflict.remoteBackup.worldDictionaries}
+          localMs={driveConflict.localMs}
+          remoteMs={driveConflict.remoteMs}
+          remoteModifiedMs={driveConflict.remoteModifiedMs}
+          remoteIsNewer={driveConflict.remoteIsNewer}
+          onExportLocalBackup={handleExportBackup}
+          onDecideLater={() => {
+            driveReadyRef.current = false;
+            setDriveConflict(null);
+            setDriveStatus('Sync paused · Resolve conflict to resume');
+            setNotice({
+              text: 'Auto-sync paused so neither copy is overwritten.',
+              tone: 'info',
+            });
+          }}
+          onLoadRemote={() => {
+            const backup = driveConflict.remoteBackup;
+            skipNextDrivePushRef.current = true;
+            driveReadyRef.current = true;
+            recordDriveSyncTime();
+            setState(backup.state);
+            if (backup.worldDictionaries) {
+              replaceDictionaryStoreFromBackup(backup.worldDictionaries);
+            }
+            const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+            setDriveStatus(`Synced from Drive (${time})`);
+            setSaveLabel('Saved to Drive');
+            setDriveConflict(null);
+            setNotice({text: 'Loaded latest library from Google Drive.', tone: 'info'});
+          }}
+          onOverwriteRemote={() => {
+            const announce = driveConflict.announceUpToDate;
+            setDriveConflict(null);
+            driveReadyRef.current = true;
+            void pushStateToDrive(latestStateRef.current, loadDictionaryStore().dictionaries)
+              .then(() => {
+                const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+                setDriveStatus(`Synced to Drive (${time})`);
+                setSaveLabel('Saved to Drive');
+                if (announce) {
+                  setNotice({text: 'Synced this device to Google Drive.', tone: 'info'});
+                }
+              })
+              .catch((err) => {
+                const message = err instanceof Error ? err.message : 'Drive sync failed.';
+                setDriveStatus('Drive sync error');
+                setNotice({text: message, tone: 'error'});
+              });
+          }}
+        />
+      )}
 
       {/* Link Text to Lore Modal (Notes, Characters, World DB, Maps/Pins, Timelines/Events, Mind Maps) */}
       {activeFile && (

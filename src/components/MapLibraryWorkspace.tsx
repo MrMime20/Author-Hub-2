@@ -49,9 +49,14 @@ import type {
 import {MAP_PRESETS, type MapPreset} from '../utils/imagePresets.ts';
 import {getImageFrameStyle} from '../utils/imageFrame.ts';
 import {parseYearFromDateLabel} from '../utils/mapTimelineSync.ts';
-import {generateId} from '../utils/storage.ts';
+import {generateId, type FlatNoteRef} from '../utils/storage.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
 import {ImageCropModal, readFileAsRawDataUrl} from './ImageCropModal.tsx';
+import {
+  findChaptersForMapPin,
+  FloatingMapPinPreviewCard,
+  InlineLorePreviewCard,
+} from './MapPinInlinePreview.tsx';
 import {getPinIconComponent, MapSymbolPicker} from './MapSymbolPicker.tsx';
 
 interface MapLibraryWorkspaceProps {
@@ -60,11 +65,13 @@ interface MapLibraryWorkspaceProps {
   characters: CharacterProfile[];
   timelines?: Timeline[];
   worldEntries?: WorldEntry[];
+  notes?: FlatNoteRef[];
   onSelectMap: (id: string | null) => void;
   onChangeMaps: (next: StoryMap[]) => void;
   onDeleteMap: (map: StoryMap) => void;
   onOpenCharacter: (characterId: string) => void;
   onOpenWorldEntry?: (entryId: string) => void;
+  onOpenNote?: (noteId: string) => void;
   onOpenTimelineEvent?: (timelineId: string, eventId: string) => void;
   focusedEventId?: string | null;
   onClearFocusedEvent?: () => void;
@@ -1006,11 +1013,13 @@ export function MapLibraryWorkspace({
   characters,
   timelines = [],
   worldEntries = [],
+  notes = [],
   onSelectMap,
   onChangeMaps,
   onDeleteMap,
   onOpenCharacter,
   onOpenWorldEntry,
+  onOpenNote,
   onOpenTimelineEvent,
   focusedEventId,
   onClearFocusedEvent,
@@ -1020,6 +1029,7 @@ export function MapLibraryWorkspace({
   const [tool, setTool] = useState<MapTool>('select');
   const [selectedLocId, setSelectedLocId] = useState<string | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+  const [hoveredPin, setHoveredPin] = useState<{kind: 'location' | 'event'; id: string} | null>(null);
   const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
   const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
   const [selectedWaypointIdx, setSelectedWaypointIdx] = useState<number | null>(null);
@@ -3531,6 +3541,12 @@ export function MapLibraryWorkspace({
                   setSelectedPathId(null);
                   setSelectedWaypointIdx(null);
                 }}
+                onMouseEnter={() => setHoveredPin({kind: 'location', id: loc.id})}
+                onMouseLeave={() =>
+                  setHoveredPin((prev) =>
+                    prev?.kind === 'location' && prev.id === loc.id ? null : prev
+                  )
+                }
                 onClick={(e) => {
                   if (!canSelect) return;
                   e.stopPropagation();
@@ -3667,6 +3683,12 @@ export function MapLibraryWorkspace({
                     setSelectedPathId(null);
                     setSelectedWaypointIdx(null);
                   }}
+                  onMouseEnter={() => setHoveredPin({kind: 'event', id: ev.id})}
+                  onMouseLeave={() =>
+                    setHoveredPin((prev) =>
+                      prev?.kind === 'event' && prev.id === ev.id ? null : prev
+                    )
+                  }
                   onClick={(e) => {
                     if (!canSelect) return;
                     e.stopPropagation();
@@ -4166,6 +4188,57 @@ export function MapLibraryWorkspace({
           </div>
         )}
 
+        {/* Live Floating Inline Lore & Chapter Preview on Hover */}
+        {(() => {
+          if (!hoveredPin || !activeMap) return null;
+          if (hoveredPin.kind === 'location') {
+            const loc = activeMap.locations.find((l) => l.id === hoveredPin.id);
+            if (!loc || selectedLocId === loc.id) return null;
+            const linkedEntry = loc.linkedWorldEntryId
+              ? worldEntries.find((w) => w.id === loc.linkedWorldEntryId)
+              : undefined;
+            const chapters = findChaptersForMapPin(loc.name, loc.linkedNoteIds, linkedEntry, notes);
+            if (!linkedEntry && chapters.length === 0 && !loc.notes?.trim()) return null;
+            return (
+              <div
+                data-map-interactive
+                className="pointer-events-none absolute left-3 top-3 z-40"
+              >
+                <FloatingMapPinPreviewCard
+                  title={loc.name}
+                  subtitle={loc.kind || 'Location'}
+                  color={loc.color}
+                  notes={loc.notes}
+                  linkedEntry={linkedEntry}
+                  chapters={chapters}
+                />
+              </div>
+            );
+          }
+          const ev = (activeMap.events ?? []).find((item) => item.id === hoveredPin.id);
+          if (!ev || selectedEventId === ev.id) return null;
+          const linkedEntry = ev.linkedWorldEntryId
+            ? worldEntries.find((w) => w.id === ev.linkedWorldEntryId)
+            : undefined;
+          const chapters = findChaptersForMapPin(ev.title, ev.linkedNoteIds, linkedEntry, notes);
+          if (!linkedEntry && chapters.length === 0 && !ev.notes?.trim()) return null;
+          return (
+            <div
+              data-map-interactive
+              className="pointer-events-none absolute left-3 top-3 z-40"
+            >
+              <FloatingMapPinPreviewCard
+                title={ev.title}
+                subtitle={ev.kind || `Year ${ev.year}`}
+                color={ev.color}
+                notes={ev.notes}
+                linkedEntry={linkedEntry}
+                chapters={chapters}
+              />
+            </div>
+          );
+        })()}
+
         {/* Selected Location Inspector */}
         {selectedLoc && (
           <div
@@ -4306,8 +4379,130 @@ export function MapLibraryWorkspace({
                       </button>
                     )}
                   </div>
+                  {(() => {
+                    const entry = selectedLoc.linkedWorldEntryId
+                      ? worldEntries.find((w) => w.id === selectedLoc.linkedWorldEntryId)
+                      : undefined;
+                    if (!entry) return null;
+                    return (
+                      <div className="pt-1">
+                        <InlineLorePreviewCard entry={entry} onOpen={onOpenWorldEntry} />
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
+              {/* Linked & Auto-Detected Chapters */}
+              {notes.length > 0 && (() => {
+                const linkedEntry = selectedLoc.linkedWorldEntryId
+                  ? worldEntries.find((w) => w.id === selectedLoc.linkedWorldEntryId)
+                  : undefined;
+                const chapterMatches = findChaptersForMapPin(
+                  selectedLoc.name,
+                  selectedLoc.linkedNoteIds,
+                  linkedEntry,
+                  notes
+                );
+                const manualIds = new Set(selectedLoc.linkedNoteIds ?? []);
+                return (
+                  <div className="space-y-1.5 border-t border-zinc-900/10 pt-2 dark:border-white/10">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">
+                        Linked & Mentioned Chapters
+                      </label>
+                      {chapterMatches.length > 0 && (
+                        <span className="text-[10px] tabular-nums text-zinc-400">
+                          {chapterMatches.length}
+                        </span>
+                      )}
+                    </div>
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        const nid = e.target.value;
+                        if (!nid || manualIds.has(nid)) return;
+                        updateMap((m) => ({
+                          ...m,
+                          locations: m.locations.map((l) =>
+                            l.id === selectedLoc.id
+                              ? {...l, linkedNoteIds: [...(l.linkedNoteIds ?? []), nid]}
+                              : l
+                          ),
+                        }));
+                      }}
+                      className="glass-input w-full px-2 py-1 text-[11px] outline-none"
+                    >
+                      <option value="">+ Link a chapter…</option>
+                      {notes
+                        .filter((n) => !manualIds.has(n.node.id))
+                        .map((n) => (
+                          <option key={n.node.id} value={n.node.id}>
+                            {n.node.name}
+                          </option>
+                        ))}
+                    </select>
+                    {chapterMatches.length > 0 && (
+                      <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">
+                        {chapterMatches.map((m) => (
+                          <div
+                            key={m.note.node.id}
+                            className="rounded-xl border border-zinc-900/8 bg-zinc-900/[0.025] p-2 dark:border-white/10 dark:bg-white/[0.04]"
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => onOpenNote?.(m.note.node.id)}
+                                disabled={!onOpenNote}
+                                className="min-w-0 flex-1 truncate text-left text-[11px] font-semibold text-[#0058B8] hover:underline disabled:text-zinc-800 dark:text-[#5AC8FA]"
+                              >
+                                {m.note.node.name}
+                              </button>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <span className="text-[9.5px] tabular-nums text-zinc-500">
+                                  {m.isManual
+                                    ? m.mentions > 0
+                                      ? `Linked · ${m.mentions}×`
+                                      : 'Linked'
+                                    : `${m.mentions}×`}
+                                </span>
+                                {m.isManual && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateMap((mp) => ({
+                                        ...mp,
+                                        locations: mp.locations.map((l) =>
+                                          l.id === selectedLoc.id
+                                            ? {
+                                                ...l,
+                                                linkedNoteIds: (l.linkedNoteIds ?? []).filter(
+                                                  (id) => id !== m.note.node.id
+                                                ),
+                                              }
+                                            : l
+                                        ),
+                                      }))
+                                    }
+                                    aria-label="Unlink chapter"
+                                    className="rounded p-0.5 text-zinc-400 hover:bg-zinc-900/10 hover:text-zinc-700 dark:hover:bg-white/10 dark:hover:text-zinc-200"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            {m.snippet && (
+                              <p className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-zinc-500 dark:text-zinc-400">
+                                {m.snippet}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               {/* Nested Sub-Map Link (City Map / Building / Floor Plan) */}
               {maps.length > 1 && (
                 <div className="space-y-1">
@@ -4575,39 +4770,158 @@ export function MapLibraryWorkspace({
                 className="glass-input w-full resize-none px-2.5 py-1.5 text-xs outline-none"
               />
               {worldEntries.length > 0 && (
-                <div className="flex items-center gap-1.5">
-                  <select
-                    value={selectedEvent.linkedWorldEntryId ?? ''}
-                    onChange={(e) => {
-                      const val = e.target.value || undefined;
-                      updateMap((m) => ({
-                        ...m,
-                        events: (m.events ?? []).map((ev) =>
-                          ev.id === selectedEvent.id ? {...ev, linkedWorldEntryId: val} : ev
-                        ),
-                      }));
-                    }}
-                    className="glass-input min-w-0 flex-1 px-2 py-1 text-[11px] outline-none"
-                  >
-                    <option value="">No World DB link</option>
-                    {worldEntries.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name} ({w.kind})
-                      </option>
-                    ))}
-                  </select>
-                  {selectedEvent.linkedWorldEntryId && onOpenWorldEntry && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenWorldEntry(selectedEvent.linkedWorldEntryId!)}
-                      title="Open in World DB"
-                      className="glass-icon-btn h-7 w-7 shrink-0"
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={selectedEvent.linkedWorldEntryId ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value || undefined;
+                        updateMap((m) => ({
+                          ...m,
+                          events: (m.events ?? []).map((ev) =>
+                            ev.id === selectedEvent.id ? {...ev, linkedWorldEntryId: val} : ev
+                          ),
+                        }));
+                      }}
+                      className="glass-input min-w-0 flex-1 px-2 py-1 text-[11px] outline-none"
                     >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </button>
-                  )}
+                      <option value="">No World DB link</option>
+                      {worldEntries.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name} ({w.kind})
+                        </option>
+                      ))}
+                    </select>
+                    {selectedEvent.linkedWorldEntryId && onOpenWorldEntry && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenWorldEntry(selectedEvent.linkedWorldEntryId!)}
+                        title="Open in World DB"
+                        className="glass-icon-btn h-7 w-7 shrink-0"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {(() => {
+                    const entry = selectedEvent.linkedWorldEntryId
+                      ? worldEntries.find((w) => w.id === selectedEvent.linkedWorldEntryId)
+                      : undefined;
+                    if (!entry) return null;
+                    return <InlineLorePreviewCard entry={entry} onOpen={onOpenWorldEntry} />;
+                  })()}
                 </div>
               )}
+              {notes.length > 0 && (() => {
+                const linkedEntry = selectedEvent.linkedWorldEntryId
+                  ? worldEntries.find((w) => w.id === selectedEvent.linkedWorldEntryId)
+                  : undefined;
+                const chapterMatches = findChaptersForMapPin(
+                  selectedEvent.title,
+                  selectedEvent.linkedNoteIds,
+                  linkedEntry,
+                  notes
+                );
+                const manualIds = new Set(selectedEvent.linkedNoteIds ?? []);
+                return (
+                  <div className="space-y-1.5 border-t border-zinc-900/10 pt-2 dark:border-white/10">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[10.5px] font-medium text-zinc-500 dark:text-zinc-400">
+                        Linked & Mentioned Chapters
+                      </label>
+                      {chapterMatches.length > 0 && (
+                        <span className="text-[10px] tabular-nums text-zinc-400">
+                          {chapterMatches.length}
+                        </span>
+                      )}
+                    </div>
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        const nid = e.target.value;
+                        if (!nid || manualIds.has(nid)) return;
+                        updateMap((m) => ({
+                          ...m,
+                          events: (m.events ?? []).map((ev) =>
+                            ev.id === selectedEvent.id
+                              ? {...ev, linkedNoteIds: [...(ev.linkedNoteIds ?? []), nid]}
+                              : ev
+                          ),
+                        }));
+                      }}
+                      className="glass-input w-full px-2 py-1 text-[11px] outline-none"
+                    >
+                      <option value="">+ Link a chapter…</option>
+                      {notes
+                        .filter((n) => !manualIds.has(n.node.id))
+                        .map((n) => (
+                          <option key={n.node.id} value={n.node.id}>
+                            {n.node.name}
+                          </option>
+                        ))}
+                    </select>
+                    {chapterMatches.length > 0 && (
+                      <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">
+                        {chapterMatches.map((m) => (
+                          <div
+                            key={m.note.node.id}
+                            className="rounded-xl border border-zinc-900/8 bg-zinc-900/[0.025] p-2 dark:border-white/10 dark:bg-white/[0.04]"
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => onOpenNote?.(m.note.node.id)}
+                                disabled={!onOpenNote}
+                                className="min-w-0 flex-1 truncate text-left text-[11px] font-semibold text-[#0058B8] hover:underline disabled:text-zinc-800 dark:text-[#5AC8FA]"
+                              >
+                                {m.note.node.name}
+                              </button>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <span className="text-[9.5px] tabular-nums text-zinc-500">
+                                  {m.isManual
+                                    ? m.mentions > 0
+                                      ? `Linked · ${m.mentions}×`
+                                      : 'Linked'
+                                    : `${m.mentions}×`}
+                                </span>
+                                {m.isManual && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateMap((mp) => ({
+                                        ...mp,
+                                        events: (mp.events ?? []).map((ev) =>
+                                          ev.id === selectedEvent.id
+                                            ? {
+                                                ...ev,
+                                                linkedNoteIds: (ev.linkedNoteIds ?? []).filter(
+                                                  (id) => id !== m.note.node.id
+                                                ),
+                                              }
+                                            : ev
+                                        ),
+                                      }))
+                                    }
+                                    aria-label="Unlink chapter"
+                                    className="rounded p-0.5 text-zinc-400 hover:bg-zinc-900/10 hover:text-zinc-700 dark:hover:bg-white/10 dark:hover:text-zinc-200"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            {m.snippet && (
+                              <p className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-zinc-500 dark:text-zinc-400">
+                                {m.snippet}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               <button
                 type="button"
                 onClick={() => {

@@ -264,6 +264,8 @@ export interface MapLocationPin {
   color: string;
   showLabel?: boolean;
   linkedWorldEntryId?: string;
+  /** Optional manually linked chapter/note IDs */
+  linkedNoteIds?: string[];
   /** Optional linked nested sub-map (city map, building, or floor plan) */
   linkedSubMapId?: string;
 }
@@ -288,6 +290,8 @@ export interface MapEvent {
   pauseOnEvent?: boolean;
   showLabel?: boolean;
   linkedWorldEntryId?: string;
+  /** Optional manually linked chapter/note IDs */
+  linkedNoteIds?: string[];
   linkedTimelineId?: string;
   linkedTimelineEventId?: string;
 }

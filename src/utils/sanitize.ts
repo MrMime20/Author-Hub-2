@@ -818,6 +818,13 @@ function validateStoryMap(raw: unknown) {
               typeof l.linkedWorldEntryId === 'string' && l.linkedWorldEntryId
                 ? l.linkedWorldEntryId
                 : undefined,
+            ...(Array.isArray(l.linkedNoteIds)
+              ? {
+                  linkedNoteIds: l.linkedNoteIds
+                    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+                    .slice(0, 50),
+                }
+              : {}),
           };
         })
     : [];
@@ -861,6 +868,13 @@ function validateStoryMap(raw: unknown) {
             ...(typeof ev.showLabel === 'boolean' ? {showLabel: ev.showLabel} : {}),
             ...(typeof ev.linkedWorldEntryId === 'string' && ev.linkedWorldEntryId
               ? {linkedWorldEntryId: ev.linkedWorldEntryId}
+              : {}),
+            ...(Array.isArray(ev.linkedNoteIds)
+              ? {
+                  linkedNoteIds: ev.linkedNoteIds
+                    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+                    .slice(0, 50),
+                }
               : {}),
             ...(typeof ev.linkedTimelineId === 'string' && ev.linkedTimelineId.trim()
               ? {linkedTimelineId: ev.linkedTimelineId.trim()}

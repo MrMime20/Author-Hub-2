@@ -20,6 +20,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import {ColorSwatchPicker} from './ColorSwatchPicker.tsx';
 import type {
   CalendarDateRef,
   CalendarEra,
@@ -1181,22 +1182,15 @@ export function CalendarWorkspace({
                     <span className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
                       Color
                     </span>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {SWATCH_COLORS.slice(0, 8).map((hex) => (
-                        <button
-                          key={hex}
-                          type="button"
-                          onClick={() => updateEra(configEra.id, (er) => ({...er, color: hex}))}
-                          className={`h-5 w-5 rounded-full border ${
-                            configEra.color.toLowerCase() === hex.toLowerCase()
-                              ? 'border-white ring-2 ring-[#007AFF]'
-                              : 'border-white/40'
-                          }`}
-                          style={{backgroundColor: hex}}
-                          aria-label={`Color ${hex}`}
-                        />
-                      ))}
-                    </div>
+                    <ColorSwatchPicker
+                      value={configEra.color}
+                      onChange={(hex) => updateEra(configEra.id, (er) => ({...er, color: hex}))}
+                      swatches={SWATCH_COLORS.slice(0, 8)}
+                      size="xs"
+                      showHexInput
+                      ariaLabel="Era color"
+                      className="mt-2"
+                    />
                   </div>
                 </div>
 

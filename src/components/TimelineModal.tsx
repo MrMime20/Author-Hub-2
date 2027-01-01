@@ -5,6 +5,7 @@ import type {FlatNoteRef} from '../utils/storage.ts';
 import {ACCENT_SWATCHES} from '../utils/coverPresets.ts';
 import {CalendarDatePicker} from './CalendarDatePicker.tsx';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
+import {ColorSwatchPicker} from './ColorSwatchPicker.tsx';
 
 export interface SimpleEventDraft {
   title: string;
@@ -208,26 +209,15 @@ export function TimelineEventModal({
 
             <div>
               <span className={labelCls}>Marker color</span>
-              <div className="flex h-9 items-center gap-1.5">
-                {ACCENT_SWATCHES.map((hex) => {
-                  const selected = color.toLowerCase() === hex.toLowerCase();
-                  return (
-                    <button
-                      key={hex}
-                      type="button"
-                      onClick={() => setColor(hex)}
-                      aria-label={`Select color ${hex}`}
-                      className={`flex h-5.5 w-5.5 items-center justify-center rounded-full border transition-transform hover:scale-110 ${
-                        selected
-                          ? 'border-white ring-2 ring-[#007AFF]/60'
-                          : 'border-white/40 dark:border-white/20'
-                      }`}
-                      style={{backgroundColor: hex}}
-                    >
-                      {selected && <Check className="h-3 w-3 text-white" />}
-                    </button>
-                  );
-                })}
+              <div className="flex min-h-9 items-center">
+                <ColorSwatchPicker
+                  value={color}
+                  onChange={setColor}
+                  swatches={ACCENT_SWATCHES}
+                  size="xs"
+                  showHexInput
+                  ariaLabel="Event marker color"
+                />
               </div>
             </div>
           </div>

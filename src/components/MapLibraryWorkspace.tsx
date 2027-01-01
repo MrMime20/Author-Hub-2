@@ -53,6 +53,7 @@ import {MAP_PRESETS, type MapPreset} from '../utils/imagePresets.ts';
 import {getImageFrameStyle} from '../utils/imageFrame.ts';
 import {parseYearFromDateLabel} from '../utils/mapTimelineSync.ts';
 import {generateId, type FlatNoteRef} from '../utils/storage.ts';
+import {ColorSwatchPicker} from './ColorSwatchPicker.tsx';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
 import {ImageCropModal, readFileAsRawDataUrl} from './ImageCropModal.tsx';
 import {
@@ -2637,18 +2638,13 @@ export function MapLibraryWorkspace({
                       </option>
                     ))}
                   </select>
-                  <div className="flex items-center gap-1">
-                    {COLOR_SWATCHES.map((swatch) => (
-                      <button
-                        key={swatch}
-                        type="button"
-                        onClick={() => setPendingLocColor(swatch)}
-                        aria-label={`Pin color ${swatch}`}
-                        className={`h-5 w-5 rounded-full ${pendingLocColor === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
-                        style={{backgroundColor: swatch}}
-                      />
-                    ))}
-                  </div>
+                  <ColorSwatchPicker
+                    value={pendingLocColor}
+                    onChange={setPendingLocColor}
+                    swatches={COLOR_SWATCHES}
+                    size="xs"
+                    ariaLabel="Pin color"
+                  />
                 </>
               ) : worldEntries.length > 0 ? (
                 <>
@@ -2768,18 +2764,13 @@ export function MapLibraryWorkspace({
                       />
                     </label>
                   )}
-                  <div className="flex items-center gap-1">
-                    {COLOR_SWATCHES.map((swatch) => (
-                      <button
-                        key={swatch}
-                        type="button"
-                        onClick={() => setPendingEventColor(swatch)}
-                        aria-label={`Event color ${swatch}`}
-                        className={`h-5 w-5 rounded-full ${pendingEventColor === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
-                        style={{backgroundColor: swatch}}
-                      />
-                    ))}
-                  </div>
+                  <ColorSwatchPicker
+                    value={pendingEventColor}
+                    onChange={setPendingEventColor}
+                    swatches={COLOR_SWATCHES}
+                    size="xs"
+                    ariaLabel="Event color"
+                  />
                 </>
               ) : totalTlEvents > 0 ? (
                 <>
@@ -4566,23 +4557,21 @@ export function MapLibraryWorkspace({
                   }))
                 }
               />
-              <div className="flex flex-wrap gap-1.5">
-                {COLOR_SWATCHES.map((swatch) => (
-                  <button
-                    key={swatch}
-                    type="button"
-                    onClick={() =>
-                      updateMap((m) => ({
-                        ...m,
-                        locations: m.locations.map((l) => (l.id === selectedLoc.id ? {...l, color: swatch} : l)),
-                      }))
-                    }
-                    className={`h-5 w-5 rounded-full ${selectedLoc.color === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
-                    style={{backgroundColor: swatch}}
-                    aria-label={`Color ${swatch}`}
-                  />
-                ))}
-              </div>
+              <ColorSwatchPicker
+                value={selectedLoc.color}
+                onChange={(swatch) =>
+                  updateMap((m) => ({
+                    ...m,
+                    locations: m.locations.map((l) =>
+                      l.id === selectedLoc.id ? {...l, color: swatch} : l
+                    ),
+                  }))
+                }
+                swatches={COLOR_SWATCHES}
+                size="xs"
+                showHexInput
+                ariaLabel="Pin color"
+              />
               <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-700 dark:text-zinc-200">
                 <input
                   type="checkbox"
@@ -5007,25 +4996,21 @@ export function MapLibraryWorkspace({
                   }))
                 }
               />
-              <div className="flex flex-wrap gap-1.5">
-                {COLOR_SWATCHES.map((swatch) => (
-                  <button
-                    key={swatch}
-                    type="button"
-                    onClick={() =>
-                      updateMap((m) => ({
-                        ...m,
-                        events: (m.events ?? []).map((ev) =>
-                          ev.id === selectedEvent.id ? {...ev, color: swatch} : ev
-                        ),
-                      }))
-                    }
-                    className={`h-5 w-5 rounded-full ${selectedEvent.color === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
-                    style={{backgroundColor: swatch}}
-                    aria-label={`Event color ${swatch}`}
-                  />
-                ))}
-              </div>
+              <ColorSwatchPicker
+                value={selectedEvent.color}
+                onChange={(swatch) =>
+                  updateMap((m) => ({
+                    ...m,
+                    events: (m.events ?? []).map((ev) =>
+                      ev.id === selectedEvent.id ? {...ev, color: swatch} : ev
+                    ),
+                  }))
+                }
+                swatches={COLOR_SWATCHES}
+                size="xs"
+                showHexInput
+                ariaLabel="Event color"
+              />
               <label className="flex cursor-pointer items-center gap-2 text-[11px] text-zinc-700 dark:text-zinc-200">
                 <input
                   type="checkbox"
@@ -5395,25 +5380,21 @@ export function MapLibraryWorkspace({
                 }
                 className="glass-input w-full px-2.5 py-1.5 text-xs font-medium outline-none"
               />
-              <div className="flex flex-wrap gap-1.5">
-                {COLOR_SWATCHES.map((swatch) => (
-                  <button
-                    key={swatch}
-                    type="button"
-                    onClick={() =>
-                      updateMap((m) => ({
-                        ...m,
-                        regions: (m.regions ?? []).map((r) =>
-                          r.id === selectedRegion.id ? {...r, color: swatch} : r
-                        ),
-                      }))
-                    }
-                    className={`h-5 w-5 rounded-full ${selectedRegion.color === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
-                    style={{backgroundColor: swatch}}
-                    aria-label={`Region color ${swatch}`}
-                  />
-                ))}
-              </div>
+              <ColorSwatchPicker
+                value={selectedRegion.color}
+                onChange={(swatch) =>
+                  updateMap((m) => ({
+                    ...m,
+                    regions: (m.regions ?? []).map((r) =>
+                      r.id === selectedRegion.id ? {...r, color: swatch} : r
+                    ),
+                  }))
+                }
+                swatches={COLOR_SWATCHES}
+                size="xs"
+                showHexInput
+                ariaLabel="Region color"
+              />
               <label className="flex items-center justify-between gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
                 <span>Fill opacity</span>
                 <span className="tabular-nums font-semibold">
@@ -5687,23 +5668,21 @@ export function MapLibraryWorkspace({
               </label>
 
               {/* Colors */}
-              <div className="flex flex-wrap gap-1.5">
-                {COLOR_SWATCHES.map((swatch) => (
-                  <button
-                    key={swatch}
-                    type="button"
-                    onClick={() =>
-                      updateMap((m) => ({
-                        ...m,
-                        paths: m.paths.map((p) => (p.id === selectedPath.id ? {...p, color: swatch} : p)),
-                      }))
-                    }
-                    className={`h-5 w-5 rounded-full ${selectedPath.color === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
-                    style={{backgroundColor: swatch}}
-                    aria-label={`Path color ${swatch}`}
-                  />
-                ))}
-              </div>
+              <ColorSwatchPicker
+                value={selectedPath.color}
+                onChange={(swatch) =>
+                  updateMap((m) => ({
+                    ...m,
+                    paths: m.paths.map((p) =>
+                      p.id === selectedPath.id ? {...p, color: swatch} : p
+                    ),
+                  }))
+                }
+                swatches={COLOR_SWATCHES}
+                size="xs"
+                showHexInput
+                ariaLabel="Path color"
+              />
 
               {/* Live Distance & Travel Estimate */}
               {selectedPath.points.length >= 2 && (() => {

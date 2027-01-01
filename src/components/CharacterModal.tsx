@@ -15,6 +15,7 @@ import {DEFAULT_PORTRAIT_FRAME} from '../utils/imageFrame.ts';
 import {generateId} from '../utils/storage.ts';
 import {CalendarDatePicker} from './CalendarDatePicker.tsx';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
+import {ColorSwatchPicker} from './ColorSwatchPicker.tsx';
 import {ImageCropModal, readFileAsRawDataUrl} from './ImageCropModal.tsx';
 import {PresetImagePicker} from './PresetImagePicker.tsx';
 
@@ -548,27 +549,15 @@ export function CharacterModal({
                   <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300/80">
                     Accent color
                   </span>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {ACCENT_SWATCHES.map((hex) => {
-                      const selected = accentColor.toLowerCase() === hex.toLowerCase();
-                      return (
-                        <button
-                          key={hex}
-                          type="button"
-                          onClick={() => setAccentColor(hex)}
-                          aria-label={`Select color ${hex}`}
-                          className={`flex h-5.5 w-5.5 items-center justify-center rounded-full border transition-transform hover:scale-110 ${
-                            selected
-                              ? 'border-white ring-2 ring-[#007AFF]/60'
-                              : 'border-white/40 dark:border-white/20'
-                          }`}
-                          style={{backgroundColor: hex}}
-                        >
-                          {selected && <Check className="h-3 w-3 text-white" />}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <ColorSwatchPicker
+                    value={accentColor}
+                    onChange={setAccentColor}
+                    swatches={ACCENT_SWATCHES}
+                    size="xs"
+                    showHexInput
+                    ariaLabel="Character accent color"
+                    className="mt-1.5"
+                  />
                 </div>
               </div>
 

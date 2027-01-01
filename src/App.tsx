@@ -22,6 +22,7 @@ import {
   History,
   Image as ImageIcon,
   LayoutGrid,
+  LayoutTemplate,
   Link2,
   Map as MapIcon,
   Maximize2,
@@ -78,7 +79,10 @@ import {CustomMetadataModal} from './components/CustomMetadataModal.tsx';
 import {Dashboard} from './components/Dashboard.tsx';
 import {DiagnosticsModal} from './components/DiagnosticsModal.tsx';
 import {DriveSyncConflictModal} from './components/DriveSyncConflictModal.tsx';
+import {DriveSyncStatusPopover} from './components/DriveSyncStatusPopover.tsx';
 import {FileTree} from './components/FileTree.tsx';
+import {TemplatesModal} from './components/TemplatesModal.tsx';
+import type {TemplateScope, UnifiedTemplate} from './utils/templates.ts';
 import {GeneratorsWorkspace, type GeneratorTab} from './components/GeneratorsWorkspace.tsx';
 import {InlineLookupPanel} from './components/InlineLookupPanel.tsx';
 import {KeyboardShortcutsModal} from './components/KeyboardShortcutsModal.tsx';
@@ -307,6 +311,10 @@ export default function App() {
   const [newTimelineModalOpen, setNewTimelineModalOpen] = useState(false);
   const [wallpaperModalOpen, setWallpaperModalOpen] = useState(false);
   const [backupsOpen, setBackupsOpen] = useState(false);
+  const [templatesModal, setTemplatesModal] = useState<{open: boolean; scope: TemplateScope}>({
+    open: false,
+    scope: 'book',
+  });
   const [breakTimerOpen, setBreakTimerOpen] = useState(false);
   const [readerTtsSpeaking, setReaderTtsSpeaking] = useState(false);
   const [shareBookProjectId, setShareBookProjectId] = useState<string | null>(null);
@@ -1667,6 +1675,119 @@ export default function App() {
       setNotice({text: `Created "${draft.title}".`, tone: 'info'});
     }
     setProjectModal({open: false, mode: 'create', target: null});
+  };
+
+  const handleApplyUnifiedTemplate = (tpl: UnifiedTemplate) => {
+    const now = new Date().toISOString();
+    if (tpl.scope === 'book' && tpl.book) {
+      const b = tpl.book;
+      const nodes = b.starterFolders.map((folder) => ({
+        id: generateId('folder'),
+        name: folder.name,
+        type: 'folder' as const,
+        isOpen: true,
+        children: folder.notes.map((n) => ({
+          id: generateId('file'),
+          name: n.name,
+          type: 'file' as const,
+          content: n.content,
+          updatedAt: now,
+        })),
+      }));
+      const firstFileId = nodes[0]?.children?.[0]?.id ?? null;
+      const newProject: Project = {
+        id: generateId('project'),
+        title: tpl.name,
+        subtitle: b.subtitle,
+        category: b.category,
+        status: b.status,
+        accentColor: b.accentColor,
+        activeFile: firstFileId,
+        nodes,
+        characters: [],
+        customMetadataCategories: [],
+        timelines: [createDefaultTimeline('Main Story')],
+        mindMaps: [createDefaultMindMap('Story Web')],
+        maps: [createStarterMap('World Map')],
+        wordGoal: b.wordGoal,
+        dailyWordGoal: b.dailyWordGoal,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setState((prev) => ({
+        ...prev,
+        activeProjectId: newProject.id,
+        activeFile: newProject.activeFile,
+        nodes: newProject.nodes,
+        projects: [newProject, ...prev.projects],
+      }));
+      setNotice({text: `Created book from "${tpl.name}".`, tone: 'info'});
+      return;
+    }
+
+    if (tpl.scope === 'character' && tpl.character && activeProject) {
+      const c = tpl.character;
+      const newChar: CharacterProfile = {
+        id: generateId('char'),
+        name: `New ${c.role}`,
+        role: c.role,
+        species: c.species,
+        occupation: c.occupation,
+        alignment: c.alignment,
+        appearance: c.appearance,
+        personality: c.personality,
+        goals: c.goals,
+        backstory: c.backstory,
+        abilities: c.abilities,
+        voiceNotes: c.voiceNotes,
+        accentColor: c.accentColor,
+        pinned: false,
+        links: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      updateActiveProject((p) => ({
+        ...p,
+        characters: [newChar, ...(p.characters ?? [])],
+        updatedAt: now,
+      }));
+      setWorkspaceSection('characters');
+      setSelectedCharacterId(newChar.id);
+      setCharacterModal({open: true, mode: 'edit', target: newChar});
+      setNotice({text: `Created character from "${tpl.name}".`, tone: 'info'});
+      return;
+    }
+
+    if (tpl.scope === 'world' && tpl.world && activeProject) {
+      const w = tpl.world;
+      const entryId = generateId('we');
+      const newEntry = {
+        id: entryId,
+        kind: w.kind,
+        name: `New ${tpl.name}`,
+        subtype: w.subtype,
+        rarity: w.rarity ?? 'Common',
+        origin: w.origin,
+        summary: w.summary,
+        properties: w.properties,
+        costOrDrawback: w.costOrDrawback,
+        notes: w.notes,
+        tags: [...w.tags],
+        color: w.color,
+        pinned: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      updateActiveProject((p) => ({
+        ...p,
+        worldEntries: [newEntry, ...(p.worldEntries ?? [])],
+        updatedAt: now,
+      }));
+      setWorkspaceSection('codex');
+      setCodexInitialTab('codex');
+      setFocusWorldEntryId(entryId);
+      setNotice({text: `Created entry from "${tpl.name}".`, tone: 'info'});
+    }
   };
 
   const handleDuplicateProject = (project: Project) => {
@@ -3905,6 +4026,7 @@ export default function App() {
             onTriggerImport={() => fileInputRef.current?.click()}
             onGoogleAuthClick={handleGoogleAuthClick}
             onManualDriveSync={handleManualDriveSync}
+            onOpenTemplates={() => setTemplatesModal({open: true, scope: 'book'})}
           />
         ) : (
           <>
@@ -4140,17 +4262,28 @@ export default function App() {
                           · {activeCharacters.length}
                         </span>
                       </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCharacterModal({open: true, mode: 'create', target: null})
-                        }
-                        title="New character"
-                        aria-label="New character"
-                        className="glass-icon-btn h-7 w-7"
-                      >
-                        <Plus className="h-4 w-4" />
-                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setTemplatesModal({open: true, scope: 'character'})}
+                          title="New character from template"
+                          aria-label="New character from template"
+                          className="glass-icon-btn h-7 w-7"
+                        >
+                          <LayoutTemplate className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCharacterModal({open: true, mode: 'create', target: null})
+                          }
+                          title="New character"
+                          aria-label="New character"
+                          className="glass-icon-btn h-7 w-7"
+                        >
+                          <Plus className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
 
                     <div className="min-h-0 flex-1 overflow-y-auto px-0.5">
@@ -4598,9 +4731,19 @@ export default function App() {
                     </button>
                   </div>
 
-                  <p className="truncate text-center text-[11px] text-zinc-600/85 dark:text-zinc-300/75">
-                    {driveStatus}
-                  </p>
+                  <div className="flex justify-center">
+                    <DriveSyncStatusPopover
+                      statusLabel={driveStatus}
+                      connected={driveSignedIn}
+                      syncing={driveBusy}
+                      hasError={/fail|error|couldn't|could not/i.test(driveStatus)}
+                      projects={state.projects}
+                      onSyncNow={driveSignedIn ? handleManualDriveSync : undefined}
+                      onExportBackup={handleExportBackup}
+                      placement="top"
+                      variant="sidebar"
+                    />
+                  </div>
 
                   <div className="flex items-center gap-1.5">
                     <button
@@ -6342,6 +6485,9 @@ export default function App() {
           characters={activeCharacters}
           timelines={activeTimelines}
           maps={activeMaps}
+          worldEntries={activeWorldEntries}
+          calendars={activeCalendars}
+          mindMaps={activeMindMaps}
           onOpenNote={(fileId) => {
             setWorkspaceSection('notes');
             handleSelectFile(fileId);
@@ -6358,6 +6504,19 @@ export default function App() {
             setWorkspaceSection('maps');
             setActiveMapId(mapId);
           }}
+          onOpenWorldEntry={(entryId) => {
+            setWorkspaceSection('codex');
+            setCodexInitialTab('codex');
+            setFocusWorldEntryId(entryId);
+          }}
+          onOpenMindMap={(mindMapId) => {
+            setWorkspaceSection('mindmaps');
+            setActiveMindMapId(mindMapId);
+          }}
+          onOpenCalendar={(calendarId) => {
+            setWorkspaceSection('calendar');
+            setActiveCalendarId(calendarId);
+          }}
           onFindWordInEditor={(word, targetNoteId) => {
             setWorkspaceSection('notes');
             if (targetNoteId && activeFile?.id !== targetNoteId) {
@@ -6372,6 +6531,15 @@ export default function App() {
           onClose={() => setDiagnosticsOpen(false)}
         />
       )}
+
+      {/* Unified Starter Templates Modal */}
+      <TemplatesModal
+        open={templatesModal.open}
+        initialScope={templatesModal.scope}
+        customWorldCategories={activeProject?.worldCategories ?? []}
+        onApplyTemplate={handleApplyUnifiedTemplate}
+        onClose={() => setTemplatesModal((prev) => ({...prev, open: false}))}
+      />
 
       {/* Rolling Safety Backups Modal */}
       <BackupsModal

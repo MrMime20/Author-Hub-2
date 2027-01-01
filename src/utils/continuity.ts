@@ -1,4 +1,12 @@
-import type {CharacterProfile, StoryMap, Timeline} from '../types.ts';
+import type {
+  CharacterProfile,
+  MindMap,
+  StoryMap,
+  Timeline,
+  WorldCalendar,
+  WorldEntry,
+} from '../types.ts';
+import {extractInlineLoreLinks, type FlatNoteRef} from './storage.ts';
 
 export type ContinuitySeverity = 'error' | 'warning' | 'info';
 
@@ -6,7 +14,8 @@ export type ContinuityCategory =
   | 'lifespan'
   | 'travel'
   | 'location'
-  | 'links';
+  | 'links'
+  | 'dates';
 
 export interface ContinuityIssue {
   id: string;
@@ -14,7 +23,7 @@ export interface ContinuityIssue {
   category: ContinuityCategory;
   title: string;
   detail: string;
-  targetType: 'character' | 'timeline' | 'map';
+  targetType: 'character' | 'timeline' | 'map' | 'world' | 'note' | 'mindmap' | 'calendar';
   targetId: string;
   secondaryId?: string;
 }
@@ -60,13 +69,31 @@ export function runContinuityChecks(params: {
   characters: CharacterProfile[];
   timelines: Timeline[];
   maps: StoryMap[];
+  worldEntries?: WorldEntry[];
+  calendars?: WorldCalendar[];
+  notes?: FlatNoteRef[];
+  mindMaps?: MindMap[];
 }): ContinuityIssue[] {
-  const {characters, timelines, maps} = params;
+  const {
+    characters,
+    timelines,
+    maps,
+    worldEntries = [],
+    calendars = [],
+    notes = [],
+    mindMaps = [],
+  } = params;
   const issues: ContinuityIssue[] = [];
 
   const charMap = new Map(characters.map((c) => [c.id, c]));
   const timelineMap = new Map(timelines.map((t) => [t.id, t]));
   const mapMap = new Map(maps.map((m) => [m.id, m]));
+  const worldMap = new Map(worldEntries.map((w) => [w.id, w]));
+  const noteMap = new Map(notes.map((n) => [n.id, n]));
+  const calendarMap = new Map(calendars.map((c) => [c.id, c]));
+  const hasCalendars = calendars.length > 0;
+  const hasWorldData = worldEntries.length > 0;
+  const hasNotesData = notes.length > 0;
 
   // 1. Timeline lifespan & broken reference checks
   for (const tl of timelines) {
@@ -165,6 +192,59 @@ export function runContinuityChecks(params: {
             secondaryId: ev.id,
           });
         }
+      }
+      // Check timeline event missing calendar date or pointing to deleted calendar/era
+      if (hasCalendars) {
+        if (!ev.calendarDate) {
+          issues.push({
+            id: `tl-no-caldate-${tl.id}-${ev.id}`,
+            severity: 'info',
+            category: 'dates',
+            title: `No calendar date on "${ev.title}"`,
+            detail: `Event on timeline "${tl.name}"${ev.dateLabel ? ` ("${ev.dateLabel}")` : ''} is not linked to a custom calendar date yet.`,
+            targetType: 'timeline',
+            targetId: tl.id,
+            secondaryId: ev.id,
+          });
+        } else {
+          const cal = calendarMap.get(ev.calendarDate.calendarId);
+          if (!cal) {
+            issues.push({
+              id: `tl-missing-cal-${tl.id}-${ev.id}`,
+              severity: 'warning',
+              category: 'dates',
+              title: `Deleted calendar on "${ev.title}"`,
+              detail: `Timeline "${tl.name}" links to a calendar that no longer exists.`,
+              targetType: 'timeline',
+              targetId: tl.id,
+              secondaryId: ev.id,
+            });
+          } else if (!cal.eras.some((er) => er.id === ev.calendarDate!.eraId)) {
+            issues.push({
+              id: `tl-missing-era-${tl.id}-${ev.id}`,
+              severity: 'warning',
+              category: 'dates',
+              title: `Deleted era on "${ev.title}"`,
+              detail: `Date links to an era removed from calendar "${cal.name}".`,
+              targetType: 'timeline',
+              targetId: tl.id,
+              secondaryId: ev.id,
+            });
+          }
+        }
+      }
+
+      if (hasNotesData && ev.linkedNoteId && !noteMap.has(ev.linkedNoteId)) {
+        issues.push({
+          id: `tl-missing-note-${tl.id}-${ev.id}`,
+          severity: 'warning',
+          category: 'links',
+          title: `Missing linked note on "${ev.title}"`,
+          detail: `Timeline "${tl.name}" links to a chapter or note that was deleted.`,
+          targetType: 'timeline',
+          targetId: tl.id,
+          secondaryId: ev.id,
+        });
       }
     }
   }
@@ -319,7 +399,60 @@ export function runContinuityChecks(params: {
       }
     }
 
-    // Broken MapEvent -> TimelineEvent links
+    // Orphaned map pins
+    for (const loc of map.locations ?? []) {
+      if (hasWorldData && loc.linkedWorldEntryId && !worldMap.has(loc.linkedWorldEntryId)) {
+        issues.push({
+          id: `map-pin-world-${map.id}-${loc.id}`,
+          severity: 'warning',
+          category: 'links',
+          title: `Orphaned pin "${loc.name}"`,
+          detail: `Pin on map "${map.name}" links to a World DB entry that was deleted.`,
+          targetType: 'map',
+          targetId: map.id,
+        });
+      }
+      if (loc.linkedSubMapId && !mapMap.has(loc.linkedSubMapId)) {
+        issues.push({
+          id: `map-pin-submap-${map.id}-${loc.id}`,
+          severity: 'warning',
+          category: 'links',
+          title: `Broken sub-map link on "${loc.name}"`,
+          detail: `Pin on map "${map.name}" points to a nested sub-map that was deleted.`,
+          targetType: 'map',
+          targetId: map.id,
+        });
+      }
+      if (hasNotesData && loc.linkedNoteIds && loc.linkedNoteIds.length > 0) {
+        const missingNoteCount = loc.linkedNoteIds.filter((nid) => !noteMap.has(nid)).length;
+        if (missingNoteCount > 0) {
+          issues.push({
+            id: `map-pin-note-${map.id}-${loc.id}`,
+            severity: 'warning',
+            category: 'links',
+            title: `Deleted note link on pin "${loc.name}"`,
+            detail: `${missingNoteCount} linked note${missingNoteCount === 1 ? '' : 's'} on map "${map.name}" no longer exist.`,
+            targetType: 'map',
+            targetId: map.id,
+          });
+        }
+      }
+    }
+
+    // Broken Map -> Calendar ref
+    if (hasCalendars && map.calendarId && !calendarMap.has(map.calendarId)) {
+      issues.push({
+        id: `map-missing-cal-${map.id}`,
+        severity: 'warning',
+        category: 'dates',
+        title: `Missing calendar on map "${map.name}"`,
+        detail: `This map is linked to a custom calendar that was deleted.`,
+        targetType: 'map',
+        targetId: map.id,
+      });
+    }
+
+    // Broken MapEvent -> TimelineEvent / World / Note / Calendar links
     for (const me of map.events ?? []) {
       if (me.linkedTimelineId) {
         const tl = timelineMap.get(me.linkedTimelineId);
@@ -348,10 +481,46 @@ export function runContinuityChecks(params: {
           });
         }
       }
+      if (hasWorldData && me.linkedWorldEntryId && !worldMap.has(me.linkedWorldEntryId)) {
+        issues.push({
+          id: `map-ev-world-${map.id}-${me.id}`,
+          severity: 'warning',
+          category: 'links',
+          title: `Deleted world entry on map event "${me.title}"`,
+          detail: `Map event on "${map.name}" references a deleted World DB entry.`,
+          targetType: 'map',
+          targetId: map.id,
+        });
+      }
+      if (hasNotesData && me.linkedNoteIds && me.linkedNoteIds.length > 0) {
+        const missingCount = me.linkedNoteIds.filter((nid) => !noteMap.has(nid)).length;
+        if (missingCount > 0) {
+          issues.push({
+            id: `map-ev-note-${map.id}-${me.id}`,
+            severity: 'warning',
+            category: 'links',
+            title: `Deleted note link on map event "${me.title}"`,
+            detail: `${missingCount} linked note${missingCount === 1 ? '' : 's'} on map "${map.name}" no longer exist.`,
+            targetType: 'map',
+            targetId: map.id,
+          });
+        }
+      }
+      if (hasCalendars && me.calendarDate && !calendarMap.has(me.calendarDate.calendarId)) {
+        issues.push({
+          id: `map-ev-cal-${map.id}-${me.id}`,
+          severity: 'warning',
+          category: 'dates',
+          title: `Deleted calendar on map event "${me.title}"`,
+          detail: `Map event on "${map.name}" points to a deleted custom calendar.`,
+          targetType: 'map',
+          targetId: map.id,
+        });
+      }
     }
   }
 
-  // 3. Gentle nudge for characters marked Dead with no deathDate (helps lifespan checks work)
+  // 3. Characters: missing death date nudge, broken manual links, deleted calendar refs
   for (const ch of characters) {
     if (isLikelyDeceased(ch) && !ch.deathDate?.trim()) {
       issues.push({
@@ -363,6 +532,150 @@ export function runContinuityChecks(params: {
         targetType: 'character',
         targetId: ch.id,
       });
+    }
+    if (hasCalendars && ch.birthCalendarDate && !calendarMap.has(ch.birthCalendarDate.calendarId)) {
+      issues.push({
+        id: `char-birth-cal-${ch.id}`,
+        severity: 'warning',
+        category: 'dates',
+        title: `Deleted birth calendar on ${ch.name}`,
+        detail: 'Character birthday points to a custom calendar that was deleted.',
+        targetType: 'character',
+        targetId: ch.id,
+      });
+    }
+    if (hasCalendars && ch.deathCalendarDate && !calendarMap.has(ch.deathCalendarDate.calendarId)) {
+      issues.push({
+        id: `char-death-cal-${ch.id}`,
+        severity: 'warning',
+        category: 'dates',
+        title: `Deleted death calendar on ${ch.name}`,
+        detail: 'Character death date points to a custom calendar that was deleted.',
+        targetType: 'character',
+        targetId: ch.id,
+      });
+    }
+    for (const lnk of ch.links ?? []) {
+      const missing =
+        (lnk.targetType === 'character' && !charMap.has(lnk.targetId)) ||
+        (lnk.targetType === 'timeline' && !timelineMap.has(lnk.targetId)) ||
+        (lnk.targetType === 'map' && !mapMap.has(lnk.targetId)) ||
+        (lnk.targetType === 'note' && hasNotesData && !noteMap.has(lnk.targetId));
+      if (missing) {
+        issues.push({
+          id: `char-broken-link-${ch.id}-${lnk.id}`,
+          severity: 'warning',
+          category: 'links',
+          title: `Broken link on ${ch.name}`,
+          detail: `Link "${lnk.label || lnk.targetType}" points to a deleted ${lnk.targetType}.`,
+          targetType: 'character',
+          targetId: ch.id,
+        });
+      }
+    }
+  }
+
+  // 4. Notes: broken inline lore links & manual note/world links
+  const mindMapMap = new Map(mindMaps.map((mm) => [mm.id, mm]));
+  for (const n of notes) {
+    const manualNotes = n.node.linkedNoteIds ?? [];
+    for (const nid of manualNotes) {
+      if (!noteMap.has(nid)) {
+        issues.push({
+          id: `note-manual-note-${n.id}-${nid}`,
+          severity: 'warning',
+          category: 'links',
+          title: `Broken note link in "${n.name}"`,
+          detail: 'A manually linked chapter or note was deleted.',
+          targetType: 'note',
+          targetId: n.id,
+        });
+        break;
+      }
+    }
+    if (hasWorldData) {
+      for (const wid of n.node.linkedWorldEntryIds ?? []) {
+        if (!worldMap.has(wid)) {
+          issues.push({
+            id: `note-manual-world-${n.id}-${wid}`,
+            severity: 'warning',
+            category: 'links',
+            title: `Broken lore link in "${n.name}"`,
+            detail: 'A manually linked World DB entry was deleted.',
+            targetType: 'note',
+            targetId: n.id,
+          });
+          break;
+        }
+      }
+    }
+    const inlineLinks = extractInlineLoreLinks(n.node.content || '');
+    for (const lnk of inlineLinks) {
+      let broken = false;
+      if (lnk.type === 'note' && !noteMap.has(lnk.id)) broken = true;
+      else if (lnk.type === 'character' && !charMap.has(lnk.id)) broken = true;
+      else if (lnk.type === 'world' && hasWorldData && !worldMap.has(lnk.id)) broken = true;
+      else if (lnk.type === 'map' && !mapMap.has(lnk.id)) broken = true;
+      else if (lnk.type === 'pin') {
+        const m = mapMap.get(lnk.id);
+        if (!m || (lnk.subId && !m.locations.some((l) => l.id === lnk.subId))) broken = true;
+      } else if (lnk.type === 'timeline' && !timelineMap.has(lnk.id)) broken = true;
+      else if (lnk.type === 'event') {
+        const tl = timelineMap.get(lnk.id);
+        if (!tl || (lnk.subId && !tl.events.some((e) => e.id === lnk.subId))) broken = true;
+      } else if (lnk.type === 'mindmap' && mindMaps.length > 0 && !mindMapMap.has(lnk.id)) {
+        broken = true;
+      }
+      if (broken) {
+        issues.push({
+          id: `note-inline-${n.id}-${lnk.type}-${lnk.id}-${lnk.subId ?? ''}`,
+          severity: 'warning',
+          category: 'links',
+          title: `Broken @${lnk.type} link in "${n.name}"`,
+          detail: `An inline lore link inside "${n.name}" points to a deleted ${lnk.type}.`,
+          targetType: 'note',
+          targetId: n.id,
+        });
+      }
+    }
+  }
+
+  // 5. Mind Map broken node references
+  for (const mm of mindMaps) {
+    for (const node of mm.nodes ?? []) {
+      if (node.linkedCharacterId && !charMap.has(node.linkedCharacterId)) {
+        issues.push({
+          id: `mm-char-${mm.id}-${node.id}`,
+          severity: 'warning',
+          category: 'links',
+          title: `Broken character link on "${node.label}"`,
+          detail: `Mind map "${mm.name}" links a node to a deleted character.`,
+          targetType: 'mindmap',
+          targetId: mm.id,
+        });
+      }
+      if (hasWorldData && node.linkedWorldEntryId && !worldMap.has(node.linkedWorldEntryId)) {
+        issues.push({
+          id: `mm-world-${mm.id}-${node.id}`,
+          severity: 'warning',
+          category: 'links',
+          title: `Broken lore link on "${node.label}"`,
+          detail: `Mind map "${mm.name}" links a node to a deleted World DB entry.`,
+          targetType: 'mindmap',
+          targetId: mm.id,
+        });
+      }
+      if (node.linkedTimelineId && !timelineMap.has(node.linkedTimelineId)) {
+        issues.push({
+          id: `mm-tl-${mm.id}-${node.id}`,
+          severity: 'warning',
+          category: 'links',
+          title: `Broken timeline link on "${node.label}"`,
+          detail: `Mind map "${mm.name}" links a node to a deleted timeline.`,
+          targetType: 'mindmap',
+          targetId: mm.id,
+        });
+      }
     }
   }
 

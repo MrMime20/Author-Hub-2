@@ -17,7 +17,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type {CharacterProfile, StoryMap, Timeline} from '../types.ts';
+import type {
+  CharacterProfile,
+  MindMap,
+  StoryMap,
+  Timeline,
+  WorldCalendar,
+  WorldEntry,
+} from '../types.ts';
 import {runContinuityChecks} from '../utils/continuity.ts';
 import {stripHtml, type FlatNoteRef} from '../utils/storage.ts';
 
@@ -53,10 +60,16 @@ interface DiagnosticsModalProps {
   characters?: CharacterProfile[];
   timelines?: Timeline[];
   maps?: StoryMap[];
+  worldEntries?: WorldEntry[];
+  calendars?: WorldCalendar[];
+  mindMaps?: MindMap[];
   onOpenNote: (fileId: string) => void;
   onOpenCharacter?: (charId: string) => void;
   onOpenTimeline?: (timelineId: string) => void;
   onOpenMap?: (mapId: string) => void;
+  onOpenWorldEntry?: (entryId: string) => void;
+  onOpenMindMap?: (mindMapId: string) => void;
+  onOpenCalendar?: (calendarId: string) => void;
   onFindWordInEditor: (word: string, noteId: string | null) => void;
   onClose: () => void;
 }
@@ -495,14 +508,21 @@ export function DiagnosticsModal({
   characters = [],
   timelines = [],
   maps = [],
+  worldEntries = [],
+  calendars = [],
+  mindMaps = [],
   onOpenNote,
   onOpenCharacter,
   onOpenTimeline,
   onOpenMap,
+  onOpenWorldEntry,
+  onOpenMindMap,
+  onOpenCalendar,
   onFindWordInEditor,
   onClose,
 }: DiagnosticsModalProps) {
   const [activeTab, setActiveTab] = useState<'readability' | 'continuity'>('readability');
+  const [continuityFilter, setContinuityFilter] = useState<'all' | 'links' | 'dates' | 'story'>('all');
   const [scope, setScope] = useState<'chapter' | 'book'>('chapter');
   const [selectedNoteId, setSelectedNoteId] = useState<string>(activeFileId ?? notes[0]?.id ?? '');
   const [ignoredIds, setIgnoredIds] = useState<string[]>(() => readIgnoredContinuity(projectId));
@@ -515,6 +535,7 @@ export function DiagnosticsModal({
     setLastProjectId(projectId);
     setIgnoredIds(readIgnoredContinuity(projectId));
     setShowIgnored(false);
+    setContinuityFilter('all');
   }
 
   const toggleIgnore = (issueId: string, ignore: boolean) => {
@@ -534,8 +555,19 @@ export function DiagnosticsModal({
   };
 
   const allContinuityIssues = useMemo(
-    () => (open ? runContinuityChecks({characters, timelines, maps}) : []),
-    [open, characters, timelines, maps]
+    () =>
+      open
+        ? runContinuityChecks({
+            characters,
+            timelines,
+            maps,
+            worldEntries,
+            calendars,
+            notes,
+            mindMaps,
+          })
+        : [],
+    [open, characters, timelines, maps, worldEntries, calendars, notes, mindMaps]
   );
   const continuityIssues = useMemo(
     () => allContinuityIssues.filter((i) => !ignoredSet.has(i.id)),
@@ -547,6 +579,16 @@ export function DiagnosticsModal({
   );
   const errorCount = continuityIssues.filter((i) => i.severity === 'error').length;
   const warnCount = continuityIssues.filter((i) => i.severity === 'warning').length;
+  const brokenLinkCount = continuityIssues.filter((i) => i.category === 'links').length;
+  const missingDateCount = continuityIssues.filter((i) => i.category === 'dates').length;
+  const filteredContinuityIssues = useMemo(() => {
+    if (continuityFilter === 'all') return continuityIssues;
+    if (continuityFilter === 'links') return continuityIssues.filter((i) => i.category === 'links');
+    if (continuityFilter === 'dates') return continuityIssues.filter((i) => i.category === 'dates');
+    return continuityIssues.filter(
+      (i) => i.category === 'lifespan' || i.category === 'travel' || i.category === 'location'
+    );
+  }, [continuityIssues, continuityFilter]);
 
   const effectiveNoteId = notes.some((n) => n.id === selectedNoteId)
     ? selectedNoteId
@@ -760,84 +802,122 @@ export function DiagnosticsModal({
                 </div>
               ) : (
                 <>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
-                    <span className="rounded-full bg-rose-500/12 px-2.5 py-0.5 font-semibold text-rose-700 dark:text-rose-300">
-                      {errorCount} paradox{errorCount === 1 ? '' : 'es'}
-                    </span>
-                    <span className="rounded-full bg-amber-500/14 px-2.5 py-0.5 font-semibold text-amber-800 dark:text-amber-300">
-                      {warnCount} warning{warnCount === 1 ? '' : 's'}
-                    </span>
-                    <span className="rounded-full bg-zinc-900/[0.06] px-2.5 py-0.5 font-medium text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300">
-                      {continuityIssues.length - errorCount - warnCount} tip
-                      {continuityIssues.length - errorCount - warnCount === 1 ? '' : 's'}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-600 dark:text-zinc-300">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-full bg-rose-500/12 px-2.5 py-0.5 font-semibold text-rose-700 dark:text-rose-300">
+                        {errorCount} paradox{errorCount === 1 ? '' : 'es'}
+                      </span>
+                      <span className="rounded-full bg-amber-500/14 px-2.5 py-0.5 font-semibold text-amber-800 dark:text-amber-300">
+                        {warnCount} warning{warnCount === 1 ? '' : 's'}
+                      </span>
+                      <span className="rounded-full bg-zinc-900/[0.06] px-2.5 py-0.5 font-medium text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300">
+                        {continuityIssues.length - errorCount - warnCount} tip
+                        {continuityIssues.length - errorCount - warnCount === 1 ? '' : 's'}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1 rounded-xl bg-zinc-900/[0.05] p-0.5 text-[11px] dark:bg-white/[0.06]">
+                      {(
+                        [
+                          {id: 'all', label: `All (${continuityIssues.length})`},
+                          {id: 'links', label: `Broken Links (${brokenLinkCount})`},
+                          {id: 'dates', label: `Dates (${missingDateCount})`},
+                          {id: 'story', label: 'Lifespan & Travel'},
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setContinuityFilter(opt.id)}
+                          className={`cursor-pointer rounded-lg px-2 py-0.5 font-medium transition ${
+                            continuityFilter === opt.id
+                              ? 'bg-white text-zinc-900 shadow-sm dark:bg-white/20 dark:text-white'
+                              : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                   <div className="space-y-2">
-                    {continuityIssues.map((issue, idx) => (
-                      <div
-                        key={issue.id}
-                        style={{animationDelay: `${Math.min(idx, 12) * 24}ms`}}
-                        className="animate-card-in perf-card flex flex-wrap items-start justify-between gap-2.5 rounded-2xl border border-zinc-900/10 bg-white/80 p-3.5 dark:border-white/10 dark:bg-zinc-800/55"
-                      >
-                        <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                          <span
-                            className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${
-                              issue.severity === 'error'
-                                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
-                                : issue.severity === 'warning'
-                                  ? 'bg-amber-500/16 text-amber-700 dark:text-amber-300'
-                                  : 'bg-sky-500/14 text-sky-700 dark:text-sky-300'
-                            }`}
-                          >
-                            {issue.severity === 'error' ? (
-                              <ShieldAlert className="h-3.5 w-3.5" />
-                            ) : issue.severity === 'warning' ? (
-                              <AlertTriangle className="h-3.5 w-3.5" />
-                            ) : (
-                              <Info className="h-3.5 w-3.5" />
-                            )}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-50">
-                              {issue.title}
+                    {filteredContinuityIssues.length === 0 ? (
+                      <p className="rounded-2xl border border-zinc-900/10 bg-white/70 py-6 text-center text-xs text-zinc-500 dark:border-white/10 dark:bg-zinc-800/45">
+                        Nothing flagged in this filter.
+                      </p>
+                    ) : (
+                      filteredContinuityIssues.map((issue, idx) => (
+                        <div
+                          key={issue.id}
+                          style={{animationDelay: `${Math.min(idx, 12) * 24}ms`}}
+                          className="animate-card-in perf-card flex flex-wrap items-start justify-between gap-2.5 rounded-2xl border border-zinc-900/10 bg-white/80 p-3.5 dark:border-white/10 dark:bg-zinc-800/55"
+                        >
+                          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                            <span
+                              className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${
+                                issue.severity === 'error'
+                                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                                  : issue.severity === 'warning'
+                                    ? 'bg-amber-500/16 text-amber-700 dark:text-amber-300'
+                                    : 'bg-sky-500/14 text-sky-700 dark:text-sky-300'
+                              }`}
+                            >
+                              {issue.severity === 'error' ? (
+                                <ShieldAlert className="h-3.5 w-3.5" />
+                              ) : issue.severity === 'warning' ? (
+                                <AlertTriangle className="h-3.5 w-3.5" />
+                              ) : (
+                                <Info className="h-3.5 w-3.5" />
+                              )}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-50">
+                                {issue.title}
+                              </div>
+                              <p className="mt-0.5 text-[11.5px] leading-relaxed text-zinc-600 dark:text-zinc-300">
+                                {issue.detail}
+                              </p>
                             </div>
-                            <p className="mt-0.5 text-[11.5px] leading-relaxed text-zinc-600 dark:text-zinc-300">
-                              {issue.detail}
-                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleIgnore(issue.id, true)}
+                              title="Ignore and archive this check"
+                              className="glass-btn px-2 py-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                            >
+                              <EyeOff className="h-3 w-3" />
+                              Ignore
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (issue.targetType === 'character') onOpenCharacter?.(issue.targetId);
+                                else if (issue.targetType === 'timeline') onOpenTimeline?.(issue.targetId);
+                                else if (issue.targetType === 'map') onOpenMap?.(issue.targetId);
+                                else if (issue.targetType === 'note') onOpenNote(issue.targetId);
+                                else if (issue.targetType === 'world') onOpenWorldEntry?.(issue.targetId);
+                                else if (issue.targetType === 'mindmap') onOpenMindMap?.(issue.targetId);
+                                else if (issue.targetType === 'calendar') onOpenCalendar?.(issue.targetId);
+                                onClose();
+                              }}
+                              className="glass-btn px-2.5 py-1 text-[11px] font-medium"
+                            >
+                              {issue.targetType === 'character' ? (
+                                <Users className="h-3 w-3" />
+                              ) : issue.targetType === 'timeline' ? (
+                                <Clock className="h-3 w-3" />
+                              ) : issue.targetType === 'note' ? (
+                                <FileText className="h-3 w-3" />
+                              ) : (
+                                <Compass className="h-3 w-3" />
+                              )}
+                              Open {issue.targetType}
+                            </button>
                           </div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => toggleIgnore(issue.id, true)}
-                            title="Ignore and archive this check"
-                            className="glass-btn px-2 py-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                          >
-                            <EyeOff className="h-3 w-3" />
-                            Ignore
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (issue.targetType === 'character') onOpenCharacter?.(issue.targetId);
-                              else if (issue.targetType === 'timeline') onOpenTimeline?.(issue.targetId);
-                              else if (issue.targetType === 'map') onOpenMap?.(issue.targetId);
-                              onClose();
-                            }}
-                            className="glass-btn px-2.5 py-1 text-[11px] font-medium"
-                          >
-                            {issue.targetType === 'character' ? (
-                              <Users className="h-3 w-3" />
-                            ) : issue.targetType === 'timeline' ? (
-                              <Clock className="h-3 w-3" />
-                            ) : (
-                              <Compass className="h-3 w-3" />
-                            )}
-                            Open {issue.targetType}
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      ))
+                    )}
                   </div>
                 </>
               )}

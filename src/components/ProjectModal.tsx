@@ -7,6 +7,7 @@ import {
   PROJECT_STATUSES,
   SUGGESTED_CATEGORIES,
 } from '../utils/coverPresets.ts';
+import {ColorSwatchPicker} from './ColorSwatchPicker.tsx';
 import {ImageCropModal, readFileAsRawDataUrl} from './ImageCropModal.tsx';
 import {ProjectCover} from './ProjectCover.tsx';
 
@@ -359,27 +360,14 @@ export function ProjectModal({
                 <span className="mb-1.5 block text-xs font-medium text-zinc-700 dark:text-zinc-200">
                   Monogram color
                 </span>
-                <div className="flex items-center gap-1.5">
-                  {ACCENT_SWATCHES.map((hex) => {
-                    const selected = accentColor.toLowerCase() === hex.toLowerCase();
-                    return (
-                      <button
-                        key={hex}
-                        type="button"
-                        onClick={() => setAccentColor(hex)}
-                        aria-label={`Set color ${hex}`}
-                        className={`flex h-6 w-6 items-center justify-center rounded-full border transition-transform hover:scale-110 ${
-                          selected
-                            ? 'border-white ring-2 ring-[#007AFF]/60'
-                            : 'border-white/40 dark:border-white/20'
-                        }`}
-                        style={{backgroundColor: hex}}
-                      >
-                        {selected && <Check className="h-3 w-3 text-white" />}
-                      </button>
-                    );
-                  })}
-                </div>
+                <ColorSwatchPicker
+                  value={accentColor}
+                  onChange={setAccentColor}
+                  swatches={ACCENT_SWATCHES}
+                  size="sm"
+                  showHexInput
+                  ariaLabel="Book accent color"
+                />
               </div>
 
               <button

@@ -35,6 +35,7 @@ import type {
 } from '../types.ts';
 import {generateId} from '../utils/storage.ts';
 import {CharacterAvatar} from './CharacterAvatar.tsx';
+import {ColorSwatchPicker} from './ColorSwatchPicker.tsx';
 
 interface MindMapWorkspaceProps {
   mindMaps: MindMap[];
@@ -4142,30 +4143,24 @@ export function MindMapWorkspace({
                 <span className="mb-1 block text-[11px] text-zinc-500 dark:text-zinc-400">
                   Color
                 </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {COLOR_SWATCHES.map((swatch) => (
-                    <button
-                      key={swatch}
-                      type="button"
-                      onClick={() =>
-                        updateMap(
-                          (m) => ({
-                            ...m,
-                            edges: m.edges.map((ed) =>
-                              ed.id === selectedEdge.id ? {...ed, color: swatch} : ed
-                            ),
-                          }),
-                          true
-                        )
-                      }
-                      aria-label={`Color ${swatch}`}
-                      className={`h-6 w-6 rounded-full transition-transform ${
-                        selectedEdge.color === swatch ? 'scale-110 ring-2 ring-zinc-900/60 dark:ring-white' : ''
-                      }`}
-                      style={{backgroundColor: swatch}}
-                    />
-                  ))}
-                </div>
+                <ColorSwatchPicker
+                  value={selectedEdge.color}
+                  onChange={(swatch) =>
+                    updateMap(
+                      (m) => ({
+                        ...m,
+                        edges: m.edges.map((ed) =>
+                          ed.id === selectedEdge.id ? {...ed, color: swatch} : ed
+                        ),
+                      }),
+                      true
+                    )
+                  }
+                  swatches={COLOR_SWATCHES}
+                  size="sm"
+                  showHexInput
+                  ariaLabel="Edge color"
+                />
               </div>
               <button
                 type="button"

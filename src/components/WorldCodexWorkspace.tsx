@@ -8,6 +8,7 @@ import {
   Gem,
   ImagePlus,
   Languages,
+  LayoutTemplate,
   Leaf,
   MapPin,
   Pin,
@@ -33,8 +34,11 @@ import type {
 import {createSampleWorldEntries} from '../utils/generatorsData.ts';
 import {getImageFrameStyle} from '../utils/imageFrame.ts';
 import {generateId, stripHtml, type FlatNoteRef} from '../utils/storage.ts';
+import {addUserTemplate, type UnifiedTemplate} from '../utils/templates.ts';
+import {ColorSwatchPicker} from './ColorSwatchPicker.tsx';
 import {ImageCropModal, readFileAsRawDataUrl} from './ImageCropModal.tsx';
 import {PresetImagePicker} from './PresetImagePicker.tsx';
+import {TemplatesModal} from './TemplatesModal.tsx';
 import {WorldDictionariesView} from './WorldDictionariesView.tsx';
 
 interface WorldCodexWorkspaceProps {
@@ -176,6 +180,7 @@ export function WorldCodexWorkspace({
   });
 
   const [cropSrc, setCropSrc] = useState<string | null>(null);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const visibleEntries = useMemo(() => {
@@ -309,6 +314,53 @@ export function WorldCodexWorkspace({
       imageFrame: entry.imageFrame,
     });
     setModalOpen(true);
+  };
+
+  const handleApplyWorldTemplate = (tpl: UnifiedTemplate) => {
+    if (!tpl.world) return;
+    const w = tpl.world;
+    setEditingId(null);
+    setDraft({
+      kind: w.kind,
+      name: '',
+      subtype: w.subtype ?? '',
+      rarity: w.rarity ?? 'Common',
+      origin: w.origin ?? '',
+      summary: w.summary ?? '',
+      properties: w.properties ?? '',
+      costOrDrawback: w.costOrDrawback ?? '',
+      notes: w.notes ?? '',
+      tagsInput: w.tags.join(', '),
+      color: w.color,
+      imageUrl: undefined,
+      imageFrame: undefined,
+    });
+    setModalOpen(true);
+  };
+
+  const handleSaveDraftAsTemplate = () => {
+    const label = draft.name.trim() || `${getCategoryMeta(draft.kind).shortLabel} Template`;
+    addUserTemplate({
+      scope: 'world',
+      name: label,
+      description: draft.summary.trim() || `Reusable ${getCategoryMeta(draft.kind).label} prompt`,
+      world: {
+        kind: draft.kind,
+        subtype: draft.subtype.trim() || undefined,
+        rarity: draft.rarity || undefined,
+        origin: draft.origin.trim() || undefined,
+        summary: draft.summary.trim() || undefined,
+        properties: draft.properties.trim() || undefined,
+        costOrDrawback: draft.costOrDrawback.trim() || undefined,
+        notes: draft.notes.trim() || undefined,
+        tags: draft.tagsInput
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+        color: draft.color,
+      },
+    });
+    onNotice(`Saved "${label}" as a reusable template.`);
   };
 
   const handleAddCustomCategory = (e: React.FormEvent) => {
@@ -556,6 +608,15 @@ export function WorldCodexWorkspace({
                   className="glass-input w-full py-1.5 pl-8 pr-6 text-xs outline-none"
                 />
               </div>
+              <button
+                type="button"
+                onClick={() => setTemplatesOpen(true)}
+                className="glass-btn px-3 py-1.5 text-xs font-medium whitespace-nowrap"
+                title="Start from a World DB template"
+              >
+                <LayoutTemplate className="h-3.5 w-3.5" />
+                Templates
+              </button>
               <button
                 type="button"
                 onClick={() => openCreate()}
@@ -874,18 +935,16 @@ export function WorldCodexWorkspace({
               </label>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 text-[11px] text-zinc-500">Color</span>
-              {COLOR_SWATCHES.map((swatch) => (
-                <button
-                  key={swatch}
-                  type="button"
-                  onClick={() => setDraft((d) => ({...d, color: swatch}))}
-                  className={`h-5 w-5 rounded-full ${draft.color === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
-                  style={{backgroundColor: swatch}}
-                  aria-label={`Color ${swatch}`}
-                />
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] text-zinc-500">Color</span>
+              <ColorSwatchPicker
+                value={draft.color}
+                onChange={(swatch) => setDraft((d) => ({...d, color: swatch}))}
+                swatches={COLOR_SWATCHES}
+                size="xs"
+                showHexInput
+                ariaLabel="Entry color"
+              />
             </div>
 
             <input
@@ -1022,22 +1081,31 @@ export function WorldCodexWorkspace({
               )}
 
             <div className="flex items-center justify-between pt-1">
-              {editingId ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {editingId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeEntries(entries.filter((item) => item.id !== editingId));
+                      setModalOpen(false);
+                      onNotice('Entry deleted.');
+                    }}
+                    className="glass-btn px-3 py-1.5 text-xs text-red-600 dark:text-red-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    onChangeEntries(entries.filter((item) => item.id !== editingId));
-                    setModalOpen(false);
-                    onNotice('Entry deleted.');
-                  }}
-                  className="glass-btn px-3 py-1.5 text-xs text-red-600 dark:text-red-400"
+                  onClick={handleSaveDraftAsTemplate}
+                  className="glass-btn px-3 py-1.5 text-xs font-medium"
+                  title="Save these fields as a reusable starter template"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Delete
+                  <LayoutTemplate className="h-3.5 w-3.5" />
+                  Save Template
                 </button>
-              ) : (
-                <span />
-              )}
+              </div>
               <div className="flex gap-2">
                 <button type="button" onClick={() => setModalOpen(false)} className="glass-btn px-4 py-1.5 text-xs font-medium">
                   Cancel
@@ -1096,18 +1164,16 @@ export function WorldCodexWorkspace({
                 className="glass-input w-full px-3 py-1.5 text-xs outline-none"
               />
               <div className="flex items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="text-[11px] text-zinc-500">Color</span>
-                  {COLOR_SWATCHES.map((swatch) => (
-                    <button
-                      key={swatch}
-                      type="button"
-                      onClick={() => setNewCatColor(swatch)}
-                      className={`h-5 w-5 rounded-full ${newCatColor === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
-                      style={{backgroundColor: swatch}}
-                      aria-label={`Color ${swatch}`}
-                    />
-                  ))}
+                  <ColorSwatchPicker
+                    value={newCatColor}
+                    onChange={setNewCatColor}
+                    swatches={COLOR_SWATCHES}
+                    size="xs"
+                    showHexInput
+                    ariaLabel="Category color"
+                  />
                 </div>
                 <button
                   type="submit"
@@ -1234,6 +1300,13 @@ export function WorldCodexWorkspace({
           setDraft((d) => ({...d, imageUrl: dataUrl, imageFrame: frame}));
           setCropSrc(null);
         }}
+      />
+      <TemplatesModal
+        open={templatesOpen}
+        initialScope="world"
+        customWorldCategories={customCategories}
+        onApplyTemplate={handleApplyWorldTemplate}
+        onClose={() => setTemplatesOpen(false)}
       />
         </>
       )}

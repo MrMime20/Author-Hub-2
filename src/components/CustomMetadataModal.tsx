@@ -3,6 +3,7 @@ import {Check, Plus, Tags, Trash2, X} from 'lucide-react';
 import type {CustomMetadataCategory} from '../types.ts';
 import {ACCENT_SWATCHES} from '../utils/coverPresets.ts';
 import {generateId} from '../utils/storage.ts';
+import {ColorSwatchPicker} from './ColorSwatchPicker.tsx';
 
 interface CustomMetadataModalProps {
   open: boolean;
@@ -171,27 +172,14 @@ export function CustomMetadataModal({
             <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
               Color
             </span>
-            <div className="flex flex-wrap gap-1.5">
-              {ACCENT_SWATCHES.map((hex) => {
-                const selected = newCategoryColor.toLowerCase() === hex.toLowerCase();
-                return (
-                  <button
-                    key={hex}
-                    type="button"
-                    onClick={() => setNewCategoryColor(hex)}
-                    aria-label={`Select color ${hex}`}
-                    className={`flex h-4.5 w-4.5 items-center justify-center rounded-full border transition-transform hover:scale-110 ${
-                      selected
-                        ? 'border-white ring-2 ring-[#007AFF]/60'
-                        : 'border-white/40 dark:border-white/20'
-                    }`}
-                    style={{backgroundColor: hex}}
-                  >
-                    {selected && <Check className="h-2.5 w-2.5 text-white" />}
-                  </button>
-                );
-              })}
-            </div>
+            <ColorSwatchPicker
+              value={newCategoryColor}
+              onChange={setNewCategoryColor}
+              swatches={ACCENT_SWATCHES}
+              size="xs"
+              showHexInput
+              ariaLabel="Category color"
+            />
           </div>
         </form>
 

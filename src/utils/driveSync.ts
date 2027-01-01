@@ -1,4 +1,9 @@
 import type {CodexState} from '../types.ts';
+import {
+  hydrateImagesFromDrive,
+  offloadImagesForDrive,
+  type DriveAssetManifest,
+} from './driveAssets.ts';
 import {parseImportedState} from './sanitize.ts';
 import {buildPersistPayload} from './storage.ts';
 
@@ -8,6 +13,79 @@ const GIS_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
 const DRIVE_SESSION_PREF_KEY = 'lorecodex_drive_session_pref';
+const DRIVE_SYNC_LOG_KEY = 'lorecodex_drive_sync_log_v1';
+const MAX_SYNC_LOG_ENTRIES = 8;
+
+export interface DriveSyncLogEntry {
+  id: string;
+  at: string;
+  action: 'upload' | 'download' | 'check';
+  ok: boolean;
+  durationMs: number;
+  bytes?: number;
+  projectCount?: number;
+  calendarCount?: number;
+  assetsUploaded?: number;
+  assetsReused?: number;
+  savedBytes?: number;
+  error?: string;
+}
+
+const syncLogListeners = new Set<() => void>();
+
+export function getDriveSyncLog(): DriveSyncLogEntry[] {
+  try {
+    const raw = localStorage.getItem(DRIVE_SYNC_LOG_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as DriveSyncLogEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function subscribeDriveSyncLog(listener: () => void): () => void {
+  syncLogListeners.add(listener);
+  return () => {
+    syncLogListeners.delete(listener);
+  };
+}
+
+function appendDriveSyncLog(entry: Omit<DriveSyncLogEntry, 'id' | 'at'>): void {
+  try {
+    const next: DriveSyncLogEntry = {
+      ...entry,
+      id: `sync_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      at: new Date().toISOString(),
+    };
+    const updated = [next, ...getDriveSyncLog()].slice(0, MAX_SYNC_LOG_ENTRIES);
+    localStorage.setItem(DRIVE_SYNC_LOG_KEY, JSON.stringify(updated));
+    syncLogListeners.forEach((fn) => {
+      try {
+        fn();
+      } catch {
+        // ignore listener errors
+      }
+    });
+  } catch {
+    // ignore storage limits
+  }
+}
+
+export function clearDriveSyncLog(): void {
+  try {
+    localStorage.removeItem(DRIVE_SYNC_LOG_KEY);
+    syncLogListeners.forEach((fn) => {
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
+    });
+  } catch {
+    // ignore
+  }
+}
 
 interface DriveSessionPref {
   connected: boolean;
@@ -350,40 +428,104 @@ function countCalendars(state: CodexState): number {
 }
 
 export async function pullBackupFromDrive(): Promise<DriveBackupPayload | null> {
-  const info = await findDriveFileInfo();
-  if (!info) {
-    console.info('[DriveSync] No existing backup file found in Drive.');
-    return null;
-  }
-
-  const res = await authorizedFetch(
-    `${DRIVE_API_BASE}/files/${encodeURIComponent(info.id)}?alt=media`
-  );
-  const text = await res.text();
-  if (!text.trim()) {
-    console.error('[DriveSync] Drive backup file was empty:', info.id);
-    throw new Error('The Google Drive backup file is empty or unreadable.');
-  }
-  const state = parseImportedState(text);
-  if (!state) {
-    console.error('[DriveSync] Failed to parse Drive backup JSON (bytes:', text.length, ')');
-    throw new Error(
-      'Could not parse your Google Drive backup file. Local data was kept safe so nothing is overwritten.'
-    );
-  }
-  let worldDictionaries: unknown[] | undefined;
+  const startedAt = Date.now();
   try {
-    const raw = JSON.parse(text) as {worldDictionaries?: unknown};
-    if (Array.isArray(raw?.worldDictionaries)) {
-      worldDictionaries = raw.worldDictionaries;
+    const info = await findDriveFileInfo();
+    if (!info) {
+      console.info('[DriveSync] No existing backup file found in Drive.');
+      appendDriveSyncLog({
+        action: 'check',
+        ok: true,
+        durationMs: Date.now() - startedAt,
+      });
+      return null;
     }
+
+    const res = await authorizedFetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(info.id)}?alt=media`
+    );
+    const text = await res.text();
+    if (!text.trim()) {
+      console.error('[DriveSync] Drive backup file was empty:', info.id);
+      throw new Error('The Google Drive backup file is empty or unreadable.');
+    }
+
+    let rawParsed: Record<string, unknown> | null = null;
+    let worldDictionaries: unknown[] | undefined;
+    let manifest: DriveAssetManifest | undefined;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object') {
+        rawParsed = parsed as Record<string, unknown>;
+        if (Array.isArray(rawParsed.worldDictionaries)) {
+          worldDictionaries = rawParsed.worldDictionaries;
+        }
+        if (
+          rawParsed.driveAssetManifest &&
+          typeof rawParsed.driveAssetManifest === 'object'
+        ) {
+          manifest = rawParsed.driveAssetManifest as DriveAssetManifest;
+        }
+      }
+    } catch (err) {
+      console.error('[DriveSync] Invalid JSON in Drive backup:', err);
+      throw new Error(
+        'Could not parse your Google Drive backup file. Local data was kept safe so nothing is overwritten.'
+      );
+    }
+
+    // Rehydrate offloaded drive-asset://<hash> refs back into full data:image/... strings
+    // BEFORE parseImportedState() validates the save file.
+    let hydratedText = text;
+    let restoredCount = 0;
+    let failedAssetCount = 0;
+    if (rawParsed && text.includes('drive-asset://')) {
+      const hydrateResult = await hydrateImagesFromDrive(
+        rawParsed,
+        manifest,
+        authorizedFetch,
+        DRIVE_API_BASE
+      );
+      restoredCount = hydrateResult.restoredCount;
+      failedAssetCount = hydrateResult.failedCount;
+      hydratedText = JSON.stringify(rawParsed);
+    }
+
+    const state = parseImportedState(hydratedText);
+    if (!state) {
+      console.error('[DriveSync] Failed to parse Drive backup JSON (bytes:', text.length, ')');
+      throw new Error(
+        'Could not parse your Google Drive backup file. Local data was kept safe so nothing is overwritten.'
+      );
+    }
+
+    const calendarCount = countCalendars(state);
+    appendDriveSyncLog({
+      action: 'download',
+      ok: true,
+      durationMs: Date.now() - startedAt,
+      bytes: text.length,
+      projectCount: state.projects.length,
+      calendarCount,
+      assetsReused: restoredCount || undefined,
+      error:
+        failedAssetCount > 0
+          ? `${failedAssetCount} image asset(s) could not be loaded from Drive.`
+          : undefined,
+    });
+    console.info(
+      `[DriveSync] Pulled backup: ${state.projects.length} project(s), ${calendarCount} calendar(s), ${text.length.toLocaleString()} bytes${restoredCount ? `, restored ${restoredCount} asset(s)` : ''}.`
+    );
+    return {state, worldDictionaries, modifiedTime: info.modifiedTime};
   } catch (err) {
-    console.warn('[DriveSync] Could not parse optional worldDictionaries:', err);
+    appendDriveSyncLog({
+      action: 'download',
+      ok: false,
+      durationMs: Date.now() - startedAt,
+      error: err instanceof Error ? err.message : 'Drive pull failed',
+    });
+    throw err;
   }
-  console.info(
-    `[DriveSync] Pulled backup: ${state.projects.length} project(s), ${countCalendars(state)} calendar(s), ${text.length.toLocaleString()} bytes.`
-  );
-  return {state, worldDictionaries, modifiedTime: info.modifiedTime};
 }
 
 export async function pullStateFromDrive(): Promise<CodexState | null> {
@@ -395,73 +537,139 @@ export async function pushStateToDrive(
   worldDictionaries?: unknown[],
   retriedAfter404 = false
 ): Promise<string> {
+  const startedAt = Date.now();
   const baseState = buildPersistPayload(state);
-  const fileId = cachedFileId ?? (await findDriveFileId());
-  const metadata = {
-    name: DRIVE_FILENAME,
-    mimeType: 'application/json',
-  };
-  const payload =
-    worldDictionaries && worldDictionaries.length > 0
-      ? {...baseState, worldDictionaries}
-      : baseState;
-  let fileContent: string;
-  try {
-    fileContent = JSON.stringify(payload);
-  } catch (err) {
-    console.error('[DriveSync] Failed to serialize library for Google Drive:', err);
-    throw new Error('Could not prepare your library for Google Drive upload (serialization error).');
-  }
-
-  const boundary = `lorecodex-${Date.now()}`;
-  const body = [
-    `--${boundary}`,
-    'Content-Type: application/json; charset=UTF-8',
-    '',
-    JSON.stringify(metadata),
-    `--${boundary}`,
-    'Content-Type: application/json; charset=UTF-8',
-    '',
-    fileContent,
-    `--${boundary}--`,
-  ].join('\r\n');
-
-  const url = fileId
-    ? `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(fileId)}?uploadType=multipart`
-    : `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart`;
-  const method = fileId ? 'PATCH' : 'POST';
-
   const calendarCount = countCalendars(baseState);
-  let res: Response;
+  let fileContent = '';
+  let uploadedAssets = 0;
+  let reusedAssets = 0;
+  let savedBytes = 0;
+
   try {
-    res = await authorizedFetch(url, {
-      method,
-      headers: {
-        'Content-Type': `multipart/related; boundary="${boundary}"`,
-      },
-      body,
-    });
-  } catch (err) {
-    const status = (err as {status?: number})?.status;
-    if (status === 404 && fileId && !retriedAfter404) {
-      console.warn('[DriveSync] Cached Drive file ID returned 404; re-searching and retrying upload.', fileId);
-      cachedFileId = null;
-      return pushStateToDrive(state, worldDictionaries, true);
+    const fileId = cachedFileId ?? (await findDriveFileId());
+    const metadata = {
+      name: DRIVE_FILENAME,
+      mimeType: 'application/json',
+    };
+
+    // Safely offload large images (>8KB) to individual files in AuthorHub_Assets
+    // on a CLONED Drive-only payload. Live state, localStorage, and exports remain untouched.
+    let driveState: CodexState = baseState;
+    let driveAssetManifest: DriveAssetManifest | undefined;
+    try {
+      const offloaded = await offloadImagesForDrive(
+        baseState,
+        authorizedFetch,
+        DRIVE_API_BASE,
+        DRIVE_UPLOAD_BASE
+      );
+      driveState = offloaded.state;
+      if (Object.keys(offloaded.manifest).length > 0) {
+        driveAssetManifest = offloaded.manifest;
+      }
+      uploadedAssets = offloaded.uploadedCount;
+      reusedAssets = offloaded.reusedCount;
+      savedBytes = offloaded.savedBytes;
+    } catch (assetErr) {
+      console.warn(
+        '[DriveSync] Asset offloading skipped; uploading inline JSON instead:',
+        assetErr
+      );
+      driveState = baseState;
+      driveAssetManifest = undefined;
     }
+
+    const payload: Record<string, unknown> = {...driveState};
+    if (worldDictionaries && worldDictionaries.length > 0) {
+      payload.worldDictionaries = worldDictionaries;
+    }
+    if (driveAssetManifest) {
+      payload.driveAssetManifest = driveAssetManifest;
+    }
+
+    try {
+      fileContent = JSON.stringify(payload);
+    } catch (err) {
+      console.error('[DriveSync] Failed to serialize library for Google Drive:', err);
+      throw new Error(
+        'Could not prepare your library for Google Drive upload (serialization error).'
+      );
+    }
+
+    const boundary = `lorecodex-${Date.now()}`;
+    const body = [
+      `--${boundary}`,
+      'Content-Type: application/json; charset=UTF-8',
+      '',
+      JSON.stringify(metadata),
+      `--${boundary}`,
+      'Content-Type: application/json; charset=UTF-8',
+      '',
+      fileContent,
+      `--${boundary}--`,
+    ].join('\r\n');
+
+    const url = fileId
+      ? `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(fileId)}?uploadType=multipart`
+      : `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart`;
+    const method = fileId ? 'PATCH' : 'POST';
+
+    let res: Response;
+    try {
+      res = await authorizedFetch(url, {
+        method,
+        headers: {
+          'Content-Type': `multipart/related; boundary="${boundary}"`,
+        },
+        body,
+      });
+    } catch (err) {
+      const status = (err as {status?: number})?.status;
+      if (status === 404 && fileId && !retriedAfter404) {
+        console.warn(
+          '[DriveSync] Cached Drive file ID returned 404; re-searching and retrying upload.',
+          fileId
+        );
+        cachedFileId = null;
+        return pushStateToDrive(state, worldDictionaries, true);
+      }
+      throw err;
+    }
+
+    const data = (await res.json()) as {id?: string};
+    if (typeof data.id === 'string') {
+      cachedFileId = data.id;
+    }
+    recordDriveSyncTime();
+    appendDriveSyncLog({
+      action: 'upload',
+      ok: true,
+      durationMs: Date.now() - startedAt,
+      bytes: fileContent.length,
+      projectCount: baseState.projects.length,
+      calendarCount,
+      assetsUploaded: uploadedAssets || undefined,
+      assetsReused: reusedAssets || undefined,
+      savedBytes: savedBytes || undefined,
+    });
+    console.info(
+      `[DriveSync] Uploaded backup (${method}): ${baseState.projects.length} project(s), ${calendarCount} calendar(s), ${fileContent.length.toLocaleString()} bytes${savedBytes ? ` (saved ${savedBytes.toLocaleString()} bytes via image assets)` : ''}.`
+    );
+    return cachedFileId ?? '';
+  } catch (err) {
     console.error(
-      `[DriveSync] Upload failed (${method}, ${baseState.projects.length} projects, ${calendarCount} calendars, ${fileContent.length.toLocaleString()} bytes):`,
+      `[DriveSync] Upload failed (${baseState.projects.length} projects, ${calendarCount} calendars, ${fileContent.length.toLocaleString()} bytes):`,
       err
     );
+    appendDriveSyncLog({
+      action: 'upload',
+      ok: false,
+      durationMs: Date.now() - startedAt,
+      bytes: fileContent ? fileContent.length : undefined,
+      projectCount: baseState.projects.length,
+      calendarCount,
+      error: err instanceof Error ? err.message : 'Drive upload failed',
+    });
     throw err;
   }
-
-  const data = (await res.json()) as {id?: string};
-  if (typeof data.id === 'string') {
-    cachedFileId = data.id;
-  }
-  recordDriveSyncTime();
-  console.info(
-    `[DriveSync] Uploaded backup (${method}): ${baseState.projects.length} project(s), ${calendarCount} calendar(s), ${fileContent.length.toLocaleString()} bytes.`
-  );
-  return cachedFileId ?? '';
 }

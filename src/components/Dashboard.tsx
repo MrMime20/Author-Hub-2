@@ -5,6 +5,7 @@ import {
   Download,
   Image as ImageIcon,
   LayoutGrid,
+  LayoutTemplate,
   Link2,
   List,
   Moon,
@@ -25,6 +26,7 @@ import {
   countProjectWords,
   formatRelativeDate,
 } from '../utils/storage.ts';
+import {DriveSyncStatusPopover} from './DriveSyncStatusPopover.tsx';
 import {ProjectCover} from './ProjectCover.tsx';
 
 type SortOption = 'updated' | 'title' | 'words' | 'status';
@@ -50,6 +52,7 @@ interface DashboardProps {
   onTriggerImport: () => void;
   onGoogleAuthClick: () => void;
   onManualDriveSync: () => void;
+  onOpenTemplates?: () => void;
 }
 
 const STATUS_ORDER: Record<string, number> = {
@@ -79,6 +82,7 @@ export function Dashboard({
   onTriggerImport,
   onGoogleAuthClick,
   onManualDriveSync,
+  onOpenTemplates,
 }: DashboardProps) {
   const [query, setQuery] = useState('');
   const [selectedShelf, setSelectedShelf] = useState<string>('All');
@@ -248,6 +252,17 @@ export function Dashboard({
           >
             {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
+          {onOpenTemplates && (
+            <button
+              type="button"
+              onClick={onOpenTemplates}
+              title="Start from a book, character, or lore template"
+              className="glass-btn px-3 py-1.5 text-xs font-medium"
+            >
+              <LayoutTemplate className="h-3.5 w-3.5" />
+              Templates
+            </button>
+          )}
           <button
             type="button"
             onClick={onCreateProject}
@@ -286,7 +301,17 @@ export function Dashboard({
                   <span aria-hidden="true">·</span>
                   <span>{totals.words.toLocaleString()} words</span>
                   <span aria-hidden="true">·</span>
-                  <span>{driveStatus}</span>
+                  <DriveSyncStatusPopover
+                    statusLabel={driveStatus}
+                    connected={driveSignedIn}
+                    syncing={driveBusy}
+                    hasError={/fail|error|couldn't|could not/i.test(driveStatus)}
+                    projects={projects}
+                    onSyncNow={driveSignedIn ? onManualDriveSync : undefined}
+                    onExportBackup={onExportBackup}
+                    placement="bottom"
+                    variant="dashboard"
+                  />
                 </p>
               </div>
 

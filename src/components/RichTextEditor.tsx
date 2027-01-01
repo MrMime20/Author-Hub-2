@@ -999,7 +999,7 @@ export function RichTextEditor({
               if (cancelled) return;
               const clean = sanitizeHtml(editor.getContent());
               onChangeRef.current(noteIdRef.current, clean);
-            }, 130);
+            }, 350);
           };
 
           let recentSpecial: {kind: 'paste' | 'cut' | 'undo'; at: number} | null = null;

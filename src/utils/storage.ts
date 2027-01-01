@@ -11,7 +11,9 @@ import type {
   Project,
   StoryMap,
   Timeline,
+  WorldCalendar,
   WorldEntry,
+  WorldEntryCategory,
   WritingSession,
 } from '../types.ts';
 import {COVER_PRESETS} from './coverPresets.ts';
@@ -113,12 +115,18 @@ function sanitizeProject(raw: Partial<Project>, index: number): Project {
       ? (raw.customMetadataCategories as CustomMetadataCategory[])
       : [],
     timelines: Array.isArray(raw.timelines) ? (raw.timelines as Timeline[]) : [],
+    ...(Array.isArray(raw.calendars) && raw.calendars.length > 0
+      ? {calendars: raw.calendars as WorldCalendar[]}
+      : {}),
     mindMaps: Array.isArray(raw.mindMaps) ? (raw.mindMaps as MindMap[]) : [],
     maps: Array.isArray(raw.maps) ? (raw.maps as StoryMap[]) : [],
     corkboards: Array.isArray(raw.corkboards) ? (raw.corkboards as Corkboard[]) : undefined,
     markovLists: Array.isArray(raw.markovLists) ? (raw.markovLists as MarkovList[]) : [],
     savedIdeas: Array.isArray(raw.savedIdeas) ? (raw.savedIdeas as string[]) : [],
     worldEntries: Array.isArray(raw.worldEntries) ? (raw.worldEntries as WorldEntry[]) : [],
+    ...(Array.isArray(raw.worldCategories) && raw.worldCategories.length > 0
+      ? {worldCategories: raw.worldCategories as WorldEntryCategory[]}
+      : {}),
     writingSessions: Array.isArray(raw.writingSessions)
       ? (raw.writingSessions as WritingSession[])
       : [],
@@ -403,15 +411,24 @@ export function updateNodeById(
   id: string,
   updater: (node: CodexNode) => CodexNode
 ): CodexNode[] {
-  return nodes.map((node) => {
+  let changed = false;
+  const next = nodes.map((node) => {
     if (node.id === id) {
-      return updater(node);
+      const updated = updater(node);
+      if (updated !== node) changed = true;
+      return updated;
     }
     if (node.type === 'folder') {
-      return {...node, children: updateNodeById(node.children, id, updater)};
+      const nextChildren = updateNodeById(node.children, id, updater);
+      if (nextChildren !== node.children) {
+        changed = true;
+        return {...node, children: nextChildren};
+      }
+      return node;
     }
     return node;
   });
+  return changed ? next : nodes;
 }
 
 export function insertChildNode(
@@ -641,11 +658,18 @@ export function countCodexTotals(nodes: CodexNode[]): {notes: number; folders: n
   return {notes, folders};
 }
 
+const fileNodeWordCountCache = new WeakMap<FileNode, number>();
+
 export function countProjectWords(nodes: CodexNode[]): number {
   let total = 0;
   for (const node of nodes) {
     if (node.type === 'file') {
-      total += countWordStats(node.content).words;
+      let cached = fileNodeWordCountCache.get(node);
+      if (cached === undefined) {
+        cached = countWordStats(node.content).words;
+        fileNodeWordCountCache.set(node, cached);
+      }
+      total += cached;
     } else {
       total += countProjectWords(node.children);
     }

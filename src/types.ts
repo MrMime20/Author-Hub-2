@@ -383,7 +383,7 @@ export interface MarkovList {
   entries: string[];
 }
 
-export type WorldEntryKind =
+export type BuiltInWorldEntryKind =
   | 'species'
   | 'material'
   | 'spell'
@@ -391,6 +391,16 @@ export type WorldEntryKind =
   | 'faction'
   | 'item'
   | 'culture';
+
+export type WorldEntryKind = BuiltInWorldEntryKind | (string & {});
+
+/** Optional user-defined custom category for the World Database */
+export interface WorldEntryCategory {
+  id: string;
+  label: string;
+  color: string;
+  subtypes?: string[];
+}
 
 export interface WritingSession {
   id: string;
@@ -534,6 +544,7 @@ export interface Project {
   markovLists?: MarkovList[];
   savedIdeas?: string[];
   worldEntries?: WorldEntry[];
+  worldCategories?: WorldEntryCategory[];
   writingSessions?: WritingSession[];
   wordGoal?: number;
   dailyWordGoal?: number;

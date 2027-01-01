@@ -17,10 +17,19 @@ import {
   Shield,
   Sparkles,
   Sword,
+  Tag,
   Trash2,
   X,
 } from 'lucide-react';
-import type {ImageFrame, MindMap, StoryMap, WorldEntry, WorldEntryKind} from '../types.ts';
+import type {
+  BuiltInWorldEntryKind,
+  ImageFrame,
+  MindMap,
+  StoryMap,
+  WorldEntry,
+  WorldEntryCategory,
+  WorldEntryKind,
+} from '../types.ts';
 import {createSampleWorldEntries} from '../utils/generatorsData.ts';
 import {getImageFrameStyle} from '../utils/imageFrame.ts';
 import {generateId, stripHtml, type FlatNoteRef} from '../utils/storage.ts';
@@ -33,6 +42,8 @@ interface WorldCodexWorkspaceProps {
   initialTab?: 'codex' | 'dictionaries' | null;
   onConsumeInitialTab?: () => void;
   entries: WorldEntry[];
+  customCategories?: WorldEntryCategory[];
+  onChangeCustomCategories?: (next: WorldEntryCategory[]) => void;
   notes?: FlatNoteRef[];
   maps?: StoryMap[];
   mindMaps?: MindMap[];
@@ -45,8 +56,18 @@ interface WorldCodexWorkspaceProps {
   onNotice: (text: string, tone?: 'info' | 'error') => void;
 }
 
+const BUILTIN_KINDS: BuiltInWorldEntryKind[] = [
+  'species',
+  'material',
+  'item',
+  'spell',
+  'place',
+  'faction',
+  'culture',
+];
+
 const KIND_META: Record<
-  WorldEntryKind,
+  BuiltInWorldEntryKind,
   {label: string; shortLabel: string; color: string; subtypes: string[]}
 > = {
   species: {
@@ -101,6 +122,8 @@ export function WorldCodexWorkspace({
   initialTab = null,
   onConsumeInitialTab,
   entries,
+  customCategories = [],
+  onChangeCustomCategories,
   notes = [],
   maps = [],
   mindMaps = [],
@@ -116,6 +139,12 @@ export function WorldCodexWorkspace({
   const [filterKind, setFilterKind] = useState<'all' | WorldEntryKind>('all');
   const [query, setQuery] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
+  const [categoryModalOpen, setCategoryModalOpen] = useState(false);
+  const [newCatLabel, setNewCatLabel] = useState('');
+  const [newCatColor, setNewCatColor] = useState(COLOR_SWATCHES[0]);
+  const [newCatSubtypes, setNewCatSubtypes] = useState('');
+  const [deleteCatTargetId, setDeleteCatTargetId] = useState<string | null>(null);
+  const [reassignTargetKind, setReassignTargetKind] = useState<WorldEntryKind>('item');
   const [presetPickerOpen, setPresetPickerOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<{
@@ -193,12 +222,60 @@ export function WorldCodexWorkspace({
     return {notes: linkedNotes, maps: linkedMaps, mindMaps: linkedMindMaps};
   }, [editingId, entries, notes, maps, mindMaps]);
 
+  const customCategoryById = useMemo(() => {
+    const map = new Map<string, WorldEntryCategory>();
+    for (const c of customCategories) map.set(c.id, c);
+    return map;
+  }, [customCategories]);
+
+  const getCategoryMeta = (
+    kind: WorldEntryKind
+  ): {label: string; shortLabel: string; color: string; subtypes: string[]; isCustom: boolean} => {
+    if (Object.prototype.hasOwnProperty.call(KIND_META, kind)) {
+      const m = KIND_META[kind as BuiltInWorldEntryKind];
+      return {...m, isCustom: false};
+    }
+    const custom = customCategoryById.get(kind);
+    if (custom) {
+      return {
+        label: custom.label,
+        shortLabel: custom.label,
+        color: custom.color,
+        subtypes: custom.subtypes ?? [],
+        isCustom: true,
+      };
+    }
+    return {
+      label: 'Custom',
+      shortLabel: 'Custom',
+      color: '#475569',
+      subtypes: [],
+      isCustom: true,
+    };
+  };
+
+  const allCategoryTabs = useMemo(
+    () => [
+      {id: 'all' as const, label: 'All'},
+      {id: 'species' as WorldEntryKind, label: 'Species'},
+      {id: 'material' as WorldEntryKind, label: 'Materials'},
+      {id: 'item' as WorldEntryKind, label: 'Items'},
+      {id: 'spell' as WorldEntryKind, label: 'Spells'},
+      {id: 'place' as WorldEntryKind, label: 'Places'},
+      {id: 'faction' as WorldEntryKind, label: 'Factions'},
+      {id: 'culture' as WorldEntryKind, label: 'Cultures'},
+      ...customCategories.map((c) => ({id: c.id as WorldEntryKind, label: c.label})),
+    ],
+    [customCategories]
+  );
+
   const openCreate = (kind: WorldEntryKind = filterKind === 'all' ? 'species' : filterKind) => {
+    const meta = getCategoryMeta(kind);
     setEditingId(null);
     setDraft({
       kind,
       name: '',
-      subtype: KIND_META[kind].subtypes[0],
+      subtype: meta.subtypes[0] ?? '',
       rarity: 'Common',
       origin: '',
       summary: '',
@@ -206,7 +283,7 @@ export function WorldCodexWorkspace({
       costOrDrawback: '',
       notes: '',
       tagsInput: '',
-      color: KIND_META[kind].color,
+      color: meta.color,
       imageUrl: undefined,
       imageFrame: undefined,
     });
@@ -214,11 +291,12 @@ export function WorldCodexWorkspace({
   };
 
   const openEdit = (entry: WorldEntry) => {
+    const meta = getCategoryMeta(entry.kind);
     setEditingId(entry.id);
     setDraft({
       kind: entry.kind,
       name: entry.name,
-      subtype: entry.subtype ?? KIND_META[entry.kind].subtypes[0],
+      subtype: entry.subtype ?? meta.subtypes[0] ?? '',
       rarity: entry.rarity ?? 'Common',
       origin: entry.origin ?? '',
       summary: entry.summary ?? '',
@@ -231,6 +309,71 @@ export function WorldCodexWorkspace({
       imageFrame: entry.imageFrame,
     });
     setModalOpen(true);
+  };
+
+  const handleAddCustomCategory = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onChangeCustomCategories) return;
+    const label = newCatLabel.trim().slice(0, 40);
+    if (!label) {
+      onNotice('Enter a category name first.', 'error');
+      return;
+    }
+    const lower = label.toLowerCase();
+    const dupBuiltIn = BUILTIN_KINDS.some(
+      (k) => KIND_META[k].label.toLowerCase() === lower || KIND_META[k].shortLabel.toLowerCase() === lower
+    );
+    const dupCustom = customCategories.some((c) => c.label.toLowerCase() === lower);
+    if (dupBuiltIn || dupCustom) {
+      onNotice(`A category named "${label}" already exists.`, 'error');
+      return;
+    }
+    const subtypes = Array.from(
+      new Set(
+        newCatSubtypes
+          .split(',')
+          .map((s) => s.trim().slice(0, 40))
+          .filter(Boolean)
+      )
+    ).slice(0, 30);
+    const created: WorldEntryCategory = {
+      id: generateId('wcat'),
+      label,
+      color: newCatColor,
+      ...(subtypes.length > 0 ? {subtypes} : {}),
+    };
+    onChangeCustomCategories([...customCategories, created]);
+    setNewCatLabel('');
+    setNewCatSubtypes('');
+    setFilterKind(created.id);
+    onNotice(`Added category "${label}".`);
+  };
+
+  const handleRequestDeleteCategory = (catId: string) => {
+    const count = entries.filter((e) => e.kind === catId).length;
+    if (count === 0) {
+      onChangeCustomCategories?.(customCategories.filter((c) => c.id !== catId));
+      if (filterKind === catId) setFilterKind('all');
+      onNotice('Category removed.');
+      return;
+    }
+    setReassignTargetKind('item');
+    setDeleteCatTargetId(catId);
+  };
+
+  const handleConfirmDeleteCategory = (catId: string) => {
+    const cat = customCategoryById.get(catId);
+    onChangeEntries(
+      entries.map((entry) =>
+        entry.kind === catId ? {...entry, kind: reassignTargetKind} : entry
+      )
+    );
+    onChangeCustomCategories?.(customCategories.filter((c) => c.id !== catId));
+    if (filterKind === catId) setFilterKind('all');
+    setDeleteCatTargetId(null);
+    onNotice(
+      `Removed "${cat?.label ?? 'Category'}" and moved its entries to ${getCategoryMeta(reassignTargetKind).shortLabel}.`
+    );
   };
 
   const onConsumeFocusEntryRef = useRef(onConsumeFocusEntry);
@@ -349,7 +492,8 @@ export function WorldCodexWorkspace({
     if (kind === 'faction') return <Shield className={className} />;
     if (kind === 'item') return <Sword className={className} />;
     if (kind === 'culture') return <Crown className={className} />;
-    return <Sparkles className={className} />;
+    if (kind === 'spell') return <Sparkles className={className} />;
+    return <Tag className={className} />;
   };
 
   return (
@@ -433,31 +577,34 @@ export function WorldCodexWorkspace({
           <div className="dict-panel-enter shrink-0 border-b border-white/25 px-5 py-2 dark:border-white/[0.07]">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                {id: 'all', label: 'All'},
-                {id: 'species', label: 'Species'},
-                {id: 'material', label: 'Materials'},
-                {id: 'item', label: 'Items'},
-                {id: 'spell', label: 'Spells'},
-                {id: 'place', label: 'Places'},
-                {id: 'faction', label: 'Factions'},
-                {id: 'culture', label: 'Cultures'},
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setFilterKind(tab.id)}
-                className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
-                  filterKind === tab.id
-                    ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
-                    : 'text-zinc-600 hover:bg-zinc-900/[0.05] hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.08] dark:hover:text-white'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+                {allCategoryTabs.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFilterKind(tab.id)}
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-all ${
+                      filterKind === tab.id
+                        ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
+                        : 'text-zinc-600 hover:bg-zinc-900/[0.05] hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/[0.08] dark:hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+                {onChangeCustomCategories && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteCatTargetId(null);
+                      setCategoryModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full border border-dashed border-zinc-400/55 px-3 py-1.5 text-xs font-medium text-zinc-600 transition-colors hover:border-[#007AFF] hover:text-[#0058B8] dark:border-white/25 dark:text-zinc-300 dark:hover:border-[#5AC8FA] dark:hover:text-white"
+                    title="Create or manage custom World DB categories"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Category
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -608,28 +755,31 @@ export function WorldCodexWorkspace({
             </div>
 
             {/* Kind Switcher */}
-            <div className="grid grid-cols-4 gap-1 rounded-xl bg-zinc-900/[0.06] p-1 sm:grid-cols-7 dark:bg-white/[0.08]">
-              {(['species', 'material', 'item', 'spell', 'place', 'faction', 'culture'] as const).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() =>
-                    setDraft((d) => ({
-                      ...d,
-                      kind: k,
-                      subtype: KIND_META[k].subtypes[0],
-                      color: KIND_META[k].color,
-                    }))
-                  }
-                  className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
-                    draft.kind === k
-                      ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
-                      : 'text-zinc-600 dark:text-zinc-300'
-                  }`}
-                >
-                  {KIND_META[k].shortLabel}
-                </button>
-              ))}
+            <div className="flex flex-wrap gap-1 rounded-xl bg-zinc-900/[0.06] p-1 dark:bg-white/[0.08]">
+              {[...BUILTIN_KINDS, ...customCategories.map((c) => c.id)].map((k) => {
+                const meta = getCategoryMeta(k);
+                return (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() =>
+                      setDraft((d) => ({
+                        ...d,
+                        kind: k,
+                        subtype: meta.subtypes[0] ?? '',
+                        color: meta.color,
+                      }))
+                    }
+                    className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      draft.kind === k
+                        ? 'bg-white text-[#0058B8] shadow-sm dark:bg-white/20 dark:text-white'
+                        : 'text-zinc-600 dark:text-zinc-300'
+                    }`}
+                  >
+                    {meta.shortLabel}
+                  </button>
+                );
+              })}
             </div>
 
             <div className="grid grid-cols-[1fr_auto_auto] gap-2">
@@ -703,7 +853,7 @@ export function WorldCodexWorkspace({
                   className="glass-input mt-0.5 w-full px-2.5 py-1.5 text-xs outline-none"
                 />
                 <datalist id="codex-subtypes">
-                  {KIND_META[draft.kind].subtypes.map((s) => (
+                  {getCategoryMeta(draft.kind).subtypes.map((s) => (
                     <option key={s} value={s} />
                   ))}
                 </datalist>
@@ -898,6 +1048,160 @@ export function WorldCodexWorkspace({
               </div>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Custom Categories Modal */}
+      {categoryModalOpen && onChangeCustomCategories && (
+        <div
+          className="animate-glass-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          onClick={() => setCategoryModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="animate-glass-modal max-h-[85vh] w-full max-w-md space-y-4 overflow-y-auto rounded-3xl border border-white/55 bg-white/96 p-5 shadow-2xl dark:border-white/15 dark:bg-zinc-900/96"
+          >
+            <div className="flex items-center justify-between">
+              <h3
+                className="text-lg font-semibold text-zinc-900 dark:text-zinc-50"
+                style={{fontFamily: 'var(--font-display)'}}
+              >
+                Custom Categories
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCategoryModalOpen(false)}
+                className="glass-icon-btn h-7 w-7"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddCustomCategory} className="space-y-2.5">
+              <input
+                type="text"
+                autoFocus
+                value={newCatLabel}
+                onChange={(e) => setNewCatLabel(e.target.value)}
+                placeholder="Category name (e.g. Vehicles, Deities, Laws)"
+                maxLength={40}
+                className="glass-input w-full px-3 py-2 text-xs outline-none"
+              />
+              <input
+                type="text"
+                value={newCatSubtypes}
+                onChange={(e) => setNewCatSubtypes(e.target.value)}
+                placeholder="Default subtypes (optional, comma-separated)"
+                className="glass-input w-full px-3 py-1.5 text-xs outline-none"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-zinc-500">Color</span>
+                  {COLOR_SWATCHES.map((swatch) => (
+                    <button
+                      key={swatch}
+                      type="button"
+                      onClick={() => setNewCatColor(swatch)}
+                      className={`h-5 w-5 rounded-full ${newCatColor === swatch ? 'ring-2 ring-zinc-900/70 dark:ring-white' : ''}`}
+                      style={{backgroundColor: swatch}}
+                      aria-label={`Color ${swatch}`}
+                    />
+                  ))}
+                </div>
+                <button
+                  type="submit"
+                  className="glass-btn-primary px-3.5 py-1.5 text-xs font-medium whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add
+                </button>
+              </div>
+            </form>
+
+            {customCategories.length > 0 ? (
+              <div className="space-y-2 border-t border-zinc-900/10 pt-3 dark:border-white/10">
+                {customCategories.map((cat) => {
+                  const count = entries.filter((e) => e.kind === cat.id).length;
+                  const confirming = deleteCatTargetId === cat.id;
+                  return (
+                    <div
+                      key={cat.id}
+                      className="rounded-2xl border border-zinc-900/10 bg-zinc-900/[0.03] px-3 py-2 dark:border-white/10 dark:bg-white/[0.04]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="h-3 w-3 shrink-0 rounded-full"
+                            style={{backgroundColor: cat.color}}
+                          />
+                          <span className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                            {cat.label}
+                          </span>
+                          <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                            {count}
+                          </span>
+                        </div>
+                        {!confirming && (
+                          <button
+                            type="button"
+                            onClick={() => handleRequestDeleteCategory(cat.id)}
+                            className="glass-icon-btn h-6 w-6 text-red-600 dark:text-red-400"
+                            title="Delete category"
+                            aria-label={`Delete ${cat.label}`}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                      {confirming && (
+                        <div className="mt-2 space-y-2 border-t border-zinc-900/10 pt-2 dark:border-white/10">
+                          <p className="text-[11px] text-zinc-600 dark:text-zinc-300">
+                            Move {count} existing {count === 1 ? 'entry' : 'entries'} to:
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <select
+                              value={reassignTargetKind}
+                              onChange={(e) => setReassignTargetKind(e.target.value)}
+                              className="glass-input flex-1 px-2 py-1 text-xs outline-none"
+                            >
+                              {BUILTIN_KINDS.map((k) => (
+                                <option
+                                  key={k}
+                                  value={k}
+                                  className="bg-white text-zinc-900 dark:bg-zinc-900 dark:text-zinc-100"
+                                >
+                                  {KIND_META[k].label}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteCatTargetId(null)}
+                              className="glass-btn px-2.5 py-1 text-xs"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmDeleteCategory(cat.id)}
+                              className="rounded-xl bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-700"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="border-t border-zinc-900/10 pt-3 text-center text-xs text-zinc-500 dark:border-white/10 dark:text-zinc-400">
+                Built-in categories stay untouched. Add your own above.
+              </p>
+            )}
+          </div>
         </div>
       )}
 

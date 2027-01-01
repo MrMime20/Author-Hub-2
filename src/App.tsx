@@ -151,6 +151,7 @@ import type {
   WallpaperPreferences,
   WorldCalendar,
   WorldEntry,
+  WorldEntryCategory,
   WorkspaceSection,
   WritingSession,
 } from './types.ts';
@@ -226,6 +227,7 @@ const EMPTY_MAPS: StoryMap[] = [];
 const EMPTY_MARKOV_LISTS: MarkovList[] = [];
 const EMPTY_SAVED_IDEAS: string[] = [];
 const EMPTY_WORLD_ENTRIES: WorldEntry[] = [];
+const EMPTY_WORLD_CATEGORIES: WorldEntryCategory[] = [];
 const EMPTY_WRITING_SESSIONS: WritingSession[] = [];
 
 const GLASS_MATERIAL = {
@@ -441,6 +443,7 @@ export default function App() {
   const activeMarkovLists = activeProject?.markovLists ?? EMPTY_MARKOV_LISTS;
   const activeSavedIdeas = activeProject?.savedIdeas ?? EMPTY_SAVED_IDEAS;
   const activeWorldEntries = activeProject?.worldEntries ?? EMPTY_WORLD_ENTRIES;
+  const activeWorldCategories = activeProject?.worldCategories ?? EMPTY_WORLD_CATEGORIES;
   const activeWritingSessions = activeProject?.writingSessions ?? EMPTY_WRITING_SESSIONS;
 
   const activeTimeline = useMemo(
@@ -817,7 +820,7 @@ export default function App() {
         }
       });
       maybeAutoBackup(snapshot, payload);
-    }, 900);
+    }, 1400);
   }, [state, driveSignedIn]);
 
   useEffect(() => {
@@ -926,6 +929,7 @@ export default function App() {
           setNotice({text: 'Uploaded newer local changes to Google Drive.', tone: 'info'});
         }
       } catch (err) {
+        console.error('[DriveSync] Failed to upload newer local changes during reconcile:', err);
         driveReadyRef.current = false;
         setDriveStatus('Drive sync failed');
         setNotice({
@@ -961,10 +965,18 @@ export default function App() {
         setDriveNeedsResume(false);
         try {
           await reconcileWithDrive({announceUpToDate: false});
-        } catch {
+        } catch (err) {
+          console.error('[DriveSync] Silent startup reconcile failed:', err);
           // Keep user connected even if offline check fails temporarily
           driveReadyRef.current = false;
-          setDriveStatus('Connected to Drive (offline)');
+          setDriveStatus('Connected to Drive (check failed)');
+          setNotice({
+            text:
+              err instanceof Error
+                ? err.message
+                : 'Could not check Google Drive right now. Local edits remain safe.',
+            tone: 'error',
+          });
         }
       } else {
         setDriveSignedIn(false);
@@ -994,17 +1006,18 @@ export default function App() {
       skipNextDrivePushRef.current = false;
       return;
     }
-    setSaveLabel('Syncing to Drive...');
     if (driveTimeoutRef.current !== null) {
       window.clearTimeout(driveTimeoutRef.current);
     }
     driveTimeoutRef.current = window.setTimeout(async () => {
+      setSaveLabel('Syncing to Drive...');
       try {
         await pushStateToDrive(state, loadDictionaryStore().dictionaries);
         const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
         setDriveStatus(`Synced to Drive (${time})`);
         setSaveLabel('Saved to Drive');
       } catch (err) {
+        console.error('[DriveSync] Auto-push failed:', err);
         const message = err instanceof Error ? err.message : 'Drive sync failed.';
         setDriveStatus('Drive sync paused');
         setSaveLabel('Saved locally');
@@ -1015,7 +1028,7 @@ export default function App() {
           setDriveNeedsResume(isDriveSessionRemembered());
         }
       }
-    }, 2000);
+    }, 4000);
 
     return () => {
       if (driveTimeoutRef.current !== null) {
@@ -1667,11 +1680,15 @@ export default function App() {
       characters: structuredClone(project.characters ?? []),
       customMetadataCategories: structuredClone(project.customMetadataCategories ?? []),
       timelines: structuredClone(project.timelines ?? []),
+      ...(project.calendars ? {calendars: structuredClone(project.calendars)} : {}),
       mindMaps: structuredClone(project.mindMaps ?? []),
       maps: structuredClone(project.maps ?? []),
       markovLists: structuredClone(project.markovLists ?? []),
       savedIdeas: structuredClone(project.savedIdeas ?? []),
       worldEntries: structuredClone(project.worldEntries ?? []),
+      ...(project.worldCategories
+        ? {worldCategories: structuredClone(project.worldCategories)}
+        : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -2238,6 +2255,15 @@ export default function App() {
   const handleChangeWorldEntries = (next: WorldEntry[]) => {
     const now = new Date().toISOString();
     updateActiveProject((proj) => ({...proj, updatedAt: now, worldEntries: next}));
+  };
+
+  const handleChangeWorldCategories = (next: WorldEntryCategory[]) => {
+    const now = new Date().toISOString();
+    updateActiveProject((proj) => ({
+      ...proj,
+      updatedAt: now,
+      ...(next.length > 0 ? {worldCategories: next} : {worldCategories: undefined}),
+    }));
   };
 
   const setWpmHint = (hint: string | null) => {
@@ -3551,6 +3577,7 @@ export default function App() {
         alwaysPromptIfRemoteExists: true,
       });
     } catch (err) {
+      console.error('[DriveSync] Sign-in or initial sync failed:', err);
       const message = err instanceof Error ? err.message : 'Google Drive sign-in failed.';
       driveReadyRef.current = false;
       setDriveSignedIn(false);
@@ -3572,6 +3599,7 @@ export default function App() {
     try {
       await reconcileWithDrive({announceUpToDate: true});
     } catch (err) {
+      console.error('[DriveSync] Manual sync failed:', err);
       const message = err instanceof Error ? err.message : 'Drive sync failed.';
       setDriveStatus('Drive sync error');
       setNotice({text: message, tone: 'error'});
@@ -5868,6 +5896,8 @@ export default function App() {
                     initialTab={codexInitialTab}
                     onConsumeInitialTab={() => setCodexInitialTab(null)}
                     entries={activeWorldEntries}
+                    customCategories={activeWorldCategories}
+                    onChangeCustomCategories={handleChangeWorldCategories}
                     notes={allBookNotes}
                     maps={activeMaps}
                     mindMaps={activeMindMaps}
@@ -6000,6 +6030,7 @@ export default function App() {
                 }
               })
               .catch((err) => {
+                console.error('[DriveSync] Overwrite remote failed:', err);
                 const message = err instanceof Error ? err.message : 'Drive sync failed.';
                 setDriveStatus('Drive sync error');
                 setNotice({text: message, tone: 'error'});

@@ -687,14 +687,28 @@ function validateCalendarEra(raw: unknown): CalendarEra | null {
 }
 
 function validateWorldCalendar(raw: unknown): WorldCalendar | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object') {
+    console.warn('[CalendarSanitize] Dropped non-object calendar entry:', raw);
+    return null;
+  }
   const c = raw as Record<string, unknown>;
-  if (typeof c.id !== 'string' || !c.id.trim()) return null;
+  if (typeof c.id !== 'string' || !c.id.trim()) {
+    console.warn('[CalendarSanitize] Dropped calendar missing valid id:', c.name);
+    return null;
+  }
   const now = new Date().toISOString();
   const eras = Array.isArray(c.eras)
     ? c.eras.map(validateCalendarEra).filter((era): era is CalendarEra => era !== null)
     : [];
-  if (eras.length === 0) return null;
+  if (Array.isArray(c.eras) && eras.length < c.eras.length) {
+    console.warn(
+      `[CalendarSanitize] Dropped ${c.eras.length - eras.length} invalid era(s) in calendar "${c.name ?? c.id}".`
+    );
+  }
+  if (eras.length === 0) {
+    console.warn('[CalendarSanitize] Dropped calendar with zero valid eras:', c.name ?? c.id);
+    return null;
+  }
   const currentDate = validateCalendarDateRef(c.currentDate);
   return {
     id: c.id.trim(),
@@ -1254,16 +1268,48 @@ function validateMarkovList(raw: unknown) {
   };
 }
 
-const ALLOWED_WORLD_KINDS = new Set(['species', 'material', 'spell', 'place']);
+const ALLOWED_WORLD_KINDS = new Set([
+  'species',
+  'material',
+  'spell',
+  'place',
+  'faction',
+  'item',
+  'culture',
+]);
 
-function validateWorldEntry(raw: unknown) {
+function validateWorldEntryCategory(raw: unknown): import('../types.ts').WorldEntryCategory | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = raw as Record<string, unknown>;
+  if (typeof c.id !== 'string' || !c.id.trim()) return null;
+  if (typeof c.label !== 'string' || !c.label.trim()) return null;
+  const subtypes = Array.isArray(c.subtypes)
+    ? Array.from(
+        new Set(
+          c.subtypes
+            .filter((s): s is string => typeof s === 'string')
+            .map((s) => s.trim().slice(0, 40))
+            .filter(Boolean)
+        )
+      ).slice(0, 30)
+    : undefined;
+  return {
+    id: c.id.trim().slice(0, 64),
+    label: c.label.trim().slice(0, 40),
+    color: sanitizeColor(c.color),
+    ...(subtypes && subtypes.length > 0 ? {subtypes} : {}),
+  };
+}
+
+function validateWorldEntry(raw: unknown, customKindIds?: Set<string>) {
   if (!raw || typeof raw !== 'object') return null;
   const w = raw as Record<string, unknown>;
   if (typeof w.id !== 'string' || typeof w.name !== 'string') return null;
   const now = new Date().toISOString();
+  const rawKind = typeof w.kind === 'string' ? w.kind.trim() : '';
   const kind =
-    typeof w.kind === 'string' && ALLOWED_WORLD_KINDS.has(w.kind)
-      ? (w.kind as import('../types.ts').WorldEntryKind)
+    rawKind && (ALLOWED_WORLD_KINDS.has(rawKind) || customKindIds?.has(rawKind))
+      ? (rawKind as import('../types.ts').WorldEntryKind)
       : 'species';
   const tags = Array.isArray(w.tags)
     ? Array.from(
@@ -1379,9 +1425,17 @@ function validateProject(raw: unknown): Project | null {
         )
       )
     : [];
+  const worldCategories = Array.isArray(candidate.worldCategories)
+    ? candidate.worldCategories
+        .map(validateWorldEntryCategory)
+        .filter(
+          (cat): cat is import('../types.ts').WorldEntryCategory => cat !== null
+        )
+    : undefined;
+  const customWorldKindIds = new Set((worldCategories ?? []).map((c) => c.id));
   const worldEntries = Array.isArray(candidate.worldEntries)
     ? candidate.worldEntries
-        .map(validateWorldEntry)
+        .map((we) => validateWorldEntry(we, customWorldKindIds))
         .filter((we): we is NonNullable<ReturnType<typeof validateWorldEntry>> => we !== null)
     : [];
   const writingSessions = Array.isArray(candidate.writingSessions)
@@ -1540,6 +1594,7 @@ function validateProject(raw: unknown): Project | null {
     markovLists,
     savedIdeas,
     worldEntries,
+    ...(worldCategories && worldCategories.length > 0 ? {worldCategories} : {}),
     writingSessions,
     ...(typeof candidate.wordGoal === 'number' &&
     Number.isFinite(candidate.wordGoal) &&

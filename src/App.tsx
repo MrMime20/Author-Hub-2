@@ -168,8 +168,11 @@ import {
   pullBackupFromDrive,
   pushStateToDrive,
   recordDriveSyncTime,
+  restoreDriveSnapshot,
+  saveDriveSnapshot,
   trySilentDriveReconnect,
   type DriveBackupPayload,
+  type DriveSnapshotInfo,
 } from './utils/driveSync.ts';
 import {
   getLatestProjectTimestamp,
@@ -874,7 +877,7 @@ export default function App() {
       await pushStateToDrive(localSnapshot, loadDictionaryStore().dictionaries);
       driveReadyRef.current = true;
       const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-      setDriveStatus(`Synced to Drive (${time})`);
+      setDriveStatus(`Synced · ${time}`);
       setSaveLabel('Saved to Drive');
       if (opts?.announceUpToDate) {
         setNotice({text: 'Uploaded library to Google Drive.', tone: 'info'});
@@ -931,7 +934,7 @@ export default function App() {
         await pushStateToDrive(latestStateRef.current, localDicts);
         recordDriveSyncTime();
         const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-        setDriveStatus(`Synced to Drive (${time})`);
+        setDriveStatus(`Synced · ${time}`);
         setSaveLabel('Saved to Drive');
         if (opts?.announceUpToDate) {
           setNotice({text: 'Uploaded newer local changes to Google Drive.', tone: 'info'});
@@ -952,7 +955,7 @@ export default function App() {
     driveReadyRef.current = true;
     recordDriveSyncTime();
     const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-    setDriveStatus(`Synced with Drive (${time})`);
+    setDriveStatus(`Synced · ${time}`);
     setSaveLabel('Saved to Drive');
     if (opts?.announceUpToDate) {
       setNotice({text: 'Already up to date with Google Drive.', tone: 'info'});
@@ -1022,7 +1025,7 @@ export default function App() {
       try {
         await pushStateToDrive(state, loadDictionaryStore().dictionaries);
         const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-        setDriveStatus(`Synced to Drive (${time})`);
+        setDriveStatus(`Synced · ${time}`);
         setSaveLabel('Saved to Drive');
       } catch (err) {
         console.error('[DriveSync] Auto-push failed:', err);
@@ -3729,6 +3732,64 @@ export default function App() {
     }
   };
 
+  const handleCompareWithDrive = async () => {
+    if (!driveSignedIn || driveBusy) return;
+    setDriveBusy(true);
+    setDriveStatus('Checking Drive...');
+    try {
+      await reconcileWithDrive({alwaysPromptIfRemoteExists: true, announceUpToDate: true});
+    } catch (err) {
+      console.error('[DriveSync] Version comparison failed:', err);
+      const message = err instanceof Error ? err.message : 'Could not compare with Google Drive.';
+      setDriveStatus('Drive sync error');
+      setNotice({text: message, tone: 'error'});
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  const handleSaveCloudSnapshot = async () => {
+    if (!driveSignedIn) return;
+    try {
+      await saveDriveSnapshot(undefined, latestStateRef.current, loadDictionaryStore().dictionaries);
+      setNotice({text: 'Saved a new cloud snapshot to Google Drive.', tone: 'info'});
+    } catch (err) {
+      console.error('[DriveSync] Cloud snapshot failed:', err);
+      const message = err instanceof Error ? err.message : 'Could not save cloud snapshot.';
+      setNotice({text: message, tone: 'error'});
+      throw err;
+    }
+  };
+
+  const handleRestoreCloudSnapshot = async (snapshot: DriveSnapshotInfo) => {
+    if (!driveSignedIn) return;
+    setDriveBusy(true);
+    setDriveStatus('Restoring snapshot...');
+    try {
+      const restored = await restoreDriveSnapshot(snapshot.id);
+      skipNextDrivePushRef.current = true;
+      driveReadyRef.current = true;
+      recordDriveSyncTime();
+      setDriveConflict(null);
+      setState(restored.state);
+      if (restored.worldDictionaries) {
+        replaceDictionaryStoreFromBackup(restored.worldDictionaries);
+      }
+      const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+      setDriveStatus(`Synced · ${time}`);
+      setSaveLabel('Saved locally');
+      setNotice({text: 'Restored cloud snapshot onto this device.', tone: 'info'});
+    } catch (err) {
+      console.error('[DriveSync] Snapshot restore failed:', err);
+      const message = err instanceof Error ? err.message : 'Could not restore cloud snapshot.';
+      setDriveStatus('Drive sync error');
+      setNotice({text: message, tone: 'error'});
+      throw err;
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
   const quickCommands = useMemo<QuickCommand[]>(() => {
     if (!activeProject) return [];
     const list: QuickCommand[] = [
@@ -4026,6 +4087,9 @@ export default function App() {
             onTriggerImport={() => fileInputRef.current?.click()}
             onGoogleAuthClick={handleGoogleAuthClick}
             onManualDriveSync={handleManualDriveSync}
+            onCompareDrive={handleCompareWithDrive}
+            onSaveCloudSnapshot={handleSaveCloudSnapshot}
+            onRestoreCloudSnapshot={handleRestoreCloudSnapshot}
             onOpenTemplates={() => setTemplatesModal({open: true, scope: 'book'})}
           />
         ) : (
@@ -4739,6 +4803,9 @@ export default function App() {
                       hasError={/fail|error|couldn't|could not/i.test(driveStatus)}
                       projects={state.projects}
                       onSyncNow={driveSignedIn ? handleManualDriveSync : undefined}
+                      onCompareDrive={driveSignedIn ? handleCompareWithDrive : undefined}
+                      onSaveCloudSnapshot={driveSignedIn ? handleSaveCloudSnapshot : undefined}
+                      onRestoreCloudSnapshot={driveSignedIn ? handleRestoreCloudSnapshot : undefined}
                       onExportBackup={handleExportBackup}
                       placement="top"
                       variant="sidebar"
@@ -6154,7 +6221,7 @@ export default function App() {
               replaceDictionaryStoreFromBackup(backup.worldDictionaries);
             }
             const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-            setDriveStatus(`Synced from Drive (${time})`);
+            setDriveStatus(`Synced · ${time}`);
             setSaveLabel('Saved to Drive');
             setDriveConflict(null);
             setNotice({text: 'Loaded latest library from Google Drive.', tone: 'info'});
@@ -6166,7 +6233,7 @@ export default function App() {
             void pushStateToDrive(latestStateRef.current, loadDictionaryStore().dictionaries)
               .then(() => {
                 const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-                setDriveStatus(`Synced to Drive (${time})`);
+                setDriveStatus(`Synced · ${time}`);
                 setSaveLabel('Saved to Drive');
                 if (announce) {
                   setNotice({text: 'Synced this device to Google Drive.', tone: 'info'});
@@ -6175,6 +6242,30 @@ export default function App() {
               .catch((err) => {
                 console.error('[DriveSync] Overwrite remote failed:', err);
                 const message = err instanceof Error ? err.message : 'Drive sync failed.';
+                setDriveStatus('Drive sync error');
+                setNotice({text: message, tone: 'error'});
+              });
+          }}
+          onApplyMerged={(mergedState, mergedDictionaries) => {
+            skipNextDrivePushRef.current = true;
+            driveReadyRef.current = true;
+            setDriveConflict(null);
+            setState(mergedState);
+            const nextDicts = mergedDictionaries ?? loadDictionaryStore().dictionaries;
+            if (mergedDictionaries) {
+              replaceDictionaryStoreFromBackup(mergedDictionaries);
+            }
+            setDriveStatus('Syncing merged copy...');
+            void pushStateToDrive(mergedState, nextDicts)
+              .then(() => {
+                const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+                setDriveStatus(`Synced · ${time}`);
+                setSaveLabel('Saved to Drive');
+                setNotice({text: 'Smart Merge applied and synced to Google Drive.', tone: 'info'});
+              })
+              .catch((err) => {
+                console.error('[DriveSync] Smart Merge push failed:', err);
+                const message = err instanceof Error ? err.message : 'Merged locally, but Drive sync failed.';
                 setDriveStatus('Drive sync error');
                 setNotice({text: message, tone: 'error'});
               });

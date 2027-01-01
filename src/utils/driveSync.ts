@@ -15,6 +15,19 @@ const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
 const DRIVE_SESSION_PREF_KEY = 'lorecodex_drive_session_pref';
 const DRIVE_SYNC_LOG_KEY = 'lorecodex_drive_sync_log_v1';
 const MAX_SYNC_LOG_ENTRIES = 8;
+const DRIVE_SNAPSHOT_FOLDER_NAME = 'AuthorHub_Snapshots';
+const DRIVE_SNAPSHOT_PREFIX = 'snapshot_';
+const MAX_CLOUD_SNAPSHOTS = 5;
+const AUTO_SNAPSHOT_INTERVAL_MS = 5 * 60 * 1000;
+const LAST_SNAPSHOT_TIME_KEY = 'lorecodex_drive_last_snapshot_ms_v1';
+let cachedSnapshotFolderId: string | null = null;
+
+export interface DriveSnapshotInfo {
+  id: string;
+  name: string;
+  createdTime?: string;
+  sizeBytes?: number;
+}
 
 export interface DriveSyncLogEntry {
   id: string;
@@ -655,6 +668,14 @@ export async function pushStateToDrive(
     console.info(
       `[DriveSync] Uploaded backup (${method}): ${baseState.projects.length} project(s), ${calendarCount} calendar(s), ${fileContent.length.toLocaleString()} bytes${savedBytes ? ` (saved ${savedBytes.toLocaleString()} bytes via image assets)` : ''}.`
     );
+
+    // Best-effort rolling cloud snapshot (throttled to at most once every 5 minutes)
+    if (shouldAutoSnapshot()) {
+      void saveDriveSnapshot(fileContent).catch((snapErr) => {
+        console.warn('[DriveSync] Background snapshot skipped:', snapErr);
+      });
+    }
+
     return cachedFileId ?? '';
   } catch (err) {
     console.error(
@@ -672,4 +693,201 @@ export async function pushStateToDrive(
     });
     throw err;
   }
+}
+
+function shouldAutoSnapshot(): boolean {
+  try {
+    const raw = localStorage.getItem(LAST_SNAPSHOT_TIME_KEY);
+    const lastMs = raw ? Number(raw) : 0;
+    return !Number.isFinite(lastMs) || Date.now() - lastMs >= AUTO_SNAPSHOT_INTERVAL_MS;
+  } catch {
+    return false;
+  }
+}
+
+function markSnapshotSaved(): void {
+  try {
+    localStorage.setItem(LAST_SNAPSHOT_TIME_KEY, String(Date.now()));
+  } catch {
+    // ignore
+  }
+}
+
+async function ensureSnapshotFolderId(): Promise<string> {
+  if (cachedSnapshotFolderId) return cachedSnapshotFolderId;
+  const params = new URLSearchParams({
+    q: `name='${DRIVE_SNAPSHOT_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`,
+    fields: 'files(id, name)',
+    spaces: 'drive',
+    pageSize: '5',
+  });
+  const searchRes = await authorizedFetch(`${DRIVE_API_BASE}/files?${params.toString()}`);
+  const searchData = (await searchRes.json()) as {files?: Array<{id?: string}>};
+  const existing = searchData.files?.[0]?.id;
+  if (existing) {
+    cachedSnapshotFolderId = existing;
+    return existing;
+  }
+  const createRes = await authorizedFetch(`${DRIVE_API_BASE}/files`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json; charset=UTF-8'},
+    body: JSON.stringify({
+      name: DRIVE_SNAPSHOT_FOLDER_NAME,
+      mimeType: 'application/vnd.google-apps.folder',
+    }),
+  });
+  const created = (await createRes.json()) as {id?: string};
+  if (!created.id) {
+    throw new Error('Could not create AuthorHub_Snapshots folder in Google Drive.');
+  }
+  cachedSnapshotFolderId = created.id;
+  return created.id;
+}
+
+/** List up to the newest rolling cloud snapshots stored in `AuthorHub_Snapshots`. */
+export async function listDriveSnapshots(): Promise<DriveSnapshotInfo[]> {
+  const folderId = await ensureSnapshotFolderId();
+  const params = new URLSearchParams({
+    q: `'${folderId}' in parents and name contains '${DRIVE_SNAPSHOT_PREFIX}' and trashed=false`,
+    fields: 'files(id, name, createdTime, size)',
+    spaces: 'drive',
+    pageSize: '20',
+    orderBy: 'createdTime desc',
+  });
+  const res = await authorizedFetch(`${DRIVE_API_BASE}/files?${params.toString()}`);
+  const data = (await res.json()) as {
+    files?: Array<{id?: string; name?: string; createdTime?: string; size?: string}>;
+  };
+  return (data.files ?? [])
+    .filter((f): f is {id: string; name: string; createdTime?: string; size?: string} =>
+      typeof f.id === 'string' && typeof f.name === 'string'
+    )
+    .map((f) => ({
+      id: f.id,
+      name: f.name,
+      createdTime: f.createdTime,
+      sizeBytes: f.size ? Number(f.size) || undefined : undefined,
+    }));
+}
+
+/**
+ * Save a rolling cloud snapshot into `AuthorHub_Snapshots` and prune anything
+ * older than the 5 most recent snapshots.
+ */
+export async function saveDriveSnapshot(
+  preSerializedContent?: string,
+  state?: CodexState,
+  worldDictionaries?: unknown[]
+): Promise<DriveSnapshotInfo> {
+  const folderId = await ensureSnapshotFolderId();
+  let fileContent = preSerializedContent;
+
+  if (!fileContent) {
+    if (!state) {
+      throw new Error('No library data available to snapshot.');
+    }
+    const baseState = buildPersistPayload(state);
+    let driveState: CodexState = baseState;
+    let driveAssetManifest: DriveAssetManifest | undefined;
+    try {
+      const offloaded = await offloadImagesForDrive(
+        baseState,
+        authorizedFetch,
+        DRIVE_API_BASE,
+        DRIVE_UPLOAD_BASE
+      );
+      driveState = offloaded.state;
+      if (Object.keys(offloaded.manifest).length > 0) {
+        driveAssetManifest = offloaded.manifest;
+      }
+    } catch {
+      driveState = baseState;
+    }
+    const payload: Record<string, unknown> = {...driveState};
+    if (worldDictionaries && worldDictionaries.length > 0) {
+      payload.worldDictionaries = worldDictionaries;
+    }
+    if (driveAssetManifest) {
+      payload.driveAssetManifest = driveAssetManifest;
+    }
+    fileContent = JSON.stringify(payload);
+  }
+
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const fileName = `${DRIVE_SNAPSHOT_PREFIX}${stamp}.json`;
+  const metadata = {
+    name: fileName,
+    parents: [folderId],
+    mimeType: 'application/json',
+  };
+  const boundary = `lorecodex-snap-${Date.now()}`;
+  const body = [
+    `--${boundary}`,
+    'Content-Type: application/json; charset=UTF-8',
+    '',
+    JSON.stringify(metadata),
+    `--${boundary}`,
+    'Content-Type: application/json; charset=UTF-8',
+    '',
+    fileContent,
+    `--${boundary}--`,
+  ].join('\r\n');
+
+  const res = await authorizedFetch(`${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,createdTime,size`, {
+    method: 'POST',
+    headers: {'Content-Type': `multipart/related; boundary="${boundary}"`},
+    body,
+  });
+  const created = (await res.json()) as {id?: string; name?: string; createdTime?: string; size?: string};
+  markSnapshotSaved();
+
+  // Prune snapshots beyond the 5 newest
+  try {
+    const all = await listDriveSnapshots();
+    const toDelete = all.slice(MAX_CLOUD_SNAPSHOTS);
+    for (const old of toDelete) {
+      await authorizedFetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(old.id)}`, {
+        method: 'DELETE',
+      }).catch(() => {});
+    }
+  } catch (err) {
+    console.warn('[DriveSync] Snapshot pruning skipped:', err);
+  }
+
+  return {
+    id: created.id ?? '',
+    name: created.name ?? fileName,
+    createdTime: created.createdTime ?? new Date().toISOString(),
+    sizeBytes: created.size ? Number(created.size) || fileContent.length : fileContent.length,
+  };
+}
+
+/** Download and safely hydrate a cloud snapshot by Drive file ID. */
+export async function restoreDriveSnapshot(fileId: string): Promise<DriveBackupPayload> {
+  const res = await authorizedFetch(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`
+  );
+  const text = await res.text();
+  if (!text.trim()) {
+    throw new Error('Selected cloud snapshot is empty.');
+  }
+  const parsed = JSON.parse(text) as Record<string, unknown>;
+  const worldDictionaries = Array.isArray(parsed.worldDictionaries)
+    ? parsed.worldDictionaries
+    : undefined;
+  const manifest =
+    parsed.driveAssetManifest && typeof parsed.driveAssetManifest === 'object'
+      ? (parsed.driveAssetManifest as DriveAssetManifest)
+      : undefined;
+
+  let hydratedText = text;
+  if (text.includes('drive-asset://')) {
+    await hydrateImagesFromDrive(parsed, manifest, authorizedFetch, DRIVE_API_BASE);
+    hydratedText = JSON.stringify(parsed);
+  }
+  const state = parseImportedState(hydratedText);
+  if (!state) {
+    throw new Error('Could not read that cloud snapshot. Your local library was kept safe.');
+  }
+  return {state, worldDictionaries};
 }

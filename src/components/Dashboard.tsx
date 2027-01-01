@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import type {Project} from '../types.ts';
+import type {DriveSnapshotInfo} from '../utils/driveSync.ts';
 import {
   countCodexTotals,
   countProjectWords,
@@ -52,6 +53,9 @@ interface DashboardProps {
   onTriggerImport: () => void;
   onGoogleAuthClick: () => void;
   onManualDriveSync: () => void;
+  onCompareDrive?: () => void;
+  onSaveCloudSnapshot?: () => Promise<void>;
+  onRestoreCloudSnapshot?: (snapshot: DriveSnapshotInfo) => Promise<void>;
   onOpenTemplates?: () => void;
 }
 
@@ -82,6 +86,9 @@ export function Dashboard({
   onTriggerImport,
   onGoogleAuthClick,
   onManualDriveSync,
+  onCompareDrive,
+  onSaveCloudSnapshot,
+  onRestoreCloudSnapshot,
   onOpenTemplates,
 }: DashboardProps) {
   const [query, setQuery] = useState('');
@@ -180,38 +187,22 @@ export function Dashboard({
           <button
             type="button"
             onClick={onExportBackup}
-            title="Export backup"
+            title="Download a JSON backup of your library"
             aria-label="Export backup"
-            className="glass-icon-btn h-8 w-8 sm:hidden"
+            className="glass-btn px-2.5 py-1.5 text-xs font-medium sm:px-3"
           >
-            <Download className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={onExportBackup}
-            title="Export backup"
-            className="glass-btn hidden px-3 py-1.5 text-xs font-medium sm:inline-flex"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export
+            <Download className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden sm:inline">Export</span>
           </button>
           <button
             type="button"
             onClick={onTriggerImport}
-            title="Import backup"
+            title="Restore from a JSON backup file"
             aria-label="Import backup"
-            className="glass-icon-btn h-8 w-8 sm:hidden"
+            className="glass-btn px-2.5 py-1.5 text-xs font-medium sm:px-3"
           >
-            <Upload className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={onTriggerImport}
-            title="Import backup"
-            className="glass-btn hidden px-3 py-1.5 text-xs font-medium sm:inline-flex"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            Import
+            <Upload className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden sm:inline">Import</span>
           </button>
           <button
             type="button"
@@ -290,7 +281,7 @@ export function Dashboard({
                 >
                   Your Library
                 </h2>
-                <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-zinc-600 tabular-nums dark:text-zinc-300/80">
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-zinc-600 tabular-nums dark:text-zinc-300/80">
                   <span>
                     {totals.books} {totals.books === 1 ? 'book' : 'books'}
                   </span>
@@ -308,11 +299,14 @@ export function Dashboard({
                     hasError={/fail|error|couldn't|could not/i.test(driveStatus)}
                     projects={projects}
                     onSyncNow={driveSignedIn ? onManualDriveSync : undefined}
+                    onCompareDrive={driveSignedIn ? onCompareDrive : undefined}
+                    onSaveCloudSnapshot={driveSignedIn ? onSaveCloudSnapshot : undefined}
+                    onRestoreCloudSnapshot={driveSignedIn ? onRestoreCloudSnapshot : undefined}
                     onExportBackup={onExportBackup}
                     placement="bottom"
                     variant="dashboard"
                   />
-                </p>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">

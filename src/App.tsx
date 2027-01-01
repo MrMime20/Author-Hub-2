@@ -214,6 +214,8 @@ const EDITOR_SIZE_MODE_KEY = 'author_hub_editor_size_mode';
 const WPM_IDLE_PAUSE_MS = 3000;
 const WPM_MIN_ACTIVE_MS_FOR_DISPLAY = 2000;
 const WPM_MIN_SAVE_ACTIVE_MS = 1000;
+const WPM_CURRENT_WINDOW_MS = 10000;
+const WPM_MIN_CURRENT_MS_FOR_DISPLAY = 1500;
 
 const EMPTY_CHARACTERS: CharacterProfile[] = [];
 const EMPTY_CUSTOM_CATEGORIES: CustomMetadataCategory[] = [];
@@ -327,6 +329,8 @@ export default function App() {
     activeMs: number;
     wordsWritten: number;
     wpm: number;
+    currentWpm: number;
+    currentReady: boolean;
     noteHint: string | null;
   } | null>(null);
   const wpmTrackerRef = useRef<{
@@ -337,6 +341,8 @@ export default function App() {
     currentWords: number;
     currentChars: number;
     activeMs: number;
+    burstStartActiveMs: number;
+    recentSamples: {activeMs: number; charDelta: number}[];
     lastTypingAt: number | null;
     status: 'waiting' | 'typing' | 'idle' | 'paused';
     manualPaused: boolean;
@@ -529,6 +535,20 @@ export default function App() {
       t.activeMs >= WPM_MIN_ACTIVE_MS_FOR_DISPLAY
         ? Math.max(0, Number((wordsWritten / (t.activeMs / 60000)).toFixed(1)))
         : 0;
+    const windowStart = Math.max(t.burstStartActiveMs, t.activeMs - WPM_CURRENT_WINDOW_MS);
+    const windowActiveMs = t.activeMs - windowStart;
+    const currentReady =
+      t.status === 'typing' && windowActiveMs >= WPM_MIN_CURRENT_MS_FOR_DISPLAY;
+    let currentWpm = 0;
+    if (currentReady) {
+      let sumChars = 0;
+      for (const sample of t.recentSamples) {
+        if (sample.activeMs >= windowStart) {
+          sumChars += sample.charDelta;
+        }
+      }
+      currentWpm = Math.max(0, Number(((sumChars / 5) / (windowActiveMs / 60000)).toFixed(1)));
+    }
     setWpmSession({
       fileId: t.fileId,
       fileName: t.fileName,
@@ -536,6 +556,8 @@ export default function App() {
       activeMs: t.activeMs,
       wordsWritten,
       wpm,
+      currentWpm,
+      currentReady,
       noteHint: t.noteHint,
     });
   };
@@ -547,6 +569,8 @@ export default function App() {
       elapsedSec: wpmSession.activeMs / 1000,
       wordsWritten: wpmSession.wordsWritten,
       wpm: wpmSession.wpm,
+      currentWpm: wpmSession.currentWpm,
+      currentReady: wpmSession.currentReady,
       paused: wpmSession.status === 'paused' || wpmSession.status === 'idle',
       status: wpmSession.status,
     };
@@ -560,6 +584,9 @@ export default function App() {
       if (!t || t.status !== 'typing' || t.lastTypingAt === null) return;
       if (performance.now() - t.lastTypingAt >= WPM_IDLE_PAUSE_MS) {
         t.status = 'idle';
+        t.lastTypingAt = null;
+        t.recentSamples = [];
+        t.burstStartActiveMs = t.activeMs;
         syncWpmUi();
       }
     }, 250);
@@ -2250,6 +2277,8 @@ export default function App() {
       currentWords: words,
       currentChars: plain.length,
       activeMs: 0,
+      burstStartActiveMs: 0,
+      recentSamples: [],
       lastTypingAt: null,
       status: 'waiting',
       manualPaused: false,
@@ -2302,6 +2331,8 @@ export default function App() {
 
     if (t.startedAt === null) {
       t.startedAt = new Date().toISOString();
+      t.burstStartActiveMs = 0;
+      t.recentSamples = [{activeMs: 0, charDelta}];
       t.lastTypingAt = event.timestamp;
       t.status = 'typing';
       setWpmHint(null);
@@ -2310,7 +2341,15 @@ export default function App() {
         const gap = event.timestamp - t.lastTypingAt;
         if (gap > 0 && gap <= WPM_IDLE_PAUSE_MS) {
           t.activeMs += gap;
+        } else if (gap > WPM_IDLE_PAUSE_MS) {
+          t.recentSamples = [];
+          t.burstStartActiveMs = t.activeMs;
         }
+      }
+      t.recentSamples.push({activeMs: t.activeMs, charDelta});
+      const cutoff = t.activeMs - WPM_CURRENT_WINDOW_MS;
+      if (t.recentSamples.length > 0 && t.recentSamples[0].activeMs < cutoff) {
+        t.recentSamples = t.recentSamples.filter((sample) => sample.activeMs >= cutoff);
       }
       t.lastTypingAt = event.timestamp;
       t.status = 'typing';
@@ -2325,10 +2364,14 @@ export default function App() {
       t.manualPaused = true;
       t.status = 'paused';
       t.lastTypingAt = null;
+      t.recentSamples = [];
+      t.burstStartActiveMs = t.activeMs;
     } else {
       t.manualPaused = false;
       t.status = t.startedAt ? 'idle' : 'waiting';
       t.lastTypingAt = null;
+      t.recentSamples = [];
+      t.burstStartActiveMs = t.activeMs;
     }
     syncWpmUi();
   };
@@ -4694,10 +4737,10 @@ export default function App() {
                             wpmSession.status === 'waiting'
                               ? 'Timer will start automatically on your first keystroke'
                               : wpmSession.status === 'idle'
-                                ? 'Auto-paused while idle (resumes when you type)'
+                                ? 'Auto-paused while idle (resumes when you type) · Now = last 10s active typing · Avg = overall session WPM'
                                 : wpmSession.status === 'paused'
-                                  ? 'Manually paused'
-                                  : 'Measuring active typing speed only'
+                                  ? 'Manually paused · Now = last 10s active typing · Avg = overall session WPM'
+                                  : 'Now = real-time speed (last 10s active typing) · Avg = overall session WPM'
                           }
                           className="flex items-center gap-1.5 rounded-full border border-[#007AFF]/35 bg-[#007AFF]/[0.08] py-0.5 pl-2.5 pr-1 text-[11px] font-medium text-zinc-900 dark:border-[#5AC8FA]/35 dark:bg-[#0A84FF]/[0.15] dark:text-zinc-50"
                         >
@@ -4725,15 +4768,33 @@ export default function App() {
                                 </span>
                               )}
                               {wpmSession.noteHint && (
-                                <span className="hidden text-[10px] font-normal text-zinc-500 sm:inline dark:text-zinc-300/80">
+                                <span className="hidden text-[10px] font-normal text-zinc-500 md:inline dark:text-zinc-300/80">
                                   {wpmSession.noteHint}
                                 </span>
                               )}
-                              <span className="hidden tabular-nums text-zinc-500 sm:inline dark:text-zinc-300/80">
+                              <span className="hidden tabular-nums text-zinc-500 md:inline dark:text-zinc-300/80">
                                 {wpmLiveSummary.wordsWritten >= 0 ? '+' : ''}
                                 {wpmLiveSummary.wordsWritten}w
                               </span>
-                              <span className="tabular-nums font-semibold text-[#0058B8] dark:text-[#5AC8FA]">
+                              <span
+                                className={`inline-flex items-baseline gap-0.5 tabular-nums font-semibold ${
+                                  wpmLiveSummary.currentReady
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : 'text-zinc-500 dark:text-zinc-400'
+                                }`}
+                              >
+                                <span className="text-[9.5px] font-medium uppercase tracking-wide opacity-75">
+                                  Now
+                                </span>
+                                {wpmLiveSummary.currentReady
+                                  ? wpmLiveSummary.currentWpm.toFixed(0)
+                                  : '—'}
+                              </span>
+                              <span className="text-zinc-400 dark:text-zinc-500">·</span>
+                              <span className="inline-flex items-baseline gap-0.5 tabular-nums font-semibold text-[#0058B8] dark:text-[#5AC8FA]">
+                                <span className="text-[9.5px] font-medium uppercase tracking-wide opacity-75">
+                                  Avg
+                                </span>
                                 {wpmSession.activeMs >= WPM_MIN_ACTIVE_MS_FOR_DISPLAY
                                   ? `${wpmLiveSummary.wpm.toFixed(0)} WPM`
                                   : '— WPM'}
@@ -4994,13 +5055,40 @@ export default function App() {
                         <span className="tabular-nums text-[11px] text-zinc-600 dark:text-zinc-300">
                           {formatClockTimer(wpmSession.activeMs / 1000)}
                         </span>
-                        <span className="tabular-nums text-[11px] font-medium text-[#0058B8] dark:text-[#5AC8FA]">
-                          {wpmSession.status === 'waiting'
-                            ? 'Type…'
-                            : wpmSession.activeMs >= WPM_MIN_ACTIVE_MS_FOR_DISPLAY
-                              ? `${wpmLiveSummary.wpm.toFixed(0)} WPM`
-                              : '— WPM'}
-                        </span>
+                        {wpmSession.status === 'waiting' ? (
+                          <span className="tabular-nums text-[11px] font-medium text-[#0058B8] dark:text-[#5AC8FA]">
+                            Type…
+                          </span>
+                        ) : (
+                          <span
+                            title="Now = real-time speed (last 10s active typing) · Avg = overall session WPM"
+                            className="inline-flex items-baseline gap-1 text-[11px]"
+                          >
+                            <span
+                              className={`inline-flex items-baseline gap-0.5 tabular-nums font-semibold ${
+                                wpmLiveSummary.currentReady
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-zinc-500 dark:text-zinc-400'
+                              }`}
+                            >
+                              <span className="text-[9.5px] font-medium uppercase tracking-wide opacity-75">
+                                Now
+                              </span>
+                              {wpmLiveSummary.currentReady
+                                ? wpmLiveSummary.currentWpm.toFixed(0)
+                                : '—'}
+                            </span>
+                            <span className="text-zinc-400 dark:text-zinc-500">·</span>
+                            <span className="inline-flex items-baseline gap-0.5 tabular-nums font-medium text-[#0058B8] dark:text-[#5AC8FA]">
+                              <span className="text-[9.5px] font-medium uppercase tracking-wide opacity-75">
+                                Avg
+                              </span>
+                              {wpmSession.activeMs >= WPM_MIN_ACTIVE_MS_FOR_DISPLAY
+                                ? `${wpmLiveSummary.wpm.toFixed(0)} WPM`
+                                : '— WPM'}
+                            </span>
+                          </span>
+                        )}
                         <span className="hidden tabular-nums text-[10.5px] text-zinc-500 sm:inline dark:text-zinc-400">
                           {wpmLiveSummary.wordsWritten >= 0 ? '+' : ''}
                           {wpmLiveSummary.wordsWritten}w

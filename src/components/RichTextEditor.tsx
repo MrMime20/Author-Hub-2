@@ -44,6 +44,13 @@ import 'tinymce/plugins/pagebreak';
 import 'tinymce/plugins/table';
 
 import type {EditorSizeMode, LoreLinkTarget, LoreLinkType, ThemeMode} from '../types.ts';
+import {
+  DEFAULT_FOCUS_PREFS,
+  FOCUS_FONT_STACK,
+  FOCUS_MEASURE_CH,
+  resolveFocusPaper,
+  type FocusPreferences,
+} from '../utils/focusPrefs.ts';
 import {sanitizeHtml} from '../utils/sanitize.ts';
 
 // Pre-register English keyboard navigation help content so TinyMCE's help plugin
@@ -283,6 +290,10 @@ interface RichTextEditorProps {
   onShortcut?: (action: 'focus' | 'escape' | 'wpm-toggle' | 'wpm-stop') => void;
   onChange: (noteId: string, html: string) => void;
   onSaveNow: (noteId: string, html: string) => void;
+  /** Whether Typewriter Focus Mode enhancements are active */
+  focusActive?: boolean;
+  /** User preferences for Typewriter Focus Mode (UI-only, never modifies saves) */
+  focusPrefs?: FocusPreferences;
 }
 
 export function RichTextEditor({
@@ -302,6 +313,8 @@ export function RichTextEditor({
   onShortcut,
   onChange,
   onSaveNow,
+  focusActive = false,
+  focusPrefs = DEFAULT_FOCUS_PREFS,
 }: RichTextEditorProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -343,6 +356,15 @@ export function RichTextEditor({
   const hoverShowTimerRef = useRef<number | null>(null);
   const hoverHideTimerRef = useRef<number | null>(null);
   const hoveredAnchorRef = useRef<HTMLAnchorElement | null>(null);
+  const [editorVersion, setEditorVersion] = useState(0);
+  const [sentenceVeil, setSentenceVeil] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    rects: Array<{x: number; y: number; w: number; h: number}>;
+  } | null>(null);
+  const isPointerDownInEditorRef = useRef(false);
   const loreTargetMapRef = useRef<Map<string, LoreLinkTarget>>(new Map());
 
   const mentionMatches = useMemo(() => {
@@ -764,6 +786,7 @@ export function RichTextEditor({
                 container.style.width = '100%';
               }
             }
+            setEditorVersion((v) => v + 1);
           });
 
           const parseLoreAnchor = (
@@ -1168,7 +1191,427 @@ export function RichTextEditor({
       editor.undoManager.clear();
       editor.setDirty(false);
     }
+    setSentenceVeil(null);
   }, [noteId, initialContent]);
+
+  // Zero-mutation Typewriter Focus Mode engine (never modifies editor HTML or undo stack)
+  useEffect(() => {
+    const editor = editorRef.current;
+    const wrap = wrapRef.current;
+    if (!editor || !wrap) {
+      setSentenceVeil(null);
+      return;
+    }
+    const doc = editor.getDoc();
+    const win = editor.getWin();
+    const body = editor.getBody();
+    const container = editor.getContainer();
+    const iframeEl = container?.querySelector('iframe') as HTMLIFrameElement | null;
+    if (!doc || !win || !body || !iframeEl) {
+      setSentenceVeil(null);
+      return;
+    }
+
+    const BASE_STYLE_ID = 'lorecodex-tw-base';
+    const ACTIVE_STYLE_ID = 'lorecodex-tw-active';
+
+    const cleanupStyles = () => {
+      doc.getElementById(BASE_STYLE_ID)?.remove();
+      doc.getElementById(ACTIVE_STYLE_ID)?.remove();
+      iframeEl.style.removeProperty('background');
+      setSentenceVeil(null);
+    };
+
+    if (!focusActive) {
+      cleanupStyles();
+      return;
+    }
+
+    const palette = resolveFocusPaper(focusPrefs.paperTheme, theme);
+    const dimOpacity = focusPrefs.dimStrength === 'deep' ? '0.16' : '0.34';
+    const fontStack = FOCUS_FONT_STACK[focusPrefs.fontFamily];
+    const measure = FOCUS_MEASURE_CH[focusPrefs.measure];
+    const scrollPadTop = focusPrefs.typewriterScroll ? '40vh' : '64px';
+    const scrollPadBottom = focusPrefs.typewriterScroll ? '48vh' : '96px';
+
+    iframeEl.style.background = palette.bg;
+
+    let baseStyle = doc.getElementById(BASE_STYLE_ID) as HTMLStyleElement | null;
+    if (!baseStyle) {
+      baseStyle = doc.createElement('style');
+      baseStyle.id = BASE_STYLE_ID;
+      doc.head.appendChild(baseStyle);
+    }
+    baseStyle.textContent = `
+      html, body {
+        background-color: ${palette.bg} !important;
+        color: ${palette.ink} !important;
+        caret-color: ${palette.caret} !important;
+        color-scheme: ${palette.isDarkSurface ? 'dark' : 'light'} !important;
+      }
+      body.mce-content-body {
+        max-width: ${measure} !important;
+        width: 100% !important;
+        margin: 0 auto !important;
+        padding: ${scrollPadTop} clamp(20px, 5vw, 56px) ${scrollPadBottom} !important;
+        font-family: ${fontStack} !important;
+        font-size: ${focusPrefs.fontSize}px !important;
+        line-height: 1.82 !important;
+        box-sizing: border-box !important;
+      }
+      body.mce-content-body > * {
+        transition: opacity 160ms ease;
+      }
+      body.mce-content-body li {
+        transition: opacity 160ms ease;
+      }
+      body.mce-content-body p {
+        margin-bottom: 1.05em !important;
+      }
+      body.mce-content-body blockquote {
+        border-left-color: ${palette.caret} !important;
+        opacity: 0.92;
+      }
+      body.mce-content-body h1,
+      body.mce-content-body h2,
+      body.mce-content-body h3,
+      body.mce-content-body h4 {
+        color: ${palette.ink} !important;
+      }
+    `;
+
+    let activeStyle = doc.getElementById(ACTIVE_STYLE_ID) as HTMLStyleElement | null;
+    if (!activeStyle) {
+      activeStyle = doc.createElement('style');
+      activeStyle.id = ACTIVE_STYLE_ID;
+      doc.head.appendChild(activeStyle);
+    }
+
+    const ABBREV_RE =
+      /\b(?:Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|vs|etc|e\.g|i\.e|Fig|Ch|Vol|No|[A-Z])\.$/i;
+
+    const childIndex1Based = (parent: Element, child: Element): number => {
+      let idx = 1;
+      let cur = child.previousElementSibling;
+      while (cur) {
+        idx += 1;
+        cur = cur.previousElementSibling;
+      }
+      return idx;
+    };
+
+    const getBlockElement = (node: Node): HTMLElement | null => {
+      let cur: Node | null = node;
+      while (cur && cur !== body) {
+        if (cur.nodeType === Node.ELEMENT_NODE) {
+          const el = cur as HTMLElement;
+          const tag = el.tagName.toLowerCase();
+          if (
+            tag === 'p' ||
+            tag === 'h1' ||
+            tag === 'h2' ||
+            tag === 'h3' ||
+            tag === 'h4' ||
+            tag === 'h5' ||
+            tag === 'h6' ||
+            tag === 'li' ||
+            tag === 'blockquote' ||
+            tag === 'pre' ||
+            tag === 'td' ||
+            tag === 'th'
+          ) {
+            return el;
+          }
+        }
+        cur = cur.parentNode;
+      }
+      return null;
+    };
+
+    const buildActiveBlockCss = (anchor: Node): string => {
+      if (focusPrefs.dimMode !== 'paragraph') return '';
+      let top: Element | null =
+        anchor.nodeType === Node.ELEMENT_NODE ? (anchor as Element) : anchor.parentElement;
+      if (!top || top === body) return '';
+      while (top && top.parentElement !== body) {
+        top = top.parentElement;
+      }
+      if (!top || top.parentElement !== body) return '';
+      const topIdx = childIndex1Based(body, top);
+
+      // If caret is inside a list item, dim sibling <li> items too
+      let liEl: Element | null =
+        anchor.nodeType === Node.ELEMENT_NODE ? (anchor as Element) : anchor.parentElement;
+      while (liEl && liEl !== top && liEl.tagName.toLowerCase() !== 'li') {
+        liEl = liEl.parentElement;
+      }
+      if (liEl && liEl.tagName.toLowerCase() === 'li' && liEl.parentElement) {
+        const liIdx = childIndex1Based(liEl.parentElement, liEl);
+        const listTag = liEl.parentElement.tagName.toLowerCase();
+        return `
+          body.mce-content-body > *:not(:nth-child(${topIdx})) { opacity: ${dimOpacity}; }
+          body.mce-content-body > :nth-child(${topIdx}) ${listTag} > li:not(:nth-child(${liIdx})),
+          body.mce-content-body > :nth-child(${topIdx}) > li:not(:nth-child(${liIdx})) { opacity: ${dimOpacity}; }
+        `;
+      }
+      return `body.mce-content-body > *:not(:nth-child(${topIdx})) { opacity: ${dimOpacity}; }`;
+    };
+
+    const findSentenceRange = (block: HTMLElement, rng: Range): Range | null => {
+      if (!rng.collapsed) return null;
+      const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      const nodes: Array<{node: Text; start: number; end: number}> = [];
+      let total = '';
+      let current = walker.nextNode();
+      while (current) {
+        const t = current as Text;
+        const val = t.nodeValue ?? '';
+        if (val.length > 0) {
+          nodes.push({node: t, start: total.length, end: total.length + val.length});
+          total += val;
+        }
+        current = walker.nextNode();
+      }
+      if (!total.trim()) return null;
+
+      // Resolve caret offset inside combined block string
+      let caretPos = -1;
+      for (const entry of nodes) {
+        if (entry.node === rng.startContainer) {
+          caretPos = entry.start + rng.startOffset;
+          break;
+        }
+      }
+      if (caretPos < 0) {
+        // Fallback when caret is on an element boundary inside the block
+        const pre = doc.createRange();
+        try {
+          pre.setStart(block, 0);
+          pre.setEnd(rng.startContainer, rng.startOffset);
+          caretPos = pre.toString().length;
+        } catch {
+          return null;
+        }
+      }
+      caretPos = Math.max(0, Math.min(total.length, caretPos));
+
+      const isBoundaryAt = (idx: number): boolean => {
+        const ch = total[idx];
+        if (ch !== '.' && ch !== '!' && ch !== '?' && ch !== '…') return false;
+        // Skip ellipses (wait for final dot)
+        if (ch === '.' && total[idx + 1] === '.') return false;
+        if (ch === '.' && ABBREV_RE.test(total.slice(Math.max(0, idx - 8), idx + 1))) {
+          return false;
+        }
+        let next = idx + 1;
+        while (next < total.length && /["'”’)\]]/.test(total[next])) next += 1;
+        return next >= total.length || /\s/.test(total[next]);
+      };
+
+      let sStart = 0;
+      for (let i = Math.min(total.length - 1, caretPos - 1); i >= 0; i--) {
+        if (isBoundaryAt(i)) {
+          let after = i + 1;
+          while (after < total.length && /["'”’)\]\s]/.test(total[after])) after += 1;
+          if (after <= caretPos) {
+            sStart = after;
+            break;
+          }
+        }
+      }
+
+      let sEnd = total.length;
+      for (let i = Math.max(sStart, caretPos - 1); i < total.length; i++) {
+        if (isBoundaryAt(i)) {
+          let after = i + 1;
+          while (after < total.length && /["'”’)\]]/.test(total[after])) after += 1;
+          sEnd = after;
+          break;
+        }
+      }
+
+      const resolveNode = (pos: number): {node: Text; offset: number} | null => {
+        for (const entry of nodes) {
+          if (pos <= entry.end) {
+            return {node: entry.node, offset: Math.max(0, pos - entry.start)};
+          }
+        }
+        const last = nodes[nodes.length - 1];
+        return last ? {node: last.node, offset: last.node.length} : null;
+      };
+
+      const startPt = resolveNode(sStart);
+      const endPt = resolveNode(sEnd);
+      if (!startPt || !endPt) return null;
+
+      try {
+        const sRng = doc.createRange();
+        sRng.setStart(startPt.node, startPt.offset);
+        sRng.setEnd(endPt.node, endPt.offset);
+        return sRng;
+      } catch {
+        return null;
+      }
+    };
+
+    const mergeLineRects = (
+      rawRects: DOMRectList,
+      maxW: number,
+      maxH: number
+    ): Array<{x: number; y: number; w: number; h: number}> => {
+      const bands: Array<{x: number; y: number; r: number; b: number}> = [];
+      for (let i = 0; i < rawRects.length; i++) {
+        const rect = rawRects[i];
+        if (rect.width < 0.5 || rect.height < 0.5) continue;
+        if (rect.bottom < 0 || rect.top > maxH) continue;
+        const padX = 5;
+        const padY = 3;
+        const x = Math.max(0, rect.left - padX);
+        const y = Math.max(0, rect.top - padY);
+        const r = Math.min(maxW, rect.right + padX);
+        const b = Math.min(maxH, rect.bottom + padY);
+        const existing = bands.find((band) => Math.abs(band.y - y) < 8 && Math.abs(band.b - b) < 8);
+        if (existing) {
+          existing.x = Math.min(existing.x, x);
+          existing.y = Math.min(existing.y, y);
+          existing.r = Math.max(existing.r, r);
+          existing.b = Math.max(existing.b, b);
+        } else {
+          bands.push({x, y, r, b});
+        }
+      }
+      return bands.map((band) => ({
+        x: Math.round(band.x),
+        y: Math.round(band.y),
+        w: Math.max(2, Math.round(band.r - band.x)),
+        h: Math.max(2, Math.round(band.b - band.y)),
+      }));
+    };
+
+    let rafId: number | null = null;
+    const updateTypewriter = (allowScroll: boolean) => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (!editor.getDoc()) return;
+        let rng: Range | null = null;
+        try {
+          rng = editor.selection.getRng();
+        } catch {
+          return;
+        }
+        if (!rng) return;
+
+        // 1. Zero-mutation paragraph CSS selector
+        if (activeStyle) {
+          if (focusPrefs.dimMode === 'off') {
+            activeStyle.textContent = '';
+          } else {
+            activeStyle.textContent = buildActiveBlockCss(rng.startContainer);
+          }
+        }
+
+        // 2. Smooth Typewriter vertical centering
+        if (allowScroll && focusPrefs.typewriterScroll && !isPointerDownInEditorRef.current) {
+          const rectList = rng.getClientRects();
+          let caretRect: DOMRect | null = rectList.length > 0 ? rectList[rectList.length - 1] : null;
+          if (!caretRect || (caretRect.width === 0 && caretRect.height === 0)) {
+            const fallbackEl =
+              rng.startContainer.nodeType === Node.ELEMENT_NODE
+                ? (rng.startContainer as HTMLElement)
+                : rng.startContainer.parentElement;
+            if (fallbackEl && fallbackEl !== body) {
+              caretRect = fallbackEl.getBoundingClientRect();
+            }
+          }
+          if (caretRect && caretRect.height > 0) {
+            const caretMidY = caretRect.top + caretRect.height * 0.5;
+            if (sizeMode === 'fit') {
+              const viewH = win.innerHeight;
+              const targetY = viewH * 0.44;
+              const delta = caretMidY - targetY;
+              if (Math.abs(delta) > 12) {
+                const maxScroll = Math.max(0, doc.documentElement.scrollHeight - viewH);
+                const nextTop = Math.max(0, Math.min(maxScroll, win.scrollY + delta));
+                win.scrollTo({
+                  top: nextTop,
+                  behavior: Math.abs(delta) > 110 ? 'smooth' : 'auto',
+                });
+              }
+            } else {
+              // Auto-resize mode: scroll outer wrapRef container smoothly
+              const wrapRect = wrap.getBoundingClientRect();
+              const ifrRect = iframeEl.getBoundingClientRect();
+              const absCaretMidY = ifrRect.top + caretMidY;
+              const targetY = wrapRect.top + wrapRect.height * 0.44;
+              const delta = absCaretMidY - targetY;
+              if (Math.abs(delta) > 14) {
+                wrap.scrollBy({
+                  top: delta,
+                  behavior: Math.abs(delta) > 110 ? 'smooth' : 'auto',
+                });
+              }
+            }
+          }
+        }
+
+        // 3. Zero-mutation Sentence Focus SVG veil overlay
+        if (focusPrefs.dimMode === 'sentence' && rng.collapsed) {
+          const block = getBlockElement(rng.startContainer);
+          const sRng = block ? findSentenceRange(block, rng) : null;
+          if (sRng) {
+            const ifrRect = iframeEl.getBoundingClientRect();
+            const wrapRect = wrap.getBoundingClientRect();
+            const rects = mergeLineRects(sRng.getClientRects(), ifrRect.width, ifrRect.height);
+            if (rects.length > 0) {
+              setSentenceVeil({
+                left: Math.round(ifrRect.left - wrapRect.left),
+                top: Math.round(ifrRect.top - wrapRect.top),
+                width: Math.round(ifrRect.width),
+                height: Math.round(ifrRect.height),
+                rects,
+              });
+              return;
+            }
+          }
+        }
+        setSentenceVeil(null);
+      });
+    };
+
+    const onCaretEvent = () => updateTypewriter(true);
+    const onScrollOrResize = () => updateTypewriter(false);
+    const onMouseDown = () => {
+      isPointerDownInEditorRef.current = true;
+      setSentenceVeil(null);
+    };
+    const onMouseUp = () => {
+      isPointerDownInEditorRef.current = false;
+      updateTypewriter(false);
+    };
+
+    doc.addEventListener('selectionchange', onScrollOrResize);
+    doc.addEventListener('mousedown', onMouseDown);
+    win.addEventListener('mouseup', onMouseUp);
+    win.addEventListener('scroll', onScrollOrResize, {passive: true});
+    window.addEventListener('resize', onScrollOrResize);
+    wrap.addEventListener('scroll', onScrollOrResize, {passive: true});
+    editor.on('keyup input NodeChange SetContent click', onCaretEvent);
+
+    // Run once right away when entering Focus Mode or tweaking prefs
+    updateTypewriter(true);
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      doc.removeEventListener('selectionchange', onScrollOrResize);
+      doc.removeEventListener('mousedown', onMouseDown);
+      win.removeEventListener('mouseup', onMouseUp);
+      win.removeEventListener('scroll', onScrollOrResize);
+      window.removeEventListener('resize', onScrollOrResize);
+      wrap.removeEventListener('scroll', onScrollOrResize);
+      editor.off('keyup input NodeChange SetContent click', onCaretEvent);
+    };
+  }, [focusActive, focusPrefs, theme, sizeMode, noteId, editorVersion]);
 
   const handleOpenPopover = () => {
     if (!linkPopover) return;
@@ -1286,12 +1729,60 @@ export function RichTextEditor({
         sizeMode === 'fit'
           ? 'authorhub-tinymce-fit h-full overflow-hidden'
           : 'overflow-y-auto'
+      } ${focusActive ? 'authorhub-tw-active' : ''} ${
+        focusActive && focusPrefs.hideToolbar ? 'authorhub-tw-chromeless' : ''
       }`}
+      style={
+        focusActive
+          ? {backgroundColor: resolveFocusPaper(focusPrefs.paperTheme, theme).bg}
+          : undefined
+      }
     >
       <div
         ref={hostRef}
         className={sizeMode === 'fit' ? 'h-full w-full' : 'min-h-full w-full'}
       />
+
+      {/* Zero-mutation Sentence Focus veil (pure SVG cutout over iframe, never touches saved HTML) */}
+      {focusActive && focusPrefs.dimMode === 'sentence' && sentenceVeil && (
+        <svg
+          aria-hidden="true"
+          className="pointer-events-none absolute z-[5] transition-opacity duration-150"
+          style={{
+            left: `${sentenceVeil.left}px`,
+            top: `${sentenceVeil.top}px`,
+            width: `${sentenceVeil.width}px`,
+            height: `${sentenceVeil.height}px`,
+          }}
+          viewBox={`0 0 ${Math.max(1, sentenceVeil.width)} ${Math.max(1, sentenceVeil.height)}`}
+        >
+          <defs>
+            <mask id="lorecodex-tw-sentence-mask">
+              <rect x="0" y="0" width="100%" height="100%" fill="#ffffff" />
+              {sentenceVeil.rects.map((r, i) => (
+                <rect
+                  key={i}
+                  x={r.x}
+                  y={r.y}
+                  width={r.w}
+                  height={r.h}
+                  rx={5}
+                  ry={5}
+                  fill="#000000"
+                />
+              ))}
+            </mask>
+          </defs>
+          <rect
+            x="0"
+            y="0"
+            width="100%"
+            height="100%"
+            fill={resolveFocusPaper(focusPrefs.paperTheme, theme).veilRgba(focusPrefs.dimStrength)}
+            mask="url(#lorecodex-tw-sentence-mask)"
+          />
+        </svg>
+      )}
 
       {typeof document !== 'undefined' &&
         hoverPreview &&

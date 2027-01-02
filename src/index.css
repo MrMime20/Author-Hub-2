@@ -1421,6 +1421,19 @@ input[type="radio"]:active {
   border-top-color: rgba(255, 255, 255, 0.11) !important;
 }
 
+/* Typewriter Focus Mode: cleanly hide editor chrome without unmounting TinyMCE */
+.authorhub-tw-chromeless .tox-editor-header,
+.authorhub-tw-chromeless .tox-statusbar {
+  display: none !important;
+}
+
+.authorhub-tw-active .tox-tinymce,
+.authorhub-tw-active .tox-edit-area,
+.authorhub-tw-active .tox-edit-area__iframe {
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
 /* Liquid Glass TinyMCE menus & dialogs */
 .tox-tinymce-aux .tox-menu,
 .tox-tinymce-aux .tox-dialog,

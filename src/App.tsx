@@ -112,6 +112,12 @@ import {
   mergeImportedDictionariesForProject,
   replaceDictionaryStoreFromBackup,
 } from './utils/dictionaries.ts';
+import {FocusModeHud} from './components/FocusModeHud.tsx';
+import {
+  loadFocusPrefs,
+  saveFocusPrefs,
+  type FocusPreferences,
+} from './utils/focusPrefs.ts';
 import {
   RichTextEditor,
   type RichTextEditorActions,
@@ -319,6 +325,15 @@ export default function App() {
   const [seriesBibleOpen, setSeriesBibleOpen] = useState(false);
   const [seriesBibleProjectId, setSeriesBibleProjectId] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
+  const [focusSettingsOpen, setFocusSettingsOpen] = useState(false);
+  const [focusPrefs, setFocusPrefs] = useState<FocusPreferences>(() => loadFocusPrefs());
+  const updateFocusPrefs = useCallback((patch: Partial<FocusPreferences>) => {
+    setFocusPrefs((prev) => {
+      const next = {...prev, ...patch};
+      saveFocusPrefs(next);
+      return next;
+    });
+  }, []);
   const [focusWorldEntryId, setFocusWorldEntryId] = useState<string | null>(null);
   const [codexInitialTab, setCodexInitialTab] = useState<'codex' | 'dictionaries' | null>(null);
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
@@ -1437,7 +1452,11 @@ export default function App() {
       !characterModal.open &&
       !pendingConfirm
     ) {
-      setFocusMode(false);
+      if (focusSettingsOpen) {
+        setFocusSettingsOpen(false);
+      } else {
+        setFocusMode(false);
+      }
     }
   };
 
@@ -1559,7 +1578,11 @@ export default function App() {
         !characterModal.open &&
         !pendingConfirm
       ) {
-        setFocusMode(false);
+        if (focusSettingsOpen) {
+          setFocusSettingsOpen(false);
+        } else {
+          setFocusMode(false);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1569,6 +1592,7 @@ export default function App() {
     workspaceSection,
     activeFile,
     focusMode,
+    focusSettingsOpen,
     quickSwitcherOpen,
     compileModalOpen,
     readerModeOpen,
@@ -5504,123 +5528,43 @@ export default function App() {
               </header>
               )}
 
-              {/* Floating Focus Mode Exit Pill */}
-              {isFocusActive && (
-                <div className="animate-fade-slide-down fixed right-4 top-4 z-30 flex items-center gap-2 rounded-full border border-white/60 bg-white/88 px-3 py-1.5 text-xs font-medium text-zinc-800 shadow-[0_14px_34px_-12px_rgba(15,23,42,0.3)] backdrop-blur-lg dark:border-white/15 dark:bg-zinc-900/88 dark:text-zinc-100">
-                  <span className="max-w-[140px] truncate text-[11px] text-zinc-500 sm:max-w-[180px] dark:text-zinc-400">
-                    {activeFile?.name}
-                  </span>
-                  <span className="h-3 w-px bg-zinc-900/15 dark:bg-white/15" />
-                  <span className="tabular-nums text-[11px] text-zinc-600 dark:text-zinc-300">
-                    {activeFileWords.toLocaleString()}w
-                    {activeProject.wordGoal && activeProject.wordGoal > 0
-                      ? ` · ${Math.min(999, Math.round((totalBookWords / activeProject.wordGoal) * 100))}%`
-                      : ''}
-                  </span>
-                  {wpmSession && wpmLiveSummary ? (
-                    <>
-                      <span className="h-3 w-px bg-zinc-900/15 dark:bg-white/15" />
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`h-2 w-2 rounded-full ${
-                            wpmSession.status === 'typing'
-                              ? 'animate-pulse bg-emerald-500'
-                              : wpmSession.status === 'waiting'
-                                ? 'bg-[#007AFF] dark:bg-[#5AC8FA]'
-                                : 'bg-amber-500'
-                          }`}
-                        />
-                        <span className="tabular-nums text-[11px] text-zinc-600 dark:text-zinc-300">
-                          {formatClockTimer(wpmSession.activeMs / 1000)}
-                        </span>
-                        {wpmSession.status === 'waiting' ? (
-                          <span className="tabular-nums text-[11px] font-medium text-[#0058B8] dark:text-[#5AC8FA]">
-                            Type…
-                          </span>
-                        ) : (
-                          <span
-                            title="Now = real-time speed (last 10s active typing) · Avg = overall session WPM"
-                            className="inline-flex items-baseline gap-1 text-[11px]"
-                          >
-                            <span
-                              className={`inline-flex items-baseline gap-0.5 tabular-nums font-semibold ${
-                                wpmLiveSummary.currentReady
-                                  ? 'text-emerald-700 dark:text-emerald-400'
-                                  : 'text-zinc-500 dark:text-zinc-400'
-                              }`}
-                            >
-                              <span className="text-[9.5px] font-medium uppercase tracking-wide opacity-75">
-                                Now
-                              </span>
-                              {wpmLiveSummary.currentReady
-                                ? wpmLiveSummary.currentWpm.toFixed(0)
-                                : '—'}
-                            </span>
-                            <span className="text-zinc-400 dark:text-zinc-500">·</span>
-                            <span className="inline-flex items-baseline gap-0.5 tabular-nums font-medium text-[#0058B8] dark:text-[#5AC8FA]">
-                              <span className="text-[9.5px] font-medium uppercase tracking-wide opacity-75">
-                                Avg
-                              </span>
-                              {wpmSession.activeMs >= WPM_MIN_ACTIVE_MS_FOR_DISPLAY
-                                ? `${wpmLiveSummary.wpm.toFixed(0)} WPM`
-                                : '— WPM'}
-                            </span>
-                          </span>
-                        )}
-                        <span className="hidden tabular-nums text-[10.5px] text-zinc-500 sm:inline dark:text-zinc-400">
-                          {wpmLiveSummary.wordsWritten >= 0 ? '+' : ''}
-                          {wpmLiveSummary.wordsWritten}w
-                        </span>
-                        <button
-                          type="button"
-                          onClick={handleTogglePauseWpm}
-                          title={wpmSession.status === 'paused' ? 'Resume WPM tracker' : 'Pause WPM tracker'}
-                          aria-label={wpmSession.status === 'paused' ? 'Resume WPM tracker' : 'Pause WPM tracker'}
-                          className="flex h-5 w-5 items-center justify-center rounded-full hover:bg-zinc-900/10 dark:hover:bg-white/15"
-                        >
-                          {wpmSession.status === 'paused' ? (
-                            <Play className="h-2.5 w-2.5" />
-                          ) : (
-                            <Pause className="h-2.5 w-2.5" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleStopWpm}
-                          title="Stop and save WPM session"
-                          aria-label="Stop and save WPM session"
-                          className="flex h-5 w-5 items-center justify-center rounded-full text-red-600 hover:bg-red-500/15 dark:text-red-400"
-                        >
-                          <Square className="h-2.5 w-2.5 fill-current" />
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <span className="h-3 w-px bg-zinc-900/15 dark:bg-white/15" />
-                      <button
-                        type="button"
-                        onClick={handleStartWpm}
-                        title="Start WPM tracker in Focus Mode (Alt+Shift+W)"
-                        aria-label="Start WPM tracker"
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-700 hover:text-[#0058B8] dark:text-zinc-200 dark:hover:text-[#5AC8FA]"
-                      >
-                        <Gauge className="h-3 w-3" />
-                        WPM
-                      </button>
-                    </>
-                  )}
-                  <span className="h-3 w-px bg-zinc-900/15 dark:bg-white/15" />
-                  <button
-                    type="button"
-                    onClick={() => setFocusMode(false)}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium hover:text-[#0058B8] dark:hover:text-[#5AC8FA]"
-                    title="Exit focus mode (Esc or Cmd/Ctrl+Shift+F)"
-                  >
-                    <Maximize2 className="h-3 w-3" />
-                    Exit Focus
-                  </button>
-                </div>
+              {/* Floating Typewriter Focus Mode HUD (with full live WPM tracker) */}
+              {isFocusActive && activeFile && (
+                <FocusModeHud
+                  open={isFocusActive}
+                  title={activeFile.name}
+                  words={activeFileWords}
+                  chapterTarget={activeFile.wordTarget ?? 0}
+                  bookGoalPct={
+                    activeProject.wordGoal && activeProject.wordGoal > 0
+                      ? Math.min(999, Math.round((totalBookWords / activeProject.wordGoal) * 100))
+                      : null
+                  }
+                  prefs={focusPrefs}
+                  onChangePrefs={updateFocusPrefs}
+                  settingsOpen={focusSettingsOpen}
+                  onToggleSettings={setFocusSettingsOpen}
+                  wpm={
+                    wpmSession && wpmLiveSummary
+                      ? {
+                          status: wpmSession.status,
+                          activeMs: wpmSession.activeMs,
+                          wpm: wpmLiveSummary.wpm,
+                          currentWpm: wpmLiveSummary.currentWpm,
+                          currentReady: wpmLiveSummary.currentReady,
+                          wordsWritten: wpmLiveSummary.wordsWritten,
+                          minDisplayMs: WPM_MIN_ACTIVE_MS_FOR_DISPLAY,
+                        }
+                      : null
+                  }
+                  onStartWpm={handleStartWpm}
+                  onTogglePauseWpm={handleTogglePauseWpm}
+                  onStopWpm={handleStopWpm}
+                  onExit={() => {
+                    setFocusSettingsOpen(false);
+                    setFocusMode(false);
+                  }}
+                />
               )}
 
               {/* Main Glass Stage */}
@@ -5811,6 +5755,8 @@ export default function App() {
                               onShortcut={handleEditorShortcut}
                               onChange={handleContentChange}
                               onSaveNow={handleSaveNow}
+                              focusActive={isFocusActive}
+                              focusPrefs={focusPrefs}
                             />
                           </div>
                           {!isFocusActive && (() => {

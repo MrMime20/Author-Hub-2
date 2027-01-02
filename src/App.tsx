@@ -118,9 +118,22 @@ import {
   type TypingActivityEvent,
 } from './components/RichTextEditor.tsx';
 import {
+  SeriesBibleModal,
+  type SeriesBibleQuickEditPayload,
+} from './components/SeriesBibleModal.tsx';
+import {
   SeriesLinkModal,
   type CarryOverResult,
 } from './components/SeriesLinkModal.tsx';
+import {
+  reconcileSeriesCluster,
+  removeSharedItemFromSeries,
+  shareItemAcrossSeries,
+  syncCustomCategoriesAcrossSeries,
+  syncSeriesChanges,
+  unshareItemInSeries,
+  type SeriesDomain,
+} from './utils/seriesBible.ts';
 import {TimelineMetaModal} from './components/TimelineModal.tsx';
 import {TimelineWorkspace} from './components/TimelineWorkspace.tsx';
 import {WallpaperModal} from './components/WallpaperModal.tsx';
@@ -303,6 +316,8 @@ export default function App() {
   const [editorToolsPos, setEditorToolsPos] = useState<{top: number; right: number} | null>(null);
   const [chapterMetaOpen, setChapterMetaOpen] = useState(false);
   const [seriesModalProjectId, setSeriesModalProjectId] = useState<string | null>(null);
+  const [seriesBibleOpen, setSeriesBibleOpen] = useState(false);
+  const [seriesBibleProjectId, setSeriesBibleProjectId] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [focusWorldEntryId, setFocusWorldEntryId] = useState<string | null>(null);
   const [codexInitialTab, setCodexInitialTab] = useState<'codex' | 'dictionaries' | null>(null);
@@ -750,6 +765,26 @@ export default function App() {
   const idbHydratedRef = useRef(false);
   const skipNextLocalPersistRef = useRef(false);
   const [storageReady, setStorageReady] = useState(false);
+
+  // Live auto-sync shared Series Bible items across linked books on any edit
+  const prevProjectsRef = useRef<Project[]>(state.projects);
+  const skipNextSeriesSyncRef = useRef(false);
+  useEffect(() => {
+    const prev = prevProjectsRef.current;
+    const next = state.projects;
+    if (prev === next) return;
+    if (skipNextSeriesSyncRef.current) {
+      skipNextSeriesSyncRef.current = false;
+      prevProjectsRef.current = next;
+      return;
+    }
+    const synced = syncSeriesChanges(prev, next);
+    prevProjectsRef.current = synced;
+    if (synced !== next) {
+      skipNextSeriesSyncRef.current = true;
+      setState((cur) => (cur.projects === next ? {...cur, projects: synced} : cur));
+    }
+  }, [state.projects]);
 
   // On startup, check IndexedDB safely without ever clobbering newer localStorage data
   useEffect(() => {
@@ -3294,35 +3329,218 @@ export default function App() {
       if (!projA || !projB) return prev;
       const alreadyLinked = (projA.linkedProjectIds ?? []).includes(projectBId);
       const sharedSeries = projA.seriesName || projB.seriesName;
+      const updatedProjects = prev.projects.map((p) => {
+        if (p.id === projectAId) {
+          const nextIds = alreadyLinked
+            ? (p.linkedProjectIds ?? []).filter((id) => id !== projectBId)
+            : Array.from(new Set([...(p.linkedProjectIds ?? []), projectBId]));
+          return {
+            ...p,
+            linkedProjectIds: nextIds,
+            seriesName: !alreadyLinked && !p.seriesName && sharedSeries ? sharedSeries : p.seriesName,
+            updatedAt: now,
+          };
+        }
+        if (p.id === projectBId) {
+          const nextIds = alreadyLinked
+            ? (p.linkedProjectIds ?? []).filter((id) => id !== projectAId)
+            : Array.from(new Set([...(p.linkedProjectIds ?? []), projectAId]));
+          return {
+            ...p,
+            linkedProjectIds: nextIds,
+            seriesName: !alreadyLinked && !p.seriesName && sharedSeries ? sharedSeries : p.seriesName,
+            updatedAt: now,
+          };
+        }
+        return p;
+      });
+      if (!alreadyLinked) {
+        const reconciled = reconcileSeriesCluster(updatedProjects, projectAId);
+        skipNextSeriesSyncRef.current = true;
+        return {...prev, projects: reconciled.projects};
+      }
+      return {...prev, projects: updatedProjects};
+    });
+  };
+
+  const handleOpenSeriesBible = (projectId?: string) => {
+    setSeriesBibleProjectId(projectId ?? activeProject?.id ?? null);
+    setSeriesBibleOpen(true);
+  };
+
+  const handleShareSeriesItem = (sourceProjectId: string, domain: SeriesDomain, itemId: string) => {
+    setState((prev) => {
+      const res = shareItemAcrossSeries(prev.projects, sourceProjectId, domain, itemId);
+      if (res.projects === prev.projects) return prev;
+      skipNextSeriesSyncRef.current = true;
+      return {...prev, projects: res.projects};
+    });
+    setNotice({text: 'Shared to Series Bible — edits now auto-sync across linked books.', tone: 'info'});
+  };
+
+  const handleShareAllSeriesInTab = (
+    sourceProjectId: string,
+    domain: SeriesDomain,
+    itemIds: string[]
+  ) => {
+    if (itemIds.length === 0) return;
+    setState((prev) => {
+      let working = prev.projects;
+      for (const id of itemIds) {
+        const res = shareItemAcrossSeries(working, sourceProjectId, domain, id);
+        working = res.projects;
+      }
+      if (working === prev.projects) return prev;
+      skipNextSeriesSyncRef.current = true;
+      return {...prev, projects: working};
+    });
+    setNotice({
+      text: `Shared ${itemIds.length} item${itemIds.length === 1 ? '' : 's'} to Series Bible.`,
+      tone: 'info',
+    });
+  };
+
+  const handleUnshareSeriesItem = (
+    seedProjectId: string,
+    domain: SeriesDomain,
+    sharedKey: string
+  ) => {
+    setState((prev) => {
+      skipNextSeriesSyncRef.current = true;
       return {
         ...prev,
-        projects: prev.projects.map((p) => {
-          if (p.id === projectAId) {
-            const nextIds = alreadyLinked
-              ? (p.linkedProjectIds ?? []).filter((id) => id !== projectBId)
-              : Array.from(new Set([...(p.linkedProjectIds ?? []), projectBId]));
-            return {
-              ...p,
-              linkedProjectIds: nextIds,
-              seriesName: !alreadyLinked && !p.seriesName && sharedSeries ? sharedSeries : p.seriesName,
-              updatedAt: now,
-            };
-          }
-          if (p.id === projectBId) {
-            const nextIds = alreadyLinked
-              ? (p.linkedProjectIds ?? []).filter((id) => id !== projectAId)
-              : Array.from(new Set([...(p.linkedProjectIds ?? []), projectAId]));
-            return {
-              ...p,
-              linkedProjectIds: nextIds,
-              seriesName: !alreadyLinked && !p.seriesName && sharedSeries ? sharedSeries : p.seriesName,
-              updatedAt: now,
-            };
-          }
-          return p;
-        }),
+        projects: unshareItemInSeries(prev.projects, seedProjectId, domain, sharedKey),
       };
     });
+    setNotice({
+      text: 'Stopped auto-syncing. Each book kept its own independent copy.',
+      tone: 'info',
+    });
+  };
+
+  const handleRemoveSharedSeriesItem = (
+    seedProjectId: string,
+    domain: SeriesDomain,
+    sharedKey: string
+  ) => {
+    setState((prev) => {
+      skipNextSeriesSyncRef.current = true;
+      return {
+        ...prev,
+        projects: removeSharedItemFromSeries(prev.projects, seedProjectId, domain, sharedKey),
+      };
+    });
+    setNotice({text: 'Removed shared item from all linked books in this series.', tone: 'info'});
+  };
+
+  const handleQuickEditSeriesItem = (
+    sourceProjectId: string,
+    domain: SeriesDomain,
+    itemId: string,
+    patch: SeriesBibleQuickEditPayload
+  ) => {
+    const now = new Date().toISOString();
+    setState((prev) => ({
+      ...prev,
+      projects: prev.projects.map((p) => {
+        if (p.id !== sourceProjectId) return p;
+        if (domain === 'characters') {
+          return {
+            ...p,
+            characters: (p.characters ?? []).map((c) =>
+              c.id === itemId
+                ? {
+                    ...c,
+                    name: patch.name,
+                    role: (patch.secondary as CharacterProfile['role']) || c.role,
+                    faction: patch.tertiary ?? c.faction,
+                    status: patch.extra ?? c.status,
+                    updatedAt: now,
+                  }
+                : c
+            ),
+            updatedAt: now,
+          };
+        }
+        if (domain === 'world') {
+          return {
+            ...p,
+            worldEntries: (p.worldEntries ?? []).map((w) =>
+              w.id === itemId
+                ? {
+                    ...w,
+                    name: patch.name,
+                    subtype: patch.secondary ?? w.subtype,
+                    summary: patch.tertiary ?? w.summary,
+                    origin: patch.extra ?? w.origin,
+                    updatedAt: now,
+                  }
+                : w
+            ),
+            updatedAt: now,
+          };
+        }
+        if (domain === 'calendars') {
+          return {
+            ...p,
+            calendars: (p.calendars ?? []).map((cal) =>
+              cal.id === itemId
+                ? {...cal, name: patch.name, description: patch.secondary ?? cal.description, updatedAt: now}
+                : cal
+            ),
+            updatedAt: now,
+          };
+        }
+        if (domain === 'maps') {
+          return {
+            ...p,
+            maps: (p.maps ?? []).map((m) =>
+              m.id === itemId
+                ? {...m, name: patch.name, description: patch.secondary ?? m.description, updatedAt: now}
+                : m
+            ),
+            updatedAt: now,
+          };
+        }
+        return {
+          ...p,
+          timelines: (p.timelines ?? []).map((tl) =>
+            tl.id === itemId
+              ? {...tl, name: patch.name, description: patch.secondary ?? tl.description, updatedAt: now}
+              : tl
+          ),
+          updatedAt: now,
+        };
+      }),
+    }));
+  };
+
+  const handleReconcileSeries = (seedProjectId: string) => {
+    let count = 0;
+    setState((prev) => {
+      const res = reconcileSeriesCluster(prev.projects, seedProjectId);
+      count = res.syncedCount;
+      if (res.projects === prev.projects) return prev;
+      skipNextSeriesSyncRef.current = true;
+      return {...prev, projects: res.projects};
+    });
+    setNotice({
+      text:
+        count > 0
+          ? `Synced ${count} shared item${count === 1 ? '' : 's'} across all linked books.`
+          : 'All linked books are already in sync.',
+      tone: 'info',
+    });
+  };
+
+  const handleSyncSeriesCustomCategories = (seedProjectId: string) => {
+    setState((prev) => {
+      const next = syncCustomCategoriesAcrossSeries(prev.projects, seedProjectId);
+      if (next === prev.projects) return prev;
+      skipNextSeriesSyncRef.current = true;
+      return {...prev, projects: next};
+    });
+    setNotice({text: 'Synced custom World DB categories across all linked books.', tone: 'info'});
   };
 
   const handleCarryOverItems = (sourceProject: Project, payload: CarryOverResult) => {
@@ -3883,6 +4101,14 @@ export default function App() {
         onRun: () => setDiagnosticsOpen(true),
       },
       {
+        id: 'series-bible',
+        label: 'Open Series Bible',
+        subtitle: 'Auto-sync characters, lore, calendars, maps, and timelines across linked books',
+        keywords: 'series bible shared canon worldbuilding sync trilogy books',
+        accent: '#007AFF',
+        onRun: () => handleOpenSeriesBible(activeProject.id),
+      },
+      {
         id: 'scratchpad',
         label: scratchpadOpen ? 'Close Scratchpad' : 'Open Scratchpad',
         subtitle: 'Quick floating drawer for stray ideas',
@@ -4091,6 +4317,7 @@ export default function App() {
             onSaveCloudSnapshot={handleSaveCloudSnapshot}
             onRestoreCloudSnapshot={handleRestoreCloudSnapshot}
             onOpenTemplates={() => setTemplatesModal({open: true, scope: 'book'})}
+            onOpenSeriesBible={() => handleOpenSeriesBible()}
           />
         ) : (
           <>
@@ -4144,6 +4371,19 @@ export default function App() {
                     </div>
                   </button>
                   <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenSeriesBible(activeProject.id)}
+                      title="Series Bible — auto-sync characters, lore, calendars, maps, and timelines across linked books"
+                      aria-label="Open Series Bible"
+                      className={`glass-icon-btn h-8 w-8 shrink-0 ${
+                        (activeProject.linkedProjectIds?.length ?? 0) > 0
+                          ? '!text-emerald-600 dark:!text-emerald-400'
+                          : ''
+                      }`}
+                    >
+                      <BookMarked className="h-3.5 w-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => setSeriesModalProjectId(activeProject.id)}
@@ -6337,6 +6577,29 @@ export default function App() {
           />
         );
       })()}
+
+      {/* Shared Series Bible Modal (Live Auto-Sync Across Linked Books) */}
+      <SeriesBibleModal
+        open={seriesBibleOpen}
+        projects={state.projects}
+        initialProjectId={seriesBibleProjectId}
+        activeProjectId={activeProject?.id ?? null}
+        onUpdateSeriesName={handleUpdateSeriesName}
+        onToggleLinkProject={handleToggleLinkProject}
+        onShareItem={handleShareSeriesItem}
+        onShareAllInTab={handleShareAllSeriesInTab}
+        onUnshareItem={handleUnshareSeriesItem}
+        onRemoveSharedItem={handleRemoveSharedSeriesItem}
+        onQuickEditItem={handleQuickEditSeriesItem}
+        onReconcileSeries={handleReconcileSeries}
+        onSyncCustomCategories={handleSyncSeriesCustomCategories}
+        onOpenCarryOver={(projectId) => setSeriesModalProjectId(projectId)}
+        onJumpToSection={(projectId, section) => {
+          handleOpenProject(projectId);
+          setWorkspaceSection(section);
+        }}
+        onClose={() => setSeriesBibleOpen(false)}
+      />
 
       {/* Global Cmd/Ctrl+K Quick Switcher */}
       {activeProject && (

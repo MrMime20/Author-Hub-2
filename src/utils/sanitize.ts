@@ -720,6 +720,9 @@ function validateWorldCalendar(raw: unknown): WorldCalendar | null {
     eras,
     ...(c.isDefault ? {isDefault: true} : {}),
     ...(currentDate ? {currentDate} : {}),
+    ...(typeof c.seriesSharedKey === 'string' && c.seriesSharedKey.trim()
+      ? {seriesSharedKey: c.seriesSharedKey.trim().slice(0, 100)}
+      : {}),
     createdAt: typeof c.createdAt === 'string' ? c.createdAt : now,
     updatedAt: typeof c.updatedAt === 'string' ? c.updatedAt : now,
   };
@@ -779,6 +782,9 @@ function validateCharacter(raw: unknown) {
     accentColor: sanitizeColor(c.accentColor),
     pinned: Boolean(c.pinned),
     links,
+    ...(typeof c.seriesSharedKey === 'string' && c.seriesSharedKey.trim()
+      ? {seriesSharedKey: c.seriesSharedKey.trim().slice(0, 100)}
+      : {}),
     createdAt: typeof c.createdAt === 'string' ? c.createdAt : now,
     updatedAt: typeof c.updatedAt === 'string' ? c.updatedAt : now,
   };
@@ -876,6 +882,9 @@ function validateTimeline(raw: unknown) {
     periods,
     events,
     labels,
+    ...(typeof t.seriesSharedKey === 'string' && t.seriesSharedKey.trim()
+      ? {seriesSharedKey: t.seriesSharedKey.trim().slice(0, 100)}
+      : {}),
     createdAt: typeof t.createdAt === 'string' ? t.createdAt : now,
     updatedAt: typeof t.updatedAt === 'string' ? t.updatedAt : now,
   };
@@ -1239,6 +1248,9 @@ function validateStoryMap(raw: unknown) {
     ...(regions.length > 0 ? {regions} : {}),
     tokens,
     paths,
+    ...(typeof m.seriesSharedKey === 'string' && m.seriesSharedKey.trim()
+      ? {seriesSharedKey: m.seriesSharedKey.trim().slice(0, 100)}
+      : {}),
     createdAt: typeof m.createdAt === 'string' ? m.createdAt : now,
     updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : now,
   };
@@ -1338,6 +1350,9 @@ function validateWorldEntry(raw: unknown, customKindIds?: Set<string>) {
     pinned: Boolean(w.pinned),
     imageUrl: sanitizeCoverUrl(w.imageUrl),
     ...(normalizeImageFrame(w.imageFrame) ? {imageFrame: normalizeImageFrame(w.imageFrame)} : {}),
+    ...(typeof w.seriesSharedKey === 'string' && w.seriesSharedKey.trim()
+      ? {seriesSharedKey: w.seriesSharedKey.trim().slice(0, 100)}
+      : {}),
     createdAt: typeof w.createdAt === 'string' ? w.createdAt : now,
     updatedAt: typeof w.updatedAt === 'string' ? w.updatedAt : now,
   };

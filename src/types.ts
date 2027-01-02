@@ -105,6 +105,8 @@ export interface CharacterProfile {
   accentColor: string;
   pinned?: boolean;
   links?: CharacterLinkRef[];
+  /** Optional shared canon key linking this character across books in a series */
+  seriesSharedKey?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -145,6 +147,8 @@ export interface Timeline {
   periods: TimelinePeriod[];
   events: TimelineEvent[];
   labels: string[];
+  /** Optional shared canon key linking this timeline across books in a series */
+  seriesSharedKey?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -370,6 +374,8 @@ export interface StoryMap {
   regions?: MapRegion[];
   tokens: MapCharacterToken[];
   paths: MapJourneyPath[];
+  /** Optional shared canon key linking this map across books in a series */
+  seriesSharedKey?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -435,6 +441,8 @@ export interface WorldEntry {
   pinned?: boolean;
   imageUrl?: string;
   imageFrame?: ImageFrame;
+  /** Optional shared canon key linking this World DB entry across books in a series */
+  seriesSharedKey?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -655,6 +663,8 @@ export interface WorldCalendar {
   eras: CalendarEra[];
   isDefault?: boolean;
   currentDate?: CalendarDateRef;
+  /** Optional shared canon key linking this calendar across books in a series */
+  seriesSharedKey?: string;
   createdAt: string;
   updatedAt: string;
 }

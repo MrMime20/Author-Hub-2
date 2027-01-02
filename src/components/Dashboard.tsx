@@ -1,5 +1,6 @@
 import {useMemo, useState} from 'react';
 import {
+  BookMarked,
   BookOpen,
   Copy,
   Download,
@@ -57,6 +58,7 @@ interface DashboardProps {
   onSaveCloudSnapshot?: () => Promise<void>;
   onRestoreCloudSnapshot?: (snapshot: DriveSnapshotInfo) => Promise<void>;
   onOpenTemplates?: () => void;
+  onOpenSeriesBible?: () => void;
 }
 
 const STATUS_ORDER: Record<string, number> = {
@@ -90,6 +92,7 @@ export function Dashboard({
   onSaveCloudSnapshot,
   onRestoreCloudSnapshot,
   onOpenTemplates,
+  onOpenSeriesBible,
 }: DashboardProps) {
   const [query, setQuery] = useState('');
   const [selectedShelf, setSelectedShelf] = useState<string>('All');
@@ -243,6 +246,17 @@ export function Dashboard({
           >
             {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
+          {onOpenSeriesBible && (
+            <button
+              type="button"
+              onClick={onOpenSeriesBible}
+              title="Open Series Bible — auto-sync characters, lore, calendars, maps, and timelines across linked books"
+              className="glass-btn px-3 py-1.5 text-xs font-medium"
+            >
+              <BookMarked className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Series Bible</span>
+            </button>
+          )}
           {onOpenTemplates && (
             <button
               type="button"
@@ -251,7 +265,7 @@ export function Dashboard({
               className="glass-btn px-3 py-1.5 text-xs font-medium"
             >
               <LayoutTemplate className="h-3.5 w-3.5" />
-              Templates
+              <span className="hidden sm:inline">Templates</span>
             </button>
           )}
           <button
